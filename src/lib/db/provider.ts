@@ -1,4 +1,5 @@
 import { getBackendAdapter } from '@/lib/backend';
+import type { AppUser, UserActivityInput } from '@/lib/backend/types';
 import type {
   AdmissionRecord,
   DbProviderId,
@@ -96,10 +97,20 @@ export async function appendAuditLog(entry: {
   actorUid: string;
   actorName: string;
   actorRole?: string;
+  actorEmail?: string | null;
+  authProvider?: string;
   action: string;
   entityType: string;
   entityId: string;
   reason: string;
 }): Promise<void> {
   return getBackendAdapter().appendAuditLog(entry);
+}
+
+export async function syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
+  return getBackendAdapter().syncUserProfile(user, isSignIn);
+}
+
+export async function recordActivity(event: UserActivityInput): Promise<string[]> {
+  return getBackendAdapter().recordActivity(event);
 }

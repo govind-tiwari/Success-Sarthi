@@ -203,6 +203,19 @@ export interface SchoolSettings {
   studentIdSuffix: string;
 }
 
+export interface UserProfileRecord {
+  id: string; // matches user.id
+  schoolId: string;
+  email: string | null;
+  displayName: string;
+  emailVerified: boolean;
+  role: UserRole;
+  authProvider: 'firebase' | 'supabase' | 'cognito' | 'aws' | 'local';
+  loginCount: number;
+  lastLoginAt: string;
+  syncedTo?: string[];
+}
+
 export type ErpCollectionKey =
   | 'content'
   | 'classes'
@@ -216,7 +229,8 @@ export type ErpCollectionKey =
   | 'notices'
   | 'academics'
   | 'holidays'
-  | 'audit_logs';
+  | 'audit_logs'
+  | 'users';
 
 export interface ErpSnapshot {
   settings: SchoolSettings;
@@ -233,5 +247,6 @@ export interface ErpSnapshot {
   academics: AcademicItem[];
   holidays: HolidayEvent[];
   audit_logs: AuditEntry[];
+  users?: UserProfileRecord[];
 }
 

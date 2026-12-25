@@ -253,6 +253,43 @@ const schema = a.schema({
       allow.authenticated().to(['read']),
       allow.groups(['ADMIN', 'OFFICE_STAFF']).to(['create', 'update', 'delete']),
     ]),
+
+  UserProfile: a
+    .model({
+      schoolId: a.string().required(),
+      userId: a.string().required(),
+      email: a.string(),
+      displayName: a.string(),
+      emailVerified: a.boolean().default(false),
+      role: a.enum(['ADMIN', 'OFFICE_STAFF', 'TEACHER', 'STUDENT_PARENT', 'VISITOR']),
+      authProvider: a.enum(['FIREBASE', 'SUPABASE', 'COGNITO', 'LOCAL']),
+      loginCount: a.integer().default(1),
+      lastLoginAt: a.datetime(),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read', 'create', 'update']),
+      allow.groups(['ADMIN']).to(['delete']),
+    ]),
+
+  ActivityLog: a
+    .model({
+      schoolId: a.string().required(),
+      actorUid: a.string().required(),
+      actorEmail: a.string(),
+      actorName: a.string().required(),
+      actorRole: a.string().required(),
+      authProvider: a.string().required(),
+      eventType: a.string().required(),
+      moduleKey: a.string(),
+      action: a.string().required(),
+      entityType: a.string().required(),
+      entityId: a.string().required(),
+      reason: a.string(),
+    })
+    .authorization((allow) => [
+      allow.groups(['ADMIN']).to(['read']),
+      allow.authenticated().to(['create']),
+    ]),
 });
 
 export type Schema = ClientSchema<typeof schema>;

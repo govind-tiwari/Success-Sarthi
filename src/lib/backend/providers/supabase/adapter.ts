@@ -14,6 +14,7 @@ import type {
   AuditLogInput,
   BackendAdapter,
   SaveAdmissionResult,
+  UserActivityInput,
 } from '../../types';
 import type {
   AdmissionRecord,
@@ -39,6 +40,7 @@ import {
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
 import { formatStudentId } from '@/lib/erpHelpers';
+import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
 function mapSupabaseRole(raw?: string): AppUser['role'] {
   const value = (raw ?? '').toLowerCase();
@@ -184,7 +186,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     const settings = await this.loadSchoolSettings();
     const { data: rows, error } = await supabase
       .from('erp_records')
-      .select('collection, record_id, payload')
+      .select('collection, id, data')
       .eq('school_id', this.schoolId);
 
     const grouped: Record<string, unknown[]> = {};
@@ -192,7 +194,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       for (const r of rows) {
         const key = String(r.collection);
         if (!grouped[key]) grouped[key] = [];
-        grouped[key].push(r.payload);
+        grouped[key].push(r.data);
       }
     }
 
@@ -218,6 +220,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       academics: pick('academics', INITIAL_ACADEMICS),
       holidays: pick('holidays', INITIAL_HOLIDAYS),
       audit_logs: pick('audit_logs', INITIAL_AUDIT),
+      users: pick('users', []),
     };
   }
 
@@ -271,19 +274,22 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     // Best-effort sync to unified ERP collection table
     await supabase
       .from('erp_records')
-      .upsert({
-        school_id: this.schoolId,
-        collection: 'admissions',
-        record_id: id,
-        payload: {
-          ...enquiry,
+      .upsert(
+        {
+          school_id: this.schoolId,
+          collection: 'admissions',
           id,
-          schoolId: this.schoolId,
-          status: 'pending',
-          createdAt,
+          data: {
+            ...enquiry,
+            id,
+            schoolId: this.schoolId,
+            status: 'pending',
+            createdAt,
+          },
+          updated_at: new Date().toISOString(),
         },
-        updated_at: new Date().toISOString(),
-      })
+        { onConflict: 'school_id,collection,id' }
+      )
       .then(() => {});
 
     return { id, storedIn: 'Supabase PostgreSQL (UAT)' };
@@ -325,23 +331,75 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
     await supabase
       .from('erp_records')
-      .upsert({
-        school_id: this.schoolId,
-        collection: 'audit_logs',
-        record_id: id,
-        payload: {
+      .upsert(
+        {
+          school_id: this.schoolId,
+          collection: 'audit_logs',
           id,
-          actorName: entry.actorName,
-          actorRole: entry.actorRole ?? 'staff',
-          action: entry.action,
-          entityType: entry.entityType,
-          entityId: entry.entityId,
-          reason: entry.reason,
-          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          data: {
+            id,
+            actorName: entry.actorName,
+            actorRole: entry.actorRole ?? 'staff',
+            action: entry.action,
+            entityType: entry.entityType,
+            entityId: entry.entityId,
+            reason: entry.reason,
+            createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          },
+          updated_at: new Date().toISOString(),
         },
-        updated_at: new Date().toISOString(),
-      })
+        { onConflict: 'school_id,collection,id' }
+      )
       .then(() => {});
+  }
+
+  async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
+    // Route through server bridge first so Firebase Auth users mirror to Supabase without RLS rejection
+    const serverTargets = await mirrorUserProfileToServer(this.schoolId, user, isSignIn);
+    if (serverTargets.length > 0) return serverTargets;
+
+    if (this.useFirebaseAuth) return [];
+
+    const supabase = getSupabaseBrowserClient();
+    const { error } = await supabase.rpc('upsert_user_profile', {
+      p_school_id: this.schoolId,
+      p_id: user.id,
+      p_email: user.email,
+      p_display_name: user.displayName || user.email || 'UAT User',
+      p_email_verified: Boolean(user.emailVerified),
+      p_role: user.role,
+      p_auth_provider: user.provider,
+      p_is_sign_in: isSignIn,
+    });
+    if (!error) return ['supabase'];
+    return [];
+  }
+
+  async recordActivity(event: UserActivityInput): Promise<string[]> {
+    const serverTargets = await mirrorActivityToServer(this.schoolId, event);
+    if (serverTargets.length > 0) return serverTargets;
+
+    if (this.useFirebaseAuth) return [];
+
+    const supabase = getSupabaseBrowserClient();
+    const id = `act_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const { error } = await supabase.from('user_activity_logs').insert({
+      id,
+      school_id: this.schoolId,
+      actor_uid: event.actorUid.slice(0, 128),
+      actor_email: event.actorEmail ? event.actorEmail.slice(0, 160) : null,
+      actor_name: event.actorName.slice(0, 120),
+      actor_role: event.actorRole.slice(0, 40),
+      auth_provider: event.authProvider.slice(0, 40),
+      event_type: event.eventType,
+      module_key: event.moduleKey ? event.moduleKey.slice(0, 60) : null,
+      action: event.action.slice(0, 80),
+      entity_type: event.entityType.slice(0, 60),
+      entity_id: event.entityId.slice(0, 80),
+      reason: event.reason.slice(0, 300),
+    });
+    if (!error) return ['supabase'];
+    return [];
   }
 
   async upsertErpRecord<T extends { id: string }>(
@@ -361,13 +419,13 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     const payloadRows = records.map((rec) => ({
       school_id: this.schoolId,
       collection,
-      record_id: rec.id,
-      payload: rec,
+      id: rec.id,
+      data: rec,
       updated_at: now,
     }));
     const { error } = await supabase
       .from('erp_records')
-      .upsert(payloadRows, { onConflict: 'school_id,collection,record_id' });
+      .upsert(payloadRows, { onConflict: 'school_id,collection,id' });
     if (error) throw new Error(error.message);
 
     // Sync normalized public content table when editing CMS items
@@ -375,7 +433,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       const cmsRows = (records as unknown as PublicContentItem[]).map((item) => ({
         id: item.id,
         school_id: this.schoolId,
-        section: item.section.toUpperCase(),
+        section: item.section.toLowerCase(),
         title: item.title,
         subtitle: item.subtitle,
         category: item.category,
@@ -418,7 +476,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       .delete()
       .eq('school_id', this.schoolId)
       .eq('collection', collection)
-      .eq('record_id', id);
+      .eq('id', id);
     if (error) throw new Error(error.message);
 
     if (collection === 'content') {

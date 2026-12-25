@@ -10,6 +10,7 @@ import type {
   NoticeRecord,
   StaffRecord,
   StudentRecord,
+  UserProfileRecord,
 } from '../../types/erp';
 
 interface Props {
@@ -21,6 +22,7 @@ interface Props {
   staff: StaffRecord[];
   students: StudentRecord[];
   auditLogs: AuditEntry[];
+  users?: UserProfileRecord[];
   onAddAcademic: (item: AcademicItem) => void;
   onUpdateAcademic: (item: AcademicItem) => void;
   onDeleteAcademic: (id: string) => void;
@@ -45,6 +47,7 @@ export const OperationsModule: React.FC<Props> = ({
   staff,
   students,
   auditLogs,
+  users = [],
   onAddAcademic,
   onUpdateAcademic,
   onDeleteAcademic,
@@ -758,6 +761,54 @@ export const OperationsModule: React.FC<Props> = ({
           />
         </div>
       </div>
+      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+          <h3 className="text-sm font-semibold text-[#0F2942]">
+            Authenticated Users &amp; Synced Profiles ({users.length})
+          </h3>
+          <span className="text-[11px] text-slate-500">Mirrored from Auth Provider → Active DB</span>
+        </div>
+        <div className="overflow-x-auto">
+          {users.length === 0 ? (
+            <p className="px-5 py-4 text-xs text-slate-500">
+              No signed-in user profiles recorded yet. Sign in with Google OAuth to sync your profile across active databases.
+            </p>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">User</th>
+                  <th className="px-4 py-2.5 font-medium">Role</th>
+                  <th className="px-4 py-2.5 font-medium">Auth Provider</th>
+                  <th className="px-4 py-2.5 font-medium text-right">Logins</th>
+                  <th className="px-4 py-2.5 font-medium">Last Login</th>
+                  <th className="px-4 py-2.5 font-medium">Synced DBs</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td className="px-4 py-2.5">
+                      <p className="font-medium text-slate-900">{u.displayName}</p>
+                      <p className="text-[11px] text-slate-500">{u.email || u.id}</p>
+                    </td>
+                    <td className="px-4 py-2.5 capitalize text-slate-700">{u.role.replace('_', ' ')}</td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">{u.authProvider}</td>
+                    <td className="px-4 py-2.5 text-right font-mono tabular-nums">{u.loginCount}</td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {u.lastLoginAt.slice(0, 16).replace('T', ' ')}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-emerald-700">
+                      {(u.syncedTo || []).join(', ') || 'local'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">

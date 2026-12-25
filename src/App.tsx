@@ -13,7 +13,9 @@ import {
   deleteErpRecord,
   loadAllErpData,
   persistSchoolSettings,
+  recordActivity,
   resetErpSnapshot,
+  syncUserProfile,
   upsertErpRecord,
   upsertErpRecords,
 } from './lib/db/provider';
@@ -50,6 +52,7 @@ import type {
   SchoolSettings,
   StaffRecord,
   StudentRecord,
+  UserProfileRecord,
 } from './types/erp';
 
 export default function App() {
@@ -81,12 +84,68 @@ export default function App() {
   const [academics, setAcademics] = useState<AcademicItem[]>(INITIAL_ACADEMICS);
   const [holidays, setHolidays] = useState<HolidayEvent[]>(INITIAL_HOLIDAYS);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(INITIAL_AUDIT);
+  const [users, setUsers] = useState<UserProfileRecord[]>([]);
 
+  const syncedUserRef = useRef<string | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flashStatus = (msg: string) => {
     setSaveStatus(msg);
     if (statusTimer.current) clearTimeout(statusTimer.current);
     statusTimer.current = setTimeout(() => setSaveStatus(null), 3000);
+  };
+
+  const applyLocalUserProfile = (currentUser: AppUser, targets: string[], isSignIn: boolean) => {
+    const nowIso = new Date().toISOString();
+    setUsers((prev) => {
+      const idx = prev.findIndex((u) => u.id === currentUser.id);
+      const existing = idx >= 0 ? prev[idx] : null;
+      const mergedTargets = Array.from(new Set([...(existing?.syncedTo ?? []), ...targets]));
+      const next: UserProfileRecord = {
+        id: currentUser.id,
+        schoolId: settings.schoolId,
+        email: currentUser.email,
+        displayName: currentUser.displayName || currentUser.email || 'Signed-in User',
+        emailVerified: Boolean(currentUser.emailVerified),
+        role: currentUser.role,
+        authProvider: currentUser.provider,
+        loginCount: (existing?.loginCount ?? 0) + (isSignIn ? 1 : 0),
+        lastLoginAt: isSignIn ? nowIso : (existing?.lastLoginAt ?? nowIso),
+        syncedTo: mergedTargets,
+      };
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = next;
+        return copy;
+      }
+      return [next, ...prev];
+    });
+  };
+
+  const syncSignedInUser = (currentUser: AppUser, isSignIn: boolean) => {
+    syncUserProfile(currentUser, isSignIn)
+      .then((targets) => {
+        const label = targets.length ? targets.join(', ') : adapter.kind;
+        applyLocalUserProfile(currentUser, targets.length ? targets : [adapter.kind], isSignIn);
+        if (isSignIn) {
+          flashStatus(`Synced profile to ${label}`);
+        }
+      })
+      .catch((err) => console.warn('User profile sync skipped:', err));
+
+    if (isSignIn) {
+      recordActivity({
+        actorUid: currentUser.id,
+        actorEmail: currentUser.email,
+        actorName: currentUser.displayName || currentUser.email || 'Signed-in User',
+        actorRole: currentUser.role,
+        authProvider: currentUser.provider,
+        eventType: 'auth_sign_in',
+        action: 'SIGN_IN',
+        entityType: 'user',
+        entityId: currentUser.id,
+        reason: `Signed in via ${currentUser.provider}`,
+      }).catch((err) => console.warn('Sign-in activity sync skipped:', err));
+    }
   };
 
   const persistOne = <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string) => {
@@ -125,7 +184,16 @@ export default function App() {
     let unsubscribe = () => {};
     try {
       unsubscribe = adapter.onAuthChange((currentUser) => {
-        if (active) setUser(currentUser);
+        if (!active) return;
+        setUser(currentUser);
+        if (!currentUser) {
+          syncedUserRef.current = null;
+          return;
+        }
+        if (syncedUserRef.current !== currentUser.id) {
+          syncedUserRef.current = currentUser.id;
+          syncSignedInUser(currentUser, true);
+        }
       });
     } catch (error) {
       console.warn('Backend auth listener unavailable in current setup:', error);
@@ -148,6 +216,7 @@ export default function App() {
         setAcademics(snap.academics);
         setHolidays(snap.holidays);
         setAuditLogs(snap.audit_logs);
+        setUsers(snap.users ?? []);
         setHydrated(true);
       })
       .catch((err) => {
@@ -166,7 +235,13 @@ export default function App() {
     setAuthLoading(true);
     try {
       const signedIn = await adapter.signIn();
-      if (signedIn) setUser(signedIn);
+      if (signedIn) {
+        setUser(signedIn);
+        if (syncedUserRef.current !== signedIn.id) {
+          syncedUserRef.current = signedIn.id;
+          syncSignedInUser(signedIn, true);
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
       console.error('Sign-In failed:', err);
@@ -178,14 +253,46 @@ export default function App() {
 
   const handleSignOut = async () => {
     setAuthError(null);
+    const current = user;
     try {
+      if (current) {
+        await recordActivity({
+          actorUid: current.id,
+          actorEmail: current.email,
+          actorName: current.displayName || current.email || 'Signed-in User',
+          actorRole: current.role,
+          authProvider: current.provider,
+          eventType: 'auth_sign_out',
+          action: 'SIGN_OUT',
+          entityType: 'user',
+          entityId: current.id,
+          reason: `Signed out from ${current.provider}`,
+        }).catch(() => {});
+      }
       await adapter.signOut();
+      syncedUserRef.current = null;
       setUser(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-Out failed.';
       console.error('Sign-Out failed:', err);
       setAuthError(msg);
     }
+  };
+
+  const handleTrackNavigation = (moduleKey: string) => {
+    recordActivity({
+      actorUid: user?.id || 'local-visitor',
+      actorEmail: user?.email ?? null,
+      actorName: user?.displayName || user?.email || 'Guest / Admin',
+      actorRole: user?.role || 'admin',
+      authProvider: user?.provider || adapter.kind,
+      eventType: 'navigation',
+      moduleKey,
+      action: 'VIEW_MODULE',
+      entityType: 'module',
+      entityId: moduleKey,
+      reason: `Opened ${moduleKey}`,
+    }).catch(() => {});
   };
 
   const handleSaveSettings = async (next: SchoolSettings) => {
@@ -219,11 +326,26 @@ export default function App() {
       actorUid: user?.id || 'local-admin',
       actorName,
       actorRole,
+      actorEmail: user?.email ?? null,
+      authProvider: user?.provider || adapter.kind,
       action,
       entityType,
       entityId,
       reason,
     }).catch((e) => console.warn('Audit log write skipped:', e));
+
+    recordActivity({
+      actorUid: user?.id || 'local-admin',
+      actorEmail: user?.email ?? null,
+      actorName,
+      actorRole,
+      authProvider: user?.provider || adapter.kind,
+      eventType: 'crud_action',
+      action,
+      entityType,
+      entityId,
+      reason,
+    }).catch((e) => console.warn('Activity log write skipped:', e));
   };
 
   // Bi-directional helper to keep teacher.assignedClasses aligned when class teacher changes
@@ -382,6 +504,7 @@ export default function App() {
         academics,
         holidays,
         audit_logs: auditLogs,
+        users,
       },
       `${settings.schoolId}-backup-${new Date().toISOString().slice(0, 10)}.json`
     );
@@ -405,6 +528,7 @@ export default function App() {
     setAcademics(snap.academics);
     setHolidays(snap.holidays);
     setAuditLogs(snap.audit_logs);
+    setUsers(snap.users ?? []);
     flashStatus('Local DB reset to initial seed');
   };
 
@@ -415,7 +539,10 @@ export default function App() {
           content={content}
           settings={settings}
           activeDbProvider={settings.dbProvider}
-          onOpenPortal={() => setView('portal')}
+          onOpenPortal={() => {
+            setView('portal');
+            handleTrackNavigation('portal_overview');
+          }}
           onAdmissionCreated={(record) => {
             setAdmissions((prev) => [record, ...prev]);
             persistOne('admissions', record, record.applicantName);
@@ -424,6 +551,7 @@ export default function App() {
       ) : (
         <PortalWorkspace
           user={user}
+          users={users}
           authLoading={authLoading}
           authError={authError}
           onClearAuthError={() => setAuthError(null)}
@@ -432,7 +560,11 @@ export default function App() {
           saveStatus={saveStatus}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
-          onBackToWebsite={() => setView('website')}
+          onTrackModule={handleTrackNavigation}
+          onBackToWebsite={() => {
+            setView('website');
+            handleTrackNavigation('public_website');
+          }}
           settings={settings}
           onUpdateSettings={setSettings}
           onSaveSettings={handleSaveSettings}

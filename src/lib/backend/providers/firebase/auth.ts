@@ -30,10 +30,12 @@ function formatFirebaseAuthError(err: unknown): Error {
   const hostname = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
   switch (code) {
-    case 'auth/unauthorized-domain':
+    case 'auth/unauthorized-domain': {
+      const projectId = auth.app.options.projectId || 'trim-scion-34flp';
       return new Error(
-        `Google Sign-In blocked: "${hostname}" is not an authorized domain in Firebase Console (Authentication → Settings → Authorized domains).`
+        `Google Sign-In blocked: "${hostname}" is not an authorized domain in Firebase project "${projectId}". Add "${hostname}" at https://console.firebase.google.com/project/${projectId}/authentication/settings (Authorized domains → Add domain), then retry.`
       );
+    }
     case 'auth/popup-blocked':
       return new Error(
         'Sign-In popup was blocked by your browser. Allow popups for this site and click Sign in with Google again.'

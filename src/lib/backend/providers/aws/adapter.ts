@@ -8,6 +8,7 @@ import type {
   AuditLogInput,
   BackendAdapter,
   SaveAdmissionResult,
+  UserActivityInput,
 } from '../../types';
 import type {
   AdmissionRecord,
@@ -107,6 +108,7 @@ export class AwsBackendAdapter implements BackendAdapter {
         academics: INITIAL_ACADEMICS,
         holidays: INITIAL_HOLIDAYS,
         audit_logs: INITIAL_AUDIT,
+        users: [],
       };
     }
     const res = await fetch('/api/aws/erp', { cache: 'no-store' });
@@ -158,6 +160,44 @@ export class AwsBackendAdapter implements BackendAdapter {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...entry, schoolId: this.schoolId }),
     });
+  }
+
+  async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
+    try {
+      const res = await fetch('/api/aws/auth-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'profile',
+          schoolId: this.schoolId,
+          user: { ...user, isSignIn },
+        }),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json().catch(() => null)) as { syncedTo?: string[] } | null;
+      return Array.isArray(data?.syncedTo) ? data.syncedTo : ['aws'];
+    } catch {
+      return [];
+    }
+  }
+
+  async recordActivity(event: UserActivityInput): Promise<string[]> {
+    try {
+      const res = await fetch('/api/aws/auth-sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'activity',
+          schoolId: this.schoolId,
+          activity: event,
+        }),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json().catch(() => null)) as { syncedTo?: string[] } | null;
+      return Array.isArray(data?.syncedTo) ? data.syncedTo : ['aws'];
+    } catch {
+      return [];
+    }
   }
 
   async upsertErpRecord<T extends { id: string }>(

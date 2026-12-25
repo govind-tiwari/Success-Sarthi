@@ -6,6 +6,7 @@ import type {
   AuditLogInput,
   BackendAdapter,
   SaveAdmissionResult,
+  UserActivityInput,
 } from '../../types';
 import type {
   AdmissionRecord,
@@ -14,6 +15,7 @@ import type {
   ErpSnapshot,
   PublicContentItem,
   SchoolSettings,
+  UserProfileRecord,
 } from '@/types/erp';
 import {
   INITIAL_ACADEMICS,
@@ -39,6 +41,7 @@ import {
 } from '../firebase/auth';
 import { isFirebaseConfigured } from '@/lib/firebase';
 import { formatStudentId } from '@/lib/erpHelpers';
+import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
 const STORAGE_KEY = 'success_sarthi_db_v1';
 
@@ -59,6 +62,7 @@ function cloneSeedSnapshot(): ErpSnapshot {
       academics: INITIAL_ACADEMICS,
       holidays: INITIAL_HOLIDAYS,
       audit_logs: INITIAL_AUDIT,
+      users: [],
     })
   ) as ErpSnapshot;
 }
@@ -92,6 +96,7 @@ function readSnapshotFromStorage(): ErpSnapshot {
       academics: Array.isArray(parsed.academics) ? parsed.academics : seed.academics,
       holidays: Array.isArray(parsed.holidays) ? parsed.holidays : seed.holidays,
       audit_logs: Array.isArray(parsed.audit_logs) ? parsed.audit_logs : seed.audit_logs,
+      users: Array.isArray(parsed.users) ? parsed.users : [],
     };
   } catch {
     return seed;
@@ -213,6 +218,58 @@ export class LocalPreviewAdapter implements BackendAdapter {
     writeSnapshotToStorage(snap);
   }
 
+  async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
+    const snap = readSnapshotFromStorage();
+    const list: UserProfileRecord[] = Array.isArray(snap.users) ? [...snap.users] : [];
+    const nowIso = new Date().toISOString();
+    const existingIdx = list.findIndex((u) => u.id === user.id);
+    const existing = existingIdx >= 0 ? list[existingIdx] : null;
+    const remoteTargets = await mirrorUserProfileToServer(snap.settings.schoolId, user, isSignIn);
+    const mergedTargets = Array.from(new Set(['local', ...remoteTargets]));
+
+    const nextRecord: UserProfileRecord = {
+      id: user.id,
+      schoolId: snap.settings.schoolId,
+      email: user.email,
+      displayName: user.displayName || user.email || 'Signed-in User',
+      emailVerified: Boolean(user.emailVerified),
+      role: user.role,
+      authProvider: user.provider,
+      loginCount: (existing?.loginCount ?? 0) + (isSignIn ? 1 : 0),
+      lastLoginAt: isSignIn ? nowIso : (existing?.lastLoginAt ?? nowIso),
+      syncedTo: mergedTargets,
+    };
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = nextRecord;
+    } else {
+      list.unshift(nextRecord);
+    }
+    snap.users = list;
+    writeSnapshotToStorage(snap);
+    return mergedTargets;
+  }
+
+  async recordActivity(event: UserActivityInput): Promise<string[]> {
+    const snap = readSnapshotFromStorage();
+    if (event.eventType !== 'navigation') {
+      const audit: AuditEntry = {
+        id: `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        actorName: event.actorName,
+        actorRole: event.actorRole || 'Visitor',
+        action: event.action,
+        entityType: event.entityType,
+        entityId: event.entityId,
+        reason: event.reason,
+        createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+      };
+      snap.audit_logs = [audit, ...snap.audit_logs].slice(0, 500);
+      writeSnapshotToStorage(snap);
+    }
+    const remoteTargets = await mirrorActivityToServer(snap.settings.schoolId, event);
+    return Array.from(new Set(['local', ...remoteTargets]));
+  }
+
   async upsertErpRecord<T extends { id: string }>(
     collection: ErpCollectionKey,
     record: T
@@ -226,13 +283,14 @@ export class LocalPreviewAdapter implements BackendAdapter {
   ): Promise<void> {
     if (!records.length) return;
     const snap = readSnapshotFromStorage();
-    const list = [...(snap[collection] as unknown as { id: string }[])];
+    const rawList = snap[collection];
+    const list = Array.isArray(rawList) ? [...(rawList as unknown as { id: string }[])] : [];
     for (const rec of records) {
       const idx = list.findIndex((item) => item.id === rec.id);
       if (idx >= 0) {
         list[idx] = rec;
       } else {
-        if (collection === 'attendance' || collection === 'bills' || collection === 'admissions' || collection === 'audit_logs' || collection === 'notices') {
+        if (collection === 'attendance' || collection === 'bills' || collection === 'admissions' || collection === 'audit_logs' || collection === 'notices' || collection === 'users') {
           list.unshift(rec);
         } else {
           list.push(rec);
@@ -245,7 +303,8 @@ export class LocalPreviewAdapter implements BackendAdapter {
 
   async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
     const snap = readSnapshotFromStorage();
-    const list = (snap[collection] as unknown as { id: string }[]).filter(
+    const rawList = snap[collection];
+    const list = (Array.isArray(rawList) ? (rawList as unknown as { id: string }[]) : []).filter(
       (item) => item.id !== id
     );
     (snap as unknown as Record<string, unknown>)[collection] = list;

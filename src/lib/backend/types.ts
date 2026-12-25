@@ -26,6 +26,22 @@ export interface AuditLogInput {
   actorUid: string;
   actorName: string;
   actorRole?: string;
+  actorEmail?: string | null;
+  authProvider?: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  reason: string;
+}
+
+export interface UserActivityInput {
+  actorUid: string;
+  actorEmail?: string | null;
+  actorName: string;
+  actorRole: string;
+  authProvider: string;
+  eventType: 'auth_sign_in' | 'auth_sign_out' | 'navigation' | 'crud_action';
+  moduleKey?: string;
   action: string;
   entityType: string;
   entityId: string;
@@ -51,6 +67,10 @@ export interface BackendAdapter {
   ): Promise<SaveAdmissionResult>;
   persistSchoolSettings(settings: SchoolSettings): Promise<void>;
   appendAuditLog(entry: AuditLogInput): Promise<void>;
+
+  // Unified Auth Profile & Activity sync (mirrors Firebase / Supabase / Cognito to active DB)
+  syncUserProfile(user: AppUser, isSignIn?: boolean): Promise<string[]>;
+  recordActivity(event: UserActivityInput): Promise<string[]>;
 
   // Full ERP CRUD & sequence allocation
   loadAllErpData(): Promise<ErpSnapshot>;

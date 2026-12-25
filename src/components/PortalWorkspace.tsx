@@ -43,6 +43,7 @@ import type {
   SchoolSettings,
   StaffRecord,
   StudentRecord,
+  UserProfileRecord,
   UserRole,
 } from '../types/erp';
 
@@ -61,6 +62,7 @@ type ModuleKey =
 
 interface Props {
   user: AppUser | null;
+  users: UserProfileRecord[];
   authLoading: boolean;
   authError: string | null;
   onClearAuthError: () => void;
@@ -69,6 +71,7 @@ interface Props {
   saveStatus: string | null;
   onSignIn: () => void;
   onSignOut: () => void;
+  onTrackModule: (moduleKey: string) => void;
   onBackToWebsite: () => void;
   settings: SchoolSettings;
   onUpdateSettings: (next: SchoolSettings) => void;
@@ -204,6 +207,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 onClick={() => {
                   setActiveKey(item.key);
                   setSidebarOpen(false);
+                  props.onTrackModule(item.key);
                 }}
                 className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   active ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
@@ -222,8 +226,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <select
               value={roleView}
               onChange={(e) => {
-                setRoleView(e.target.value as UserRole);
+                const nextRole = e.target.value as UserRole;
+                setRoleView(nextRole);
                 setActiveKey('overview');
+                props.onTrackModule(`role_view:${nextRole}`);
               }}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
@@ -415,19 +421,19 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 <div className="rounded-lg border border-slate-200 bg-white p-5">
                   <h2 className="text-sm font-semibold text-[#0F2942]">Quick Actions</h2>
                   <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-                    <button type="button" onClick={() => setActiveKey('people')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                    <button type="button" onClick={() => { setActiveKey('people'); props.onTrackModule('people'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
                       <p className="font-semibold text-[#0F2942]">People & Classes</p>
                       <p className="mt-0.5 text-slate-500">Students, ID rules, teachers</p>
                     </button>
-                    <button type="button" onClick={() => setActiveKey('billing')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                    <button type="button" onClick={() => { setActiveKey('billing'); props.onTrackModule('billing'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
                       <p className="font-semibold text-[#0F2942]">Billing Counter</p>
                       <p className="mt-0.5 text-slate-500">Issue fees & book receipts</p>
                     </button>
-                    <button type="button" onClick={() => setActiveKey('attendance')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                    <button type="button" onClick={() => { setActiveKey('attendance'); props.onTrackModule('attendance'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
                       <p className="font-semibold text-[#0F2942]">NFC Attendance</p>
                       <p className="mt-0.5 text-slate-500">Readers & card tap log</p>
                     </button>
-                    <button type="button" onClick={() => setActiveKey('settings')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                    <button type="button" onClick={() => { setActiveKey('settings'); props.onTrackModule('settings'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
                       <p className="font-semibold text-[#0F2942]">DB, ID & R2 Config</p>
                       <p className="mt-0.5 text-slate-500">Sequence, backup & storage</p>
                     </button>
@@ -530,6 +536,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               staff={props.staff}
               students={props.students}
               auditLogs={props.auditLogs}
+              users={props.users}
               onAddAcademic={props.onAddAcademic}
               onUpdateAcademic={props.onUpdateAcademic}
               onDeleteAcademic={props.onDeleteAcademic}
