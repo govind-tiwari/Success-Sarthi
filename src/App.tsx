@@ -55,6 +55,8 @@ import type {
 export default function App() {
   const [view, setView] = useState<'website' | 'portal'>('website');
   const [user, setUser] = useState<AppUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
@@ -160,20 +162,29 @@ export default function App() {
   }, [adapter]);
 
   const handleSignIn = async () => {
+    setAuthError(null);
+    setAuthLoading(true);
     try {
       const signedIn = await adapter.signIn();
       if (signedIn) setUser(signedIn);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
       console.error('Sign-In failed:', err);
+      setAuthError(msg);
+    } finally {
+      setAuthLoading(false);
     }
   };
 
   const handleSignOut = async () => {
+    setAuthError(null);
     try {
       await adapter.signOut();
       setUser(null);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-Out failed.';
       console.error('Sign-Out failed:', err);
+      setAuthError(msg);
     }
   };
 
@@ -413,6 +424,9 @@ export default function App() {
       ) : (
         <PortalWorkspace
           user={user}
+          authLoading={authLoading}
+          authError={authError}
+          onClearAuthError={() => setAuthError(null)}
           backendDisplayName={adapter.displayName}
           canResetLocalDemo={adapter.kind === 'local'}
           saveStatus={saveStatus}

@@ -61,6 +61,9 @@ type ModuleKey =
 
 interface Props {
   user: AppUser | null;
+  authLoading: boolean;
+  authError: string | null;
+  onClearAuthError: () => void;
   backendDisplayName: string;
   canResetLocalDemo: boolean;
   saveStatus: string | null;
@@ -270,9 +273,14 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <PWAInstallButton compact />
             {props.user ? (
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline text-xs text-slate-700 max-w-[160px] truncate">
-                  {props.user.email}
-                </span>
+                <div className="hidden sm:block text-right">
+                  <p className="text-xs font-medium text-slate-800 max-w-[180px] truncate">
+                    {props.user.displayName || props.user.email}
+                  </p>
+                  <p className="text-[10px] text-slate-500 capitalize">
+                    {props.user.role.replace('_', ' ')} · {props.user.provider}
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={props.onSignOut}
@@ -286,14 +294,29 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               <button
                 type="button"
                 onClick={props.onSignIn}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] whitespace-nowrap cursor-pointer"
+                disabled={props.authLoading}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                Sign In
+                {props.authLoading ? 'Signing in...' : 'Google Sign-In'}
               </button>
             )}
           </div>
         </header>
+
+        {props.authError && (
+          <div className="no-print mx-6 mt-4 flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 max-w-[1200px] w-[calc(100%-3rem)] self-center">
+            <span>{props.authError}</span>
+            <button
+              type="button"
+              onClick={props.onClearAuthError}
+              className="rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+              aria-label="Dismiss auth error"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
           {currentModule === 'overview' && roleView === 'student_parent' && myStudent && (

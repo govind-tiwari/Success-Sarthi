@@ -6,7 +6,7 @@ import type {
   PublicContentItem,
   SchoolSettings,
 } from '@/types/erp';
-import type { BackendProviderKind } from '@/lib/config/environment';
+import type { AuthProviderKind, BackendProviderKind } from '@/lib/config/environment';
 
 export interface AppUser {
   id: string;
@@ -14,7 +14,7 @@ export interface AppUser {
   displayName: string | null;
   emailVerified: boolean;
   role: 'admin' | 'office_staff' | 'teacher' | 'student_parent' | 'visitor';
-  provider: BackendProviderKind;
+  provider: AuthProviderKind | BackendProviderKind;
 }
 
 export interface SaveAdmissionResult {

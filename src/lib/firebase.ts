@@ -1,14 +1,26 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const hasValidFirebaseConfig = Boolean(
+  firebaseConfig?.apiKey && firebaseConfig?.authDomain && firebaseConfig?.projectId
+);
+
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
+
 export const SCHOOL_ID = process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'Govindtiwari1998@gmail.com';
+
+export function isFirebaseConfigured(): boolean {
+  return hasValidFirebaseConfig;
+}
 
 export enum OperationType {
   CREATE = 'create',

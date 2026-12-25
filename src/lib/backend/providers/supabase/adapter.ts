@@ -122,13 +122,26 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       };
     }
 
-    const { error } = await supabase.auth.signInWithOAuth({
+    const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+    const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        queryParams: { prompt: 'select_account' },
+        skipBrowserRedirect: isInIframe,
       },
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      throw new Error(
+        `Supabase Google OAuth failed: ${error.message}. Verify Google provider is enabled and this URL is in Supabase Redirect URLs.`
+      );
+    }
+    if (isInIframe && data?.url) {
+      const popup = window.open(data.url, 'supabase_google_oauth', 'width=520,height=640,noopener,noreferrer');
+      if (!popup) {
+        throw new Error('Popup blocked. Allow popups for this site or open the app in a standalone tab to sign in with Google.');
+      }
+    }
     return null;
   }
 

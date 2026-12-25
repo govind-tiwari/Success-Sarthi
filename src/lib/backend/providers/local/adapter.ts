@@ -31,6 +31,13 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
+import {
+  getFirebaseCurrentUser,
+  onFirebaseAuthChange,
+  signInWithFirebaseGoogle,
+  signOutFromFirebase,
+} from '../firebase/auth';
+import { isFirebaseConfigured } from '@/lib/firebase';
 import { formatStudentId } from '@/lib/erpHelpers';
 
 const STORAGE_KEY = 'success_sarthi_db_v1';
@@ -102,33 +109,44 @@ function writeSnapshotToStorage(snapshot: ErpSnapshot): void {
 
 /**
  * Local persistent preview adapter backed by browser localStorage (`success_sarthi_db_v1`).
+ * Uses real Firebase Google OAuth when `firebase-applet-config.json` is configured.
  * Allowed ONLY when appEnv === 'development'. Never used in UAT or Production.
  */
 export class LocalPreviewAdapter implements BackendAdapter {
   readonly kind = 'local' as const;
   readonly displayName = 'Local Persistent DB (localStorage)';
 
+  private get useFirebaseGoogleAuth(): boolean {
+    return isFirebaseConfigured();
+  }
+
   async getCurrentUser(): Promise<AppUser | null> {
+    if (this.useFirebaseGoogleAuth) {
+      return getFirebaseCurrentUser();
+    }
     return null;
   }
 
   onAuthChange(callback: (user: AppUser | null) => void): () => void {
+    if (this.useFirebaseGoogleAuth) {
+      return onFirebaseAuthChange(callback);
+    }
     callback(null);
     return () => {};
   }
 
   async signIn(): Promise<AppUser | null> {
-    return {
-      id: 'local-admin',
-      email: 'admin@localhost',
-      displayName: 'Local Admin (Preview)',
-      emailVerified: true,
-      role: 'admin',
-      provider: 'local',
-    };
+    if (this.useFirebaseGoogleAuth) {
+      return signInWithFirebaseGoogle();
+    }
+    throw new Error('Google OAuth is not configured for this development preview. Configure Firebase or Supabase auth.');
   }
 
-  async signOut(): Promise<void> {}
+  async signOut(): Promise<void> {
+    if (this.useFirebaseGoogleAuth) {
+      await signOutFromFirebase();
+    }
+  }
 
   async loadAllErpData(): Promise<ErpSnapshot> {
     return readSnapshotFromStorage();
