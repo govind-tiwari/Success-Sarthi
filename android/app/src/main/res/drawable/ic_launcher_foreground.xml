@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.62"
+        android:scaleY="0.62"
+        android:translateX="0"
+        android:translateY="8">
+        <group
+            android:translateX="256"
+            android:translateY="268">
+            <!-- Open book base -->
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M-136,52 L-112,-44 L-12,-18 L-12,78 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M136,52 L112,-44 L12,-18 L12,78 Z" />
+            <path
+                android:fillColor="#C99A32"
+                android:pathData="M-148,64 L-12,96 L0,84 L12,96 L148,64 L136,46 L12,74 L0,64 L-12,74 L-136,46 Z" />
+            <!-- Compass star -->
+            <path
+                android:fillColor="#C99A32"
+                android:pathData="M0,-168 L24,-70 L98,-112 L54,-38 L148,-16 L54,6 L98,74 L24,36 L0,118 L-24,36 L-98,74 L-54,6 L-148,-16 L-54,-38 L-98,-112 L-24,-70 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M0,-140 L16,-54 L0,-18 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M0,-18 L16,-54 L78,-16 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M0,-18 L-16,18 L-78,-16 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M0,84 L-16,18 L0,-18 Z" />
+        </group>
+    </group>
+</vector>
