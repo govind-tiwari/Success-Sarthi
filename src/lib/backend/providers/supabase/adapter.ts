@@ -8,8 +8,37 @@ import {
   signOutFromFirebase,
 } from '../firebase/auth';
 import { getSupabaseBrowserClient } from './client';
-import type { AppUser, AuditLogInput, BackendAdapter, SaveAdmissionResult } from '../../types';
-import type { AdmissionRecord, PublicContentItem, SchoolSettings } from '@/types/erp';
+import type {
+  AllocatedStudentId,
+  AppUser,
+  AuditLogInput,
+  BackendAdapter,
+  SaveAdmissionResult,
+} from '../../types';
+import type {
+  AdmissionRecord,
+  ErpCollectionKey,
+  ErpSnapshot,
+  PublicContentItem,
+  SchoolSettings,
+} from '@/types/erp';
+import {
+  INITIAL_ACADEMICS,
+  INITIAL_ADMISSIONS,
+  INITIAL_ATTENDANCE,
+  INITIAL_AUDIT,
+  INITIAL_BILLS,
+  INITIAL_CLASSES,
+  INITIAL_CONTENT,
+  INITIAL_HOLIDAYS,
+  INITIAL_INVENTORY,
+  INITIAL_NOTICES,
+  INITIAL_READERS,
+  INITIAL_SETTINGS,
+  INITIAL_STAFF,
+  INITIAL_STUDENTS,
+} from '@/lib/seedData';
+import { formatStudentId } from '@/lib/erpHelpers';
 
 function mapSupabaseRole(raw?: string): AppUser['role'] {
   const value = (raw ?? '').toLowerCase();
@@ -111,6 +140,74 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     await supabase.auth.signOut();
   }
 
+  async loadSchoolSettings(): Promise<SchoolSettings> {
+    const supabase = getSupabaseBrowserClient();
+    const { data, error } = await supabase
+      .from('school_settings')
+      .select('*')
+      .eq('school_id', this.schoolId)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
+    }
+    return {
+      schoolId: String(data.school_id ?? this.schoolId),
+      schoolName: String(data.school_name ?? INITIAL_SETTINGS.schoolName),
+      dbProvider: (data.db_provider as SchoolSettings['dbProvider']) || 'postgres-rest',
+      r2BucketName: String(data.storage_bucket ?? INITIAL_SETTINGS.r2BucketName),
+      r2PublicBaseUrl: String(data.storage_public_base_url ?? INITIAL_SETTINGS.r2PublicBaseUrl),
+      cutoffTime: String(data.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
+      schoolGstin: String(data.school_gstin ?? INITIAL_SETTINGS.schoolGstin),
+      studentIdPrefix: String(data.student_id_prefix ?? INITIAL_SETTINGS.studentIdPrefix),
+      studentIdNextSeq: Number(data.student_id_next_seq ?? INITIAL_SETTINGS.studentIdNextSeq),
+      studentIdPadding: Number(data.student_id_padding ?? INITIAL_SETTINGS.studentIdPadding),
+      studentIdSuffix: String(data.student_id_suffix ?? INITIAL_SETTINGS.studentIdSuffix),
+    };
+  }
+
+  async loadAllErpData(): Promise<ErpSnapshot> {
+    const supabase = getSupabaseBrowserClient();
+    const settings = await this.loadSchoolSettings();
+    const { data: rows, error } = await supabase
+      .from('erp_records')
+      .select('collection, record_id, payload')
+      .eq('school_id', this.schoolId);
+
+    const grouped: Record<string, unknown[]> = {};
+    if (!error && Array.isArray(rows)) {
+      for (const r of rows) {
+        const key = String(r.collection);
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push(r.payload);
+      }
+    }
+
+    const pick = <T>(key: ErpCollectionKey, fallback: T[]): T[] => {
+      const list = grouped[key];
+      return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
+    };
+
+    const visibleContentFallback = await this.loadVisiblePublicContent();
+
+    return {
+      settings,
+      content: pick('content', visibleContentFallback.length ? visibleContentFallback : INITIAL_CONTENT),
+      classes: pick('classes', INITIAL_CLASSES),
+      students: pick('students', INITIAL_STUDENTS),
+      staff: pick('staff', INITIAL_STAFF),
+      admissions: pick('admissions', INITIAL_ADMISSIONS),
+      readers: pick('readers', INITIAL_READERS),
+      attendance: pick('attendance', INITIAL_ATTENDANCE),
+      inventory: pick('inventory', INITIAL_INVENTORY),
+      bills: pick('bills', INITIAL_BILLS),
+      notices: pick('notices', INITIAL_NOTICES),
+      academics: pick('academics', INITIAL_ACADEMICS),
+      holidays: pick('holidays', INITIAL_HOLIDAYS),
+      audit_logs: pick('audit_logs', INITIAL_AUDIT),
+    };
+  }
+
   async loadVisiblePublicContent(): Promise<PublicContentItem[]> {
     const supabase = getSupabaseBrowserClient();
     const { data, error } = await supabase
@@ -143,6 +240,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   ): Promise<SaveAdmissionResult> {
     const supabase = getSupabaseBrowserClient();
     const id = `adm_${Date.now()}`;
+    const createdAt = new Date().toISOString().slice(0, 10);
     const { error } = await supabase.from('admission_enquiries').insert({
       id,
       school_id: this.schoolId,
@@ -156,6 +254,25 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       status: 'pending',
     });
     if (error) throw new Error(error.message);
+
+    // Best-effort sync to unified ERP collection table
+    await supabase
+      .from('erp_records')
+      .upsert({
+        school_id: this.schoolId,
+        collection: 'admissions',
+        record_id: id,
+        payload: {
+          ...enquiry,
+          id,
+          schoolId: this.schoolId,
+          status: 'pending',
+          createdAt,
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .then(() => {});
+
     return { id, storedIn: 'Supabase PostgreSQL (UAT)' };
   }
 
@@ -169,14 +286,19 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       storage_public_base_url: settings.r2PublicBaseUrl.trim().slice(0, 240),
       cutoff_time: settings.cutoffTime.trim().slice(0, 16),
       school_gstin: settings.schoolGstin.trim().slice(0, 30),
+      student_id_prefix: settings.studentIdPrefix.trim().slice(0, 24),
+      student_id_next_seq: Math.max(1, Math.floor(Number(settings.studentIdNextSeq) || 1)),
+      student_id_padding: Math.min(8, Math.max(1, Math.floor(Number(settings.studentIdPadding) || 3))),
+      student_id_suffix: settings.studentIdSuffix.trim().slice(0, 16),
     });
     if (error) throw new Error(error.message);
   }
 
   async appendAuditLog(entry: AuditLogInput): Promise<void> {
     const supabase = getSupabaseBrowserClient();
+    const id = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const { error } = await supabase.from('audit_logs').insert({
-      id: `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+      id,
       school_id: this.schoolId,
       actor_uid: entry.actorUid.slice(0, 128),
       actor_name: entry.actorName.slice(0, 120),
@@ -187,5 +309,139 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       reason: entry.reason.slice(0, 300),
     });
     if (error) throw new Error(error.message);
+
+    await supabase
+      .from('erp_records')
+      .upsert({
+        school_id: this.schoolId,
+        collection: 'audit_logs',
+        record_id: id,
+        payload: {
+          id,
+          actorName: entry.actorName,
+          actorRole: entry.actorRole ?? 'staff',
+          action: entry.action,
+          entityType: entry.entityType,
+          entityId: entry.entityId,
+          reason: entry.reason,
+          createdAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+        },
+        updated_at: new Date().toISOString(),
+      })
+      .then(() => {});
+  }
+
+  async upsertErpRecord<T extends { id: string }>(
+    collection: ErpCollectionKey,
+    record: T
+  ): Promise<void> {
+    await this.upsertErpRecords(collection, [record]);
+  }
+
+  async upsertErpRecords<T extends { id: string }>(
+    collection: ErpCollectionKey,
+    records: T[]
+  ): Promise<void> {
+    if (!records.length) return;
+    const supabase = getSupabaseBrowserClient();
+    const now = new Date().toISOString();
+    const payloadRows = records.map((rec) => ({
+      school_id: this.schoolId,
+      collection,
+      record_id: rec.id,
+      payload: rec,
+      updated_at: now,
+    }));
+    const { error } = await supabase
+      .from('erp_records')
+      .upsert(payloadRows, { onConflict: 'school_id,collection,record_id' });
+    if (error) throw new Error(error.message);
+
+    // Sync normalized public content table when editing CMS items
+    if (collection === 'content') {
+      const cmsRows = (records as unknown as PublicContentItem[]).map((item) => ({
+        id: item.id,
+        school_id: this.schoolId,
+        section: item.section.toUpperCase(),
+        title: item.title,
+        subtitle: item.subtitle,
+        category: item.category,
+        media_url: item.mediaUrl,
+        storage_key: item.r2Key ?? null,
+        visible: item.visible,
+        sort_order: item.sortOrder,
+        consent_verified: Boolean(item.consentVerified),
+        updated_at: now,
+      }));
+      await supabase.from('school_content').upsert(cmsRows).then(() => {});
+    }
+
+    // Sync normalized admission status changes
+    if (collection === 'admissions') {
+      for (const adm of records as unknown as AdmissionRecord[]) {
+        await supabase
+          .from('admission_enquiries')
+          .upsert({
+            id: adm.id,
+            school_id: this.schoolId,
+            applicant_name: adm.applicantName,
+            target_class: adm.targetClass,
+            guardian_name: adm.guardianName,
+            phone: adm.phone,
+            email: adm.email,
+            notes: adm.notes,
+            document_key: adm.documentKey ?? null,
+            status: adm.status,
+          })
+          .then(() => {});
+      }
+    }
+  }
+
+  async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+    const supabase = getSupabaseBrowserClient();
+    const { error } = await supabase
+      .from('erp_records')
+      .delete()
+      .eq('school_id', this.schoolId)
+      .eq('collection', collection)
+      .eq('record_id', id);
+    if (error) throw new Error(error.message);
+
+    if (collection === 'content') {
+      await supabase
+        .from('school_content')
+        .delete()
+        .eq('school_id', this.schoolId)
+        .eq('id', id)
+        .then(() => {});
+    } else if (collection === 'admissions') {
+      await supabase
+        .from('admission_enquiries')
+        .delete()
+        .eq('school_id', this.schoolId)
+        .eq('id', id)
+        .then(() => {});
+    }
+  }
+
+  async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+    const supabase = getSupabaseBrowserClient();
+    // Try atomic PostgreSQL RPC first
+    const { data, error } = await supabase.rpc('next_student_id', {
+      p_school_id: this.schoolId,
+    });
+    if (!error && typeof data === 'string' && data.trim()) {
+      const updated = await this.loadSchoolSettings();
+      return { studentId: data, nextSeq: updated.studentIdNextSeq };
+    }
+
+    // Fallback to settings increment if migration 0002 RPC isn't applied yet
+    const cfg = currentSettings ?? (await this.loadSchoolSettings());
+    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
+    const studentId = formatStudentId(cfg, seq);
+    const nextSeq = seq + 1;
+    await this.persistSchoolSettings({ ...cfg, studentIdNextSeq: nextSeq });
+    return { studentId, nextSeq };
   }
 }

@@ -1,5 +1,12 @@
 import { getBackendAdapter } from '@/lib/backend';
-import type { AdmissionRecord, DbProviderId, PublicContentItem, SchoolSettings } from '@/types/erp';
+import type {
+  AdmissionRecord,
+  DbProviderId,
+  ErpCollectionKey,
+  ErpSnapshot,
+  PublicContentItem,
+  SchoolSettings,
+} from '@/types/erp';
 
 export interface DbProviderDescriptor {
   id: DbProviderId;
@@ -33,6 +40,10 @@ export const DB_PROVIDERS: DbProviderDescriptor[] = [
   },
 ];
 
+export async function loadAllErpData(): Promise<ErpSnapshot> {
+  return getBackendAdapter().loadAllErpData();
+}
+
 export async function saveAdmissionEnquiry(
   provider: DbProviderId,
   enquiry: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>
@@ -51,6 +62,34 @@ export async function loadVisiblePublicContent(): Promise<PublicContentItem[]> {
 
 export async function persistSchoolSettings(settings: SchoolSettings): Promise<void> {
   return getBackendAdapter().persistSchoolSettings(settings);
+}
+
+export async function upsertErpRecord<T extends { id: string }>(
+  collection: ErpCollectionKey,
+  record: T
+): Promise<void> {
+  return getBackendAdapter().upsertErpRecord(collection, record);
+}
+
+export async function upsertErpRecords<T extends { id: string }>(
+  collection: ErpCollectionKey,
+  records: T[]
+): Promise<void> {
+  return getBackendAdapter().upsertErpRecords(collection, records);
+}
+
+export async function deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+  return getBackendAdapter().deleteErpRecord(collection, id);
+}
+
+export async function allocateNextStudentId(currentSettings?: SchoolSettings) {
+  return getBackendAdapter().allocateNextStudentId(currentSettings);
+}
+
+export async function resetErpSnapshot(): Promise<ErpSnapshot | null> {
+  const adapter = getBackendAdapter();
+  if (!adapter.resetErpSnapshot) return null;
+  return adapter.resetErpSnapshot();
 }
 
 export async function appendAuditLog(entry: {

@@ -1,70 +1,242 @@
-import React, { useState } from 'react';
-import { Check, Printer, Upload, UserPlus } from 'lucide-react';
-import type { AdmissionRecord, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Edit3,
+  Hash,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  AdmissionRecord,
+  SchoolClass,
+  SchoolSettings,
+  StaffRecord,
+  StudentRecord,
+} from '../../types/erp';
+import { calculateGrade, formatStudentId } from '../../lib/erpHelpers';
 
 interface Props {
+  settings: SchoolSettings;
   classes: SchoolClass[];
   students: StudentRecord[];
   staff: StaffRecord[];
   admissions: AdmissionRecord[];
+  onSaveSettings: (next: SchoolSettings) => Promise<void> | void;
+  onAllocateStudentId: () => Promise<string>;
   onAddClass: (cls: SchoolClass) => void;
+  onUpdateClass: (cls: SchoolClass) => void;
+  onDeleteClass: (id: string) => void;
   onAddStudents: (records: StudentRecord[]) => void;
-  onUpdateStudentConsent: (id: string, consent: boolean) => void;
-  onConvertAdmission: (adm: AdmissionRecord) => void;
-  onUpdateAdmissionStatus: (id: string, status: AdmissionRecord['status']) => void;
+  onUpdateStudent: (stu: StudentRecord) => void;
+  onDeleteStudent: (id: string) => void;
+  onAddAdmission: (adm: AdmissionRecord) => void;
+  onUpdateAdmission: (adm: AdmissionRecord) => void;
+  onDeleteAdmission: (id: string) => void;
+  onConvertAdmission: (adm: AdmissionRecord) => Promise<StudentRecord | void> | void;
+  onAddStaff: (st: StaffRecord) => void;
+  onUpdateStaff: (st: StaffRecord) => void;
+  onDeleteStaff: (id: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
+const OFFICE_MODULES = ['billing', 'admissions', 'attendance', 'academics', 'notices', 'inventory', 'library', 'cms'];
+
 export const PeopleClassesModule: React.FC<Props> = ({
+  settings,
   classes,
   students,
   staff,
   admissions,
+  onSaveSettings,
+  onAllocateStudentId,
   onAddClass,
+  onUpdateClass,
+  onDeleteClass,
   onAddStudents,
-  onUpdateStudentConsent,
+  onUpdateStudent,
+  onDeleteStudent,
+  onAddAdmission,
+  onUpdateAdmission,
+  onDeleteAdmission,
   onConvertAdmission,
-  onUpdateAdmissionStatus,
+  onAddStaff,
+  onUpdateStaff,
+  onDeleteStaff,
   onAddAudit,
 }) => {
   const [subTab, setSubTab] = useState<'students' | 'admissions' | 'classes' | 'staff'>('students');
   const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
   const [docType, setDocType] = useState<'id' | 'bonafide' | 'transfer' | 'character'>('id');
 
-  // New student form
+  // Inline delete confirm state: `${entity}:${id}`
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+
+  // Student ID sequence configurator
+  const [seqPrefix, setSeqPrefix] = useState(settings.studentIdPrefix);
+  const [seqNext, setSeqNext] = useState(String(settings.studentIdNextSeq));
+  const [seqPad, setSeqPad] = useState(String(settings.studentIdPadding));
+  const [seqSuffix, setSeqSuffix] = useState(settings.studentIdSuffix);
+  const [seqSavedMsg, setSeqSavedMsg] = useState<string | null>(null);
+
+  // Sync sequence editor when settings hydrate or auto-advance
+  React.useEffect(() => {
+    setSeqPrefix(settings.studentIdPrefix);
+    setSeqNext(String(settings.studentIdNextSeq));
+    setSeqPad(String(settings.studentIdPadding));
+    setSeqSuffix(settings.studentIdSuffix);
+  }, [settings.studentIdPrefix, settings.studentIdNextSeq, settings.studentIdPadding, settings.studentIdSuffix]);
+
+  const livePreviewId = formatStudentId(
+    {
+      studentIdPrefix: seqPrefix,
+      studentIdPadding: Number(seqPad) || 0,
+      studentIdSuffix: seqSuffix,
+    },
+    Number(seqNext) || 1
+  );
+
+  const handleSaveIdRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: SchoolSettings = {
+      ...settings,
+      studentIdPrefix: seqPrefix.slice(0, 24),
+      studentIdNextSeq: Math.max(1, Math.floor(Number(seqNext) || 1)),
+      studentIdPadding: Math.min(8, Math.max(0, Math.floor(Number(seqPad) || 0))),
+      studentIdSuffix: seqSuffix.slice(0, 16),
+    };
+    await onSaveSettings(updated);
+    onAddAudit(
+      'UPDATE_STUDENT_ID_SEQUENCE',
+      'settings',
+      settings.schoolId,
+      `Next Student ID set to ${formatStudentId(updated, updated.studentIdNextSeq)}`
+    );
+    setSeqSavedMsg(`Saved! Next admission ID: ${formatStudentId(updated, updated.studentIdNextSeq)}`);
+    setTimeout(() => setSeqSavedMsg(null), 4000);
+  };
+
+  // Students filters & create form
+  const [stuSearch, setStuSearch] = useState('');
+  const [stuClassFilter, setStuClassFilter] = useState('all');
+  const [stuStatusFilter, setStuStatusFilter] = useState('all');
   const [stuName, setStuName] = useState('');
-  const [stuClass, setStuClass] = useState('Grade 5');
-  const [stuSection, setStuSection] = useState('A');
+  const [stuLoginOverride, setStuLoginOverride] = useState('');
+  const [stuClass, setStuClass] = useState(classes[0]?.name || 'Grade 5');
+  const [stuSection, setStuSection] = useState(classes[0]?.section || 'A');
   const [stuCard, setStuCard] = useState('');
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
-  const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
+  const [stuFeedback, setStuFeedback] = useState<string | null>(null);
 
-  // New class form
+  // Full Student Edit Modal
+  const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [newAchievement, setNewAchievement] = useState('');
+  const [newMarkSubject, setNewMarkSubject] = useState('');
+  const [newMarkScore, setNewMarkScore] = useState('');
+  const [newMarkMax, setNewMarkMax] = useState('100');
+
+  // Admissions state
+  const [admSearch, setAdmSearch] = useState('');
+  const [admStatusFilter, setAdmStatusFilter] = useState('all');
+  const [admApplicant, setAdmApplicant] = useState('');
+  const [admClass, setAdmClass] = useState(classes[0]?.name || 'Grade 5');
+  const [admGuardian, setAdmGuardian] = useState('');
+  const [admPhone, setAdmPhone] = useState('');
+  const [admEmail, setAdmEmail] = useState('');
+  const [admNotes, setAdmNotes] = useState('');
+  const [editingAdm, setEditingAdm] = useState<AdmissionRecord | null>(null);
+  const [admFeedback, setAdmFeedback] = useState<string | null>(null);
+
+  // Classes create/edit state
+  const teachers = useMemo(() => staff.filter((s) => s.role === 'teacher'), [staff]);
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [clsName, setClsName] = useState('');
   const [clsSection, setClsSection] = useState('A');
   const [clsCap, setClsCap] = useState('');
   const [clsFee, setClsFee] = useState('3000');
-  const [clsTeacher, setClsTeacher] = useState(staff[0]?.name || '');
+  const [clsTeacherId, setClsTeacherId] = useState(teachers[0]?.id || '');
+  const [clsCoTeachers, setClsCoTeachers] = useState<string[]>([]);
 
-  const handleAddStudent = (e: React.FormEvent) => {
+  // Staff create/edit/payslip state
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [stName, setStName] = useState('');
+  const [stLoginId, setStLoginId] = useState('');
+  const [stRole, setStRole] = useState<'teacher' | 'office_staff'>('teacher');
+  const [stDept, setStDept] = useState('');
+  const [stCard, setStCard] = useState('');
+  const [stPhone, setStPhone] = useState('');
+  const [stSalary, setStSalary] = useState('35000');
+  const [stLeaveBal, setStLeaveBal] = useState('12');
+  const [stClasses, setStClasses] = useState<string[]>([]);
+  const [stModules, setStModules] = useState<string[]>(['attendance', 'academics', 'notices']);
+  const [payslipStaff, setPayslipStaff] = useState<StaffRecord | null>(null);
+  const [leaveDate, setLeaveDate] = useState('');
+  const [leaveReason, setLeaveReason] = useState('');
+  const [leaveTargetStaffId, setLeaveTargetStaffId] = useState<string | null>(null);
+
+  // Computed class student counts dynamically from real students list
+  const getClassStudentCount = (cls: SchoolClass) =>
+    students.filter((s) => s.className === cls.name && s.section === cls.section).length;
+
+  const filteredStudents = useMemo(() => {
+    const q = stuSearch.trim().toLowerCase();
+    return students.filter((s) => {
+      const matchClass =
+        stuClassFilter === 'all' || `${s.className}-${s.section}` === stuClassFilter || s.className === stuClassFilter;
+      const matchStatus = stuStatusFilter === 'all' || s.status === stuStatusFilter;
+      const matchQuery =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        s.loginId.toLowerCase().includes(q) ||
+        s.cardCode.toLowerCase().includes(q) ||
+        s.guardianName.toLowerCase().includes(q);
+      return matchClass && matchStatus && matchQuery;
+    });
+  }, [students, stuSearch, stuClassFilter, stuStatusFilter]);
+
+  const filteredAdmissions = useMemo(() => {
+    const q = admSearch.trim().toLowerCase();
+    return admissions.filter((a) => {
+      const matchStatus = admStatusFilter === 'all' || a.status === admStatusFilter;
+      const matchQ =
+        !q ||
+        a.applicantName.toLowerCase().includes(q) ||
+        a.guardianName.toLowerCase().includes(q) ||
+        a.phone.toLowerCase().includes(q) ||
+        a.targetClass.toLowerCase().includes(q);
+      return matchStatus && matchQ;
+    });
+  }, [admissions, admSearch, admStatusFilter]);
+
+  const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!stuName.trim() || !stuGuardian.trim()) return;
-    const nextNum = 101 + students.length;
+    const loginId = stuLoginOverride.trim() || (await onAllocateStudentId());
+    const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
+    const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
     const rec: StudentRecord = {
       id: `stu-${Date.now()}`,
-      schoolId: 'success-sarthi',
-      loginId: `SS-2026-${nextNum}`,
+      schoolId: settings.schoolId,
+      loginId,
       name: stuName.trim(),
       className: stuClass,
       section: stuSection,
-      rollNo: String(nextNum - 90).padStart(2, '0'),
-      cardCode: stuCard.trim().toUpperCase() || `NTAG-${nextNum}-${Math.floor(1000 + Math.random() * 8999)}`,
+      rollNo: String(classCount + 1).padStart(2, '0'),
+      cardCode:
+        stuCard.trim().toUpperCase() || `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`,
       guardianName: stuGuardian.trim(),
       guardianPhone: stuPhone.trim() || '+91 98000 00000',
       parentalConsent: false,
       status: 'active',
-      feeDue: 3000,
+      feeDue: clsMatch?.monthlyFee ?? 3000,
       attendancePct: 100,
       lastRemarks: 'New enrolment record created.',
       achievements: [],
@@ -75,7 +247,9 @@ export const PeopleClassesModule: React.FC<Props> = ({
     };
     onAddStudents([rec]);
     onAddAudit('ADD_STUDENT', 'student', rec.loginId, `Enrolled ${rec.name} in ${rec.className}-${rec.section}`);
+    setStuFeedback(`Enrolled ${rec.name} with Student ID ${rec.loginId}`);
     setStuName('');
+    setStuLoginOverride('');
     setStuCard('');
     setStuGuardian('');
     setStuPhone('');
@@ -87,21 +261,29 @@ export const PeopleClassesModule: React.FC<Props> = ({
     const text = await file.text();
     const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const parsed: StudentRecord[] = [];
-    lines.forEach((line, idx) => {
-      if (idx === 0 && line.toLowerCase().includes('name')) return;
-      const [name, className = 'Grade 5', section = 'A', guardianName = 'Parent', phone = '+91 98000 00000', cardCode = ''] =
-        line.split(',').map((c) => c.trim());
-      if (!name) return;
-      const n = 200 + students.length + idx;
+    for (let idx = 0; idx < lines.length; idx++) {
+      const line = lines[idx];
+      if (idx === 0 && line.toLowerCase().includes('name')) continue;
+      const [
+        name,
+        className = 'Grade 5',
+        section = 'A',
+        guardianName = 'Parent',
+        phone = '+91 98000 00000',
+        cardCode = '',
+        explicitLoginId = '',
+      ] = line.split(',').map((c) => c.trim());
+      if (!name) continue;
+      const loginId = explicitLoginId || (await onAllocateStudentId());
       parsed.push({
         id: `stu-imp-${Date.now()}-${idx}`,
-        schoolId: 'success-sarthi',
-        loginId: `SS-2026-${n}`,
+        schoolId: settings.schoolId,
+        loginId,
         name,
         className,
         section,
-        rollNo: String(idx + 1).padStart(2, '0'),
-        cardCode: cardCode || `NTAG-IMP-${n}`,
+        rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
+        cardCode: cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
         guardianName,
         guardianPhone: phone,
         parentalConsent: false,
@@ -112,33 +294,183 @@ export const PeopleClassesModule: React.FC<Props> = ({
         achievements: [],
         marks: [],
       });
-    });
+    }
     if (parsed.length > 0) {
       onAddStudents(parsed);
-      onAddAudit('BULK_IMPORT_STUDENTS', 'student', 'csv', `Imported ${parsed.length} student records`);
-      setCsvFeedback(`Imported ${parsed.length} student(s) from ${file.name}.`);
+      onAddAudit('BULK_IMPORT_STUDENTS', 'student', 'csv', `Imported ${parsed.length} student records using ID sequence`);
+      setStuFeedback(`Imported ${parsed.length} student(s) from ${file.name}.`);
     } else {
-      setCsvFeedback('No valid rows found. Expected columns: Name, Class, Section, Guardian, Phone, CardCode');
+      setStuFeedback('No valid rows found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)');
     }
     e.target.value = '';
   };
 
-  const handleAddClass = (e: React.FormEvent) => {
+  const resetClassForm = () => {
+    setEditingClassId(null);
+    setClsName('');
+    setClsSection('A');
+    setClsCap('');
+    setClsFee('3000');
+    setClsTeacherId(teachers[0]?.id || '');
+    setClsCoTeachers([]);
+  };
+
+  const startEditClass = (cls: SchoolClass) => {
+    setEditingClassId(cls.id);
+    setClsName(cls.name);
+    setClsSection(cls.section);
+    setClsCap(cls.capacity === null ? '' : String(cls.capacity));
+    setClsFee(String(cls.monthlyFee));
+    const matchedTeacher = staff.find((s) => s.id === cls.classTeacherId || s.name === cls.teacherName);
+    setClsTeacherId(matchedTeacher?.id || '');
+    setClsCoTeachers(cls.coTeachers || []);
+  };
+
+  const handleSaveClass = (e: React.FormEvent) => {
     e.preventDefault();
     if (!clsName.trim()) return;
-    const rec: SchoolClass = {
-      id: `cls-${Date.now()}`,
-      schoolId: 'success-sarthi',
-      name: clsName.trim(),
-      section: clsSection.trim() || 'A',
-      capacity: clsCap.trim() ? Number(clsCap) : null,
-      teacherName: clsTeacher,
-      monthlyFee: Number(clsFee || 0),
-      studentCount: 0,
+    const assignedTeacher = staff.find((s) => s.id === clsTeacherId);
+    const teacherName = assignedTeacher?.name || 'Unassigned';
+    const classLabel = `${clsName.trim()}-${clsSection.trim() || 'A'}`;
+    if (editingClassId) {
+      const existing = classes.find((c) => c.id === editingClassId);
+      const updated: SchoolClass = {
+        id: editingClassId,
+        schoolId: existing?.schoolId || settings.schoolId,
+        name: clsName.trim(),
+        section: clsSection.trim() || 'A',
+        capacity: clsCap.trim() ? Number(clsCap) : null,
+        classTeacherId: assignedTeacher?.id,
+        teacherName,
+        coTeachers: clsCoTeachers,
+        monthlyFee: Number(clsFee || 0),
+        studentCount: students.filter((s) => s.className === clsName.trim() && s.section === (clsSection.trim() || 'A')).length,
+      };
+      onUpdateClass(updated);
+      onAddAudit('UPDATE_CLASS', 'class', classLabel, `Updated class manager to ${teacherName} (Co: ${clsCoTeachers.join(', ') || 'None'})`);
+    } else {
+      const rec: SchoolClass = {
+        id: `cls-${Date.now()}`,
+        schoolId: settings.schoolId,
+        name: clsName.trim(),
+        section: clsSection.trim() || 'A',
+        capacity: clsCap.trim() ? Number(clsCap) : null,
+        classTeacherId: assignedTeacher?.id,
+        teacherName,
+        coTeachers: clsCoTeachers,
+        monthlyFee: Number(clsFee || 0),
+        studentCount: 0,
+      };
+      onAddClass(rec);
+      onAddAudit('ADD_CLASS', 'class', classLabel, `Created class managed by ${teacherName}`);
+    }
+    resetClassForm();
+  };
+
+  const resetStaffForm = () => {
+    setEditingStaffId(null);
+    setStName('');
+    setStLoginId('');
+    setStRole('teacher');
+    setStDept('');
+    setStCard('');
+    setStPhone('');
+    setStSalary('35000');
+    setStLeaveBal('12');
+    setStClasses([]);
+    setStModules(['attendance', 'academics', 'notices']);
+  };
+
+  const startEditStaff = (st: StaffRecord) => {
+    setEditingStaffId(st.id);
+    setStName(st.name);
+    setStLoginId(st.loginId);
+    setStRole(st.role);
+    setStDept(st.department);
+    setStCard(st.cardCode);
+    setStPhone(st.phone);
+    setStSalary(String(st.salary));
+    setStLeaveBal(String(st.leaveBalance));
+    setStClasses(st.assignedClasses || []);
+    setStModules(st.modules || []);
+  };
+
+  const handleSaveStaff = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stName.trim()) return;
+    const prefix = stRole === 'teacher' ? 'TCH' : 'OFC';
+    const existing = editingStaffId ? staff.find((s) => s.id === editingStaffId) : null;
+    const record: StaffRecord = {
+      id: editingStaffId || `stf-${Date.now()}`,
+      schoolId: settings.schoolId,
+      loginId: stLoginId.trim() || `${prefix}-2026-${String(staff.length + 1).padStart(2, '0')}`,
+      name: stName.trim(),
+      role: stRole,
+      department: stDept.trim() || (stRole === 'teacher' ? 'Academics' : 'Administration'),
+      cardCode: stCard.trim().toUpperCase() || `NTAG-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`,
+      phone: stPhone.trim() || '+91 98220 00000',
+      salary: Number(stSalary || 0),
+      leaveBalance: Number(stLeaveBal || 0),
+      assignedClasses: stClasses,
+      modules: stModules,
+      leaveRequests: existing?.leaveRequests || [],
     };
-    onAddClass(rec);
-    setClsName('');
-    setClsCap('');
+    if (editingStaffId) {
+      onUpdateStaff(record);
+      onAddAudit('UPDATE_STAFF', 'staff', record.loginId, `Updated ${record.name} (${record.role})`);
+    } else {
+      onAddStaff(record);
+      onAddAudit('ADD_STAFF', 'staff', record.loginId, `Added ${record.name} (${record.role})`);
+    }
+    resetStaffForm();
+  };
+
+  const handleAddAdmission = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!admApplicant.trim() || !admGuardian.trim()) return;
+    const rec: AdmissionRecord = {
+      id: `adm-${Date.now()}`,
+      schoolId: settings.schoolId,
+      applicantName: admApplicant.trim(),
+      targetClass: admClass,
+      guardianName: admGuardian.trim(),
+      phone: admPhone.trim() || '+91 98000 00000',
+      email: admEmail.trim(),
+      notes: admNotes.trim(),
+      status: 'pending',
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    onAddAdmission(rec);
+    onAddAudit('ADD_ADMISSION', 'admission', rec.id, `Walk-in enquiry for ${rec.applicantName} (${rec.targetClass})`);
+    setAdmApplicant('');
+    setAdmGuardian('');
+    setAdmPhone('');
+    setAdmEmail('');
+    setAdmNotes('');
+    setAdmFeedback(`Saved enquiry for ${rec.applicantName}.`);
+  };
+
+  const handleAddMarkToEditing = () => {
+    if (!editingStudent || !newMarkSubject.trim()) return;
+    const score = Number(newMarkScore) || 0;
+    const maxScore = Number(newMarkMax) || 100;
+    const grade = calculateGrade(score, maxScore);
+    setEditingStudent({
+      ...editingStudent,
+      marks: [...editingStudent.marks, { subject: newMarkSubject.trim(), score, maxScore, grade }],
+    });
+    setNewMarkSubject('');
+    setNewMarkScore('');
+    setNewMarkMax('100');
+  };
+
+  const handleAddAchievementToEditing = () => {
+    if (!editingStudent || !newAchievement.trim()) return;
+    setEditingStudent({
+      ...editingStudent,
+      achievements: [...editingStudent.achievements, newAchievement.trim()],
+    });
+    setNewAchievement('');
   };
 
   return (
@@ -147,7 +479,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">People, Admissions & Classes</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Student profiles, Excel/CSV import, optional class capacity, admissions conversion, and printable PDF certificates.
+            Complete A-to-Z CRUD with Admin-controlled Student ID sequence, class manager assignments, marks, staff leave & payslips.
           </p>
         </div>
         <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
@@ -166,305 +498,1367 @@ export const PeopleClassesModule: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* STUDENTS TAB */}
       {subTab === 'students' && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-7 space-y-5 no-print">
-            <form onSubmit={handleAddStudent} className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-[#0F2942]">Enrol Student or Import CSV/Excel</h3>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700 hover:border-[#0F2942]">
-                  <Upload className="h-3.5 w-3.5" />
-                  Import CSV
-                  <input type="file" accept=".csv,.txt" className="sr-only" onChange={handleCsvImport} />
-                </label>
+        <div className="space-y-5">
+          {/* Admin Student ID Sequence Configurator */}
+          <form
+            onSubmit={handleSaveIdRule}
+            className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 no-print"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Hash className="h-4 w-4 text-[#0F2942]" />
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[#0F2942]">
+                  Admin Student ID Sequence
+                </h3>
               </div>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <span className="rounded-md bg-white border border-slate-200 px-2.5 py-1 text-xs font-mono text-[#0F2942]">
+                Next Auto ID: <strong>{livePreviewId}</strong>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Prefix / Words</label>
                 <input
-                  required
-                  value={stuName}
-                  onChange={(e) => setStuName(e.target.value)}
-                  placeholder="Student Name"
-                  className="col-span-2 sm:col-span-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={stuClass}
-                  onChange={(e) => setStuClass(e.target.value)}
-                  placeholder="Grade 5"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={stuSection}
-                  onChange={(e) => setStuSection(e.target.value)}
-                  placeholder="Section A"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                />
-                <input
-                  required
-                  value={stuGuardian}
-                  onChange={(e) => setStuGuardian(e.target.value)}
-                  placeholder="Parent Name"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={stuPhone}
-                  onChange={(e) => setStuPhone(e.target.value)}
-                  placeholder="Mobile"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                />
-                <input
-                  value={stuCard}
-                  onChange={(e) => setStuCard(e.target.value)}
-                  placeholder="NFC Card (optional)"
-                  className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                  value={seqPrefix}
+                  onChange={(e) => setSeqPrefix(e.target.value)}
+                  placeholder="SS-2026-"
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
                 />
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-emerald-700">{csvFeedback || 'Card code is stored separately from login ID.'}</span>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Next Number</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={seqNext}
+                  onChange={(e) => setSeqNext(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Zero Padding</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={seqPad}
+                  onChange={(e) => setSeqPad(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600">Suffix (Optional)</label>
+                <input
+                  value={seqSuffix}
+                  onChange={(e) => setSeqSuffix(e.target.value)}
+                  placeholder="-A"
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div className="flex items-end">
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                  className="w-full rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
                 >
-                  <UserPlus className="h-3.5 w-3.5" />
-                  Add Student
+                  Save ID Rule
                 </button>
-              </div>
-            </form>
-
-            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <tr>
-                      <th className="px-4 py-2.5 font-medium">Student / Login ID</th>
-                      <th className="px-4 py-2.5 font-medium">Class</th>
-                      <th className="px-4 py-2.5 font-medium">NFC Card</th>
-                      <th className="px-4 py-2.5 font-medium">Public Consent</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Records</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {students.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-2.5">
-                          <p className="font-semibold text-slate-900">{s.name}</p>
-                          <p className="font-mono text-[11px] text-slate-500">{s.loginId}</p>
-                        </td>
-                        <td className="px-4 py-2.5">{s.className}-{s.section}</td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">{s.cardCode}</td>
-                        <td className="px-4 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateStudentConsent(s.id, !s.parentalConsent)}
-                            className={`rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
-                              s.parentalConsent
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-700 border border-slate-300'
-                            }`}
-                          >
-                            {s.parentalConsent ? 'Granted' : 'Private'}
-                          </button>
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedStudent(s)}
-                            className="font-medium text-[#0F2942] hover:underline cursor-pointer"
-                          >
-                            Profile & PDF
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
-          </div>
+            {seqSavedMsg && <p className="mt-2 text-xs text-emerald-700">{seqSavedMsg}</p>}
+          </form>
 
-          {/* Printable Profile & Certificate Generator */}
-          <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 no-print">
-              <h3 className="text-sm font-semibold text-[#0F2942]">ID Card & Certificate PDF</h3>
-              {selectedStudent && (
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="lg:col-span-7 space-y-4 no-print">
+              <form onSubmit={handleAddStudent} className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#0F2942]">Enrol Student or Import CSV/Excel</h3>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700 hover:border-[#0F2942]">
+                    <Upload className="h-3.5 w-3.5" />
+                    Import CSV
+                    <input type="file" accept=".csv,.txt" className="sr-only" onChange={handleCsvImport} />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <input
+                    required
+                    value={stuName}
+                    onChange={(e) => setStuName(e.target.value)}
+                    placeholder="Student Name *"
+                    className="col-span-2 sm:col-span-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <select
+                    value={stuClass}
+                    onChange={(e) => setStuClass(e.target.value)}
+                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  >
+                    {Array.from(new Set([...classes.map((c) => c.name), 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10'])).map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
+                  <input
+                    value={stuSection}
+                    onChange={(e) => setStuSection(e.target.value)}
+                    placeholder="Section A"
+                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    required
+                    value={stuGuardian}
+                    onChange={(e) => setStuGuardian(e.target.value)}
+                    placeholder="Parent / Guardian *"
+                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    value={stuPhone}
+                    onChange={(e) => setStuPhone(e.target.value)}
+                    placeholder="Mobile"
+                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    value={stuCard}
+                    onChange={(e) => setStuCard(e.target.value)}
+                    placeholder="NFC Card (optional)"
+                    className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <input
+                    value={stuLoginOverride}
+                    onChange={(e) => setStuLoginOverride(e.target.value)}
+                    placeholder={`Auto ID: ${livePreviewId} (override optional)`}
+                    className="flex-1 min-w-[200px] rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    Add Student
+                  </button>
+                </div>
+                {stuFeedback && <p className="text-xs text-emerald-700">{stuFeedback}</p>}
+              </form>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={stuSearch}
+                    onChange={(e) => setStuSearch(e.target.value)}
+                    placeholder="Search name, ID, card, parent..."
+                    className="w-full rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+                  />
+                </div>
+                <select
+                  value={stuClassFilter}
+                  onChange={(e) => setStuClassFilter(e.target.value)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print
-                </button>
+                  <option value="all">All Classes</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={`${c.name}-${c.section}`}>
+                      {c.name}-{c.section}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={stuStatusFilter}
+                  onChange={(e) => setStuStatusFilter(e.target.value)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="all">All Status</option>
+                  <option value="active">Active</option>
+                  <option value="promoted">Promoted</option>
+                  <option value="transferred">Transferred</option>
+                </select>
+              </div>
+
+              <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">Student / Login ID</th>
+                        <th className="px-4 py-2.5 font-medium">Class</th>
+                        <th className="px-4 py-2.5 font-medium">Consent</th>
+                        <th className="px-4 py-2.5 font-medium text-right">Due</th>
+                        <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredStudents.map((s) => {
+                        const delKey = `stu:${s.id}`;
+                        return (
+                          <tr key={s.id} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5">
+                              <p className="font-semibold text-slate-900">{s.name}</p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                {s.loginId} · {s.cardCode}
+                              </p>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <p>{s.className}-{s.section}</p>
+                              <p className="text-[11px] capitalize text-slate-500">{s.status}</p>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = { ...s, parentalConsent: !s.parentalConsent };
+                                  onUpdateStudent(next);
+                                  onAddAudit('UPDATE_CONSENT', 'student', s.loginId, `Parental consent set to ${next.parentalConsent}`);
+                                }}
+                                className={`rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                  s.parentalConsent
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-700 border border-slate-300'
+                                }`}
+                              >
+                                {s.parentalConsent ? 'Granted' : 'Private'}
+                              </button>
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
+                              ₹{s.feeDue.toLocaleString('en-IN')}
+                            </td>
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedStudent(s)}
+                                  className="rounded px-2 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                                >
+                                  PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingStudent(JSON.parse(JSON.stringify(s)))}
+                                  className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                  title="Edit student"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                </button>
+                                {confirmDeleteKey === delKey ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onDeleteStudent(s.id);
+                                        if (selectedStudent?.id === s.id) setSelectedStudent(null);
+                                        onAddAudit('DELETE_STUDENT', 'student', s.loginId, `Deleted student ${s.name}`);
+                                        setConfirmDeleteKey(null);
+                                      }}
+                                      className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-medium text-white cursor-pointer"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteKey(null)}
+                                      className="text-[10px] text-slate-500 cursor-pointer"
+                                    >
+                                      No
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteKey(delKey)}
+                                    className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    title="Delete student"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredStudents.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                            No students match your current filter.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Printable Profile & Certificate Generator */}
+            <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+                <h3 className="text-sm font-semibold text-[#0F2942]">ID Card & Certificate PDF</h3>
+                {selectedStudent && (
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Print
+                  </button>
+                )}
+              </div>
+
+              {selectedStudent ? (
+                <div className="mt-4 space-y-4">
+                  <div className="flex flex-wrap gap-1 rounded bg-slate-100 p-1 no-print">
+                    {(['id', 'bonafide', 'transfer', 'character'] as const).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setDocType(k)}
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium capitalize cursor-pointer ${
+                          docType === k ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
+                        }`}
+                      >
+                        {k === 'id' ? 'ID Card' : k}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="print-only-area rounded-lg border border-slate-300 p-5 text-xs">
+                    <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
+                      <div>
+                        <p className="font-display text-lg font-semibold text-[#0F2942]">{settings.schoolName}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {docType === 'id' && 'Student Identity Card · Session 2026–27'}
+                          {docType === 'bonafide' && 'Bonafide Student Certificate'}
+                          {docType === 'transfer' && 'Transfer Certificate (TC)'}
+                          {docType === 'character' && 'Character & Conduct Certificate'}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-500">{selectedStudent.loginId}</span>
+                    </div>
+
+                    {docType === 'id' ? (
+                      <div className="mt-4 space-y-1.5">
+                        <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
+                        <p>
+                          Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll:{' '}
+                          {selectedStudent.rollNo}
+                        </p>
+                        <p>
+                          Guardian: {selectedStudent.guardianName} ({selectedStudent.guardianPhone})
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-600">NFC Card: {selectedStudent.cardCode}</p>
+                        <p className="text-[11px] text-slate-600">
+                          Attendance: {selectedStudent.attendancePct}% · Fee Due: ₹{selectedStudent.feeDue.toLocaleString('en-IN')}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="mt-4 leading-relaxed text-slate-700">
+                        This certifies that <strong>{selectedStudent.name}</strong> (Login ID:{' '}
+                        <span className="font-mono">{selectedStudent.loginId}</span>), ward of{' '}
+                        <strong>{selectedStudent.guardianName}</strong>, is enrolled in{' '}
+                        <strong>{selectedStudent.className}-{selectedStudent.section}</strong> at {settings.schoolName} during
+                        the academic session 2026–27. Attendance stands at <strong>{selectedStudent.attendancePct}%</strong>.
+                        Conduct observed by faculty is satisfactory.
+                      </p>
+                    )}
+
+                    <div className="mt-6 flex justify-between border-t border-slate-200 pt-3 text-[11px] text-slate-500">
+                      <span>Issued: {new Date().toISOString().slice(0, 10)}</span>
+                      <span>Principal Signature</span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-6 text-xs text-slate-500">
+                  Select any student row&apos;s PDF button to preview and print ID cards or certificates.
+                </p>
               )}
             </div>
+          </div>
+        </div>
+      )}
 
-            {selectedStudent ? (
-              <div className="mt-4 space-y-4">
-                <div className="flex flex-wrap gap-1 rounded bg-slate-100 p-1 no-print">
-                  {(['id', 'bonafide', 'transfer', 'character'] as const).map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => setDocType(k)}
-                      className={`rounded px-2.5 py-1 text-[11px] font-medium capitalize cursor-pointer ${
-                        docType === k ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
-                      }`}
-                    >
-                      {k === 'id' ? 'ID Card' : k}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="print-only-area rounded-lg border border-slate-300 p-5 text-xs">
-                  <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
-                    <div>
-                      <p className="font-display text-lg font-semibold text-[#0F2942]">Success Sarthi</p>
-                      <p className="text-[11px] text-slate-500">
-                        {docType === 'id' && 'Student Identity Card · Session 2026–27'}
-                        {docType === 'bonafide' && 'Bonafide Student Certificate'}
-                        {docType === 'transfer' && 'Transfer Certificate (TC)'}
-                        {docType === 'character' && 'Character & Conduct Certificate'}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-500">{selectedStudent.loginId}</span>
-                  </div>
-
-                  {docType === 'id' ? (
-                    <div className="mt-4 space-y-1.5">
-                      <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
-                      <p>Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll: {selectedStudent.rollNo}</p>
-                      <p>Guardian: {selectedStudent.guardianName} ({selectedStudent.guardianPhone})</p>
-                      <p className="font-mono text-[11px] text-slate-600">NFC Card: {selectedStudent.cardCode}</p>
-                    </div>
-                  ) : (
-                    <p className="mt-4 leading-relaxed text-slate-700">
-                      This certifies that <strong>{selectedStudent.name}</strong> (Login ID: <span className="font-mono">{selectedStudent.loginId}</span>),
-                      ward of <strong>{selectedStudent.guardianName}</strong>, is enrolled in{' '}
-                      <strong>{selectedStudent.className}-{selectedStudent.section}</strong> at Success Sarthi during the academic session 2026–27.
-                      Attendance stands at <strong>{selectedStudent.attendancePct}%</strong>. Conduct observed by faculty is satisfactory.
-                    </p>
-                  )}
-
-                  <div className="mt-6 flex justify-between border-t border-slate-200 pt-3 text-[11px] text-slate-500">
-                    <span>Issued: {new Date().toISOString().slice(0, 10)}</span>
-                    <span>Principal Signature</span>
-                  </div>
-                </div>
+      {/* FULL STUDENT EDIT MODAL */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 no-print">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Student Profile</h3>
+                <p className="text-xs font-mono text-slate-500">{editingStudent.loginId}</p>
               </div>
-            ) : (
-              <p className="mt-6 text-xs text-slate-500">Select any student row to view their unified profile and generate printable ID cards or certificates.</p>
-            )}
-          </div>
-        </div>
-      )}
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
-      {subTab === 'admissions' && (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">Applicant</th>
-                  <th className="px-4 py-2.5 font-medium">Class</th>
-                  <th className="px-4 py-2.5 font-medium">Guardian</th>
-                  <th className="px-4 py-2.5 font-medium">R2 Document</th>
-                  <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 font-medium text-right">Workflow</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {admissions.map((a) => (
-                  <tr key={a.id}>
-                    <td className="px-4 py-2.5 font-semibold text-slate-900">{a.applicantName}</td>
-                    <td className="px-4 py-2.5">{a.targetClass}</td>
-                    <td className="px-4 py-2.5">{a.guardianName} · <span className="font-mono text-slate-500">{a.phone}</span></td>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">{a.documentName || 'None attached'}</td>
-                    <td className="px-4 py-2.5 capitalize font-medium text-slate-700">{a.status}</td>
-                    <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
-                      {a.status !== 'converted' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateAdmissionStatus(a.id, 'approved')}
-                            className="text-emerald-700 hover:underline cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onConvertAdmission(a)}
-                            className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-white hover:bg-[#1A3D5C] cursor-pointer"
-                          >
-                            <Check className="h-3 w-3" />
-                            Convert to Student
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600">Full Name</label>
+                <input
+                  value={editingStudent.name}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, name: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Login ID</label>
+                <input
+                  value={editingStudent.loginId}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, loginId: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">NFC Card Code</label>
+                <input
+                  value={editingStudent.cardCode}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, cardCode: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Class</label>
+                <input
+                  value={editingStudent.className}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, className: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Section</label>
+                <input
+                  value={editingStudent.section}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, section: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Roll No</label>
+                <input
+                  value={editingStudent.rollNo}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, rollNo: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Guardian Name</label>
+                <input
+                  value={editingStudent.guardianName}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, guardianName: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Guardian Phone</label>
+                <input
+                  value={editingStudent.guardianPhone}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, guardianPhone: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Status</label>
+                <select
+                  value={editingStudent.status}
+                  onChange={(e) =>
+                    setEditingStudent({ ...editingStudent, status: e.target.value as StudentRecord['status'] })
+                  }
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  <option value="active">Active</option>
+                  <option value="promoted">Promoted</option>
+                  <option value="transferred">Transferred</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Fee Due (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editingStudent.feeDue}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, feeDue: Number(e.target.value) || 0 })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Attendance (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editingStudent.attendancePct}
+                  onChange={(e) =>
+                    setEditingStudent({ ...editingStudent, attendancePct: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })
+                  }
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+              <div className="flex items-end pb-1">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editingStudent.parentalConsent}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, parentalConsent: e.target.checked })}
+                  />
+                  Parental public consent
+                </label>
+              </div>
+            </div>
+
+            <div className="text-xs">
+              <label className="block font-medium text-slate-600">Teacher Remarks</label>
+              <textarea
+                rows={2}
+                value={editingStudent.lastRemarks}
+                onChange={(e) => setEditingStudent({ ...editingStudent, lastRemarks: e.target.value })}
+                className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+              />
+            </div>
+
+            {/* Achievements */}
+            <div className="space-y-2 text-xs">
+              <p className="font-semibold text-[#0F2942]">Achievements</p>
+              <div className="flex flex-wrap gap-1.5">
+                {editingStudent.achievements.map((ach, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-1 rounded bg-slate-100 px-2.5 py-1">
+                    {ach}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          achievements: editingStudent.achievements.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
                 ))}
-              </tbody>
-            </table>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={newAchievement}
+                  onChange={(e) => setNewAchievement(e.target.value)}
+                  placeholder="Add achievement..."
+                  className="flex-1 rounded border border-slate-300 px-2.5 py-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddAchievementToEditing}
+                  className="rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+
+            {/* Marks CRUD */}
+            <div className="space-y-2 text-xs">
+              <p className="font-semibold text-[#0F2942]">Subject Marks & Auto-Grading</p>
+              <div className="divide-y divide-slate-100 rounded border border-slate-200">
+                {editingStudent.marks.map((m, idx) => (
+                  <div key={idx} className="flex items-center gap-2 p-2">
+                    <input
+                      value={m.subject}
+                      onChange={(e) => {
+                        const copy = [...editingStudent.marks];
+                        copy[idx] = { ...copy[idx], subject: e.target.value };
+                        setEditingStudent({ ...editingStudent, marks: copy });
+                      }}
+                      className="flex-1 rounded border border-slate-200 px-2 py-1"
+                    />
+                    <input
+                      type="number"
+                      value={m.score}
+                      onChange={(e) => {
+                        const score = Number(e.target.value) || 0;
+                        const copy = [...editingStudent.marks];
+                        copy[idx] = { ...copy[idx], score, grade: calculateGrade(score, copy[idx].maxScore) };
+                        setEditingStudent({ ...editingStudent, marks: copy });
+                      }}
+                      className="w-16 rounded border border-slate-200 px-2 py-1 font-mono"
+                    />
+                    <span className="text-slate-400">/</span>
+                    <input
+                      type="number"
+                      value={m.maxScore}
+                      onChange={(e) => {
+                        const maxScore = Number(e.target.value) || 100;
+                        const copy = [...editingStudent.marks];
+                        copy[idx] = { ...copy[idx], maxScore, grade: calculateGrade(copy[idx].score, maxScore) };
+                        setEditingStudent({ ...editingStudent, marks: copy });
+                      }}
+                      className="w-16 rounded border border-slate-200 px-2 py-1 font-mono"
+                    />
+                    <span className="w-8 text-center font-mono font-semibold text-[#0F2942]">{m.grade}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingStudent({
+                          ...editingStudent,
+                          marks: editingStudent.marks.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="text-rose-600 hover:bg-rose-50 rounded p-1 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={newMarkSubject}
+                  onChange={(e) => setNewMarkSubject(e.target.value)}
+                  placeholder="Subject"
+                  className="flex-1 min-w-[120px] rounded border border-slate-300 px-2.5 py-1.5"
+                />
+                <input
+                  type="number"
+                  value={newMarkScore}
+                  onChange={(e) => setNewMarkScore(e.target.value)}
+                  placeholder="Score"
+                  className="w-20 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+                <input
+                  type="number"
+                  value={newMarkMax}
+                  onChange={(e) => setNewMarkMax(e.target.value)}
+                  placeholder="Max"
+                  className="w-20 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddMarkToEditing}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" /> Add Subject
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="rounded-md border border-slate-300 px-4 py-2 text-xs text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateStudent(editingStudent);
+                  if (selectedStudent?.id === editingStudent.id) setSelectedStudent(editingStudent);
+                  onAddAudit('UPDATE_STUDENT', 'student', editingStudent.loginId, `Updated profile, marks or dues for ${editingStudent.name}`);
+                  setEditingStudent(null);
+                }}
+                className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                Save Student Changes
+              </button>
+            </div>
           </div>
         </div>
       )}
 
+      {/* ADMISSIONS TAB */}
+      {subTab === 'admissions' && (
+        <div className="space-y-4">
+          <form onSubmit={handleAddAdmission} className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-[#0F2942]">Add Walk-In Admission Enquiry</h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <input
+                required
+                value={admApplicant}
+                onChange={(e) => setAdmApplicant(e.target.value)}
+                placeholder="Applicant Name *"
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <select
+                value={admClass}
+                onChange={(e) => setAdmClass(e.target.value)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                {Array.from(new Set([...classes.map((c) => c.name), 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10'])).map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+              <input
+                required
+                value={admGuardian}
+                onChange={(e) => setAdmGuardian(e.target.value)}
+                placeholder="Guardian Name *"
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <input
+                value={admPhone}
+                onChange={(e) => setAdmPhone(e.target.value)}
+                placeholder="Phone"
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <input
+                value={admEmail}
+                onChange={(e) => setAdmEmail(e.target.value)}
+                placeholder="Email (optional)"
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <input
+                value={admNotes}
+                onChange={(e) => setAdmNotes(e.target.value)}
+                placeholder="Notes..."
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-emerald-700">
+                {admFeedback || `Converting an enquiry automatically assigns ${livePreviewId} and advances the counter.`}
+              </span>
+              <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer">
+                <Plus className="h-3.5 w-3.5" /> Add Enquiry
+              </button>
+            </div>
+          </form>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={admSearch}
+                onChange={(e) => setAdmSearch(e.target.value)}
+                placeholder="Search applicant, guardian, phone..."
+                className="w-full rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            <select
+              value={admStatusFilter}
+              onChange={(e) => setAdmStatusFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">All Status</option>
+              <option value="pending">Pending</option>
+              <option value="reviewed">Reviewed</option>
+              <option value="approved">Approved</option>
+              <option value="converted">Converted</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">Applicant</th>
+                    <th className="px-4 py-2.5 font-medium">Class</th>
+                    <th className="px-4 py-2.5 font-medium">Guardian</th>
+                    <th className="px-4 py-2.5 font-medium">Status</th>
+                    <th className="px-4 py-2.5 font-medium text-right">Workflow & CRUD</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredAdmissions.map((a) => {
+                    const delKey = `adm:${a.id}`;
+                    return (
+                      <tr key={a.id}>
+                        <td className="px-4 py-2.5">
+                          <p className="font-semibold text-slate-900">{a.applicantName}</p>
+                          <p className="text-[11px] text-slate-500">{a.documentName || a.notes || a.createdAt}</p>
+                        </td>
+                        <td className="px-4 py-2.5">{a.targetClass}</td>
+                        <td className="px-4 py-2.5">
+                          {a.guardianName} · <span className="font-mono text-slate-500">{a.phone}</span>
+                        </td>
+                        <td className="px-4 py-2.5 capitalize font-medium text-slate-700">{a.status}</td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {a.status !== 'converted' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateAdmission({ ...a, status: 'approved' })}
+                                  className="text-emerald-700 hover:underline cursor-pointer"
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateAdmission({ ...a, status: 'rejected' })}
+                                  className="text-amber-700 hover:underline cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const created = await onConvertAdmission(a);
+                                    if (created) {
+                                      setAdmFeedback(`Converted ${a.applicantName} → Student ID ${created.loginId}`);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-white hover:bg-[#1A3D5C] cursor-pointer"
+                                >
+                                  <Check className="h-3 w-3" /> Convert
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setEditingAdm({ ...a })}
+                              className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            {confirmDeleteKey === delKey ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteAdmission(a.id);
+                                    onAddAudit('DELETE_ADMISSION', 'admission', a.id, `Deleted enquiry ${a.applicantName}`);
+                                    setConfirmDeleteKey(null);
+                                  }}
+                                  className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                                >
+                                  Confirm
+                                </button>
+                                <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                                  No
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(delKey)}
+                                className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT ADMISSION MODAL */}
+      {editingAdm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 no-print">
+          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Admission Enquiry</h3>
+              <button type="button" onClick={() => setEditingAdm(null)} className="rounded p-1 hover:bg-slate-100 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+              <input value={editingAdm.applicantName} onChange={(e) => setEditingAdm({ ...editingAdm, applicantName: e.target.value })} placeholder="Applicant" className="rounded border border-slate-300 px-3 py-1.5" />
+              <input value={editingAdm.targetClass} onChange={(e) => setEditingAdm({ ...editingAdm, targetClass: e.target.value })} placeholder="Class" className="rounded border border-slate-300 px-3 py-1.5" />
+              <input value={editingAdm.guardianName} onChange={(e) => setEditingAdm({ ...editingAdm, guardianName: e.target.value })} placeholder="Guardian" className="rounded border border-slate-300 px-3 py-1.5" />
+              <input value={editingAdm.phone} onChange={(e) => setEditingAdm({ ...editingAdm, phone: e.target.value })} placeholder="Phone" className="rounded border border-slate-300 px-3 py-1.5" />
+              <input value={editingAdm.email} onChange={(e) => setEditingAdm({ ...editingAdm, email: e.target.value })} placeholder="Email" className="rounded border border-slate-300 px-3 py-1.5" />
+              <select value={editingAdm.status} onChange={(e) => setEditingAdm({ ...editingAdm, status: e.target.value as AdmissionRecord['status'] })} className="rounded border border-slate-300 bg-white px-3 py-1.5">
+                <option value="pending">Pending</option>
+                <option value="reviewed">Reviewed</option>
+                <option value="approved">Approved</option>
+                <option value="converted">Converted</option>
+                <option value="rejected">Rejected</option>
+              </select>
+            </div>
+            <textarea rows={2} value={editingAdm.notes} onChange={(e) => setEditingAdm({ ...editingAdm, notes: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5 text-xs" />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingAdm(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">Cancel</button>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateAdmission(editingAdm);
+                  onAddAudit('UPDATE_ADMISSION', 'admission', editingAdm.id, `Updated enquiry for ${editingAdm.applicantName}`);
+                  setEditingAdm(null);
+                }}
+                className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+              >
+                Save Enquiry
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CLASSES TAB */}
       {subTab === 'classes' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {classes.map((c) => (
-              <div key={c.id} className="rounded-lg border border-slate-200 bg-white p-5">
-                <p className="text-xs text-slate-500">Assigned: {c.teacherName}</p>
-                <h3 className="mt-1 font-display text-xl font-semibold text-[#0F2942]">
-                  {c.name} — {c.section}
-                </h3>
-                <div className="mt-3 flex justify-between border-t border-slate-100 pt-3 text-xs font-mono tabular-nums">
-                  <span>Capacity: {c.capacity ?? 'Unlimited'}</span>
-                  <span>Fee: ₹{c.monthlyFee}/mo</span>
+            {classes.map((c) => {
+              const liveCount = getClassStudentCount(c);
+              const delKey = `cls:${c.id}`;
+              return (
+                <div key={c.id} className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">
+                          Class Teacher: <span className="text-[#0F2942] font-semibold">{c.teacherName || 'Unassigned'}</span>
+                        </p>
+                        <h3 className="mt-0.5 font-display text-xl font-semibold text-[#0F2942]">
+                          {c.name} — {c.section}
+                        </h3>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditClass(c)}
+                          className="rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          title="Edit class & teacher"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        {confirmDeleteKey === delKey ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteClass(c.id);
+                                onAddAudit('DELETE_CLASS', 'class', `${c.name}-${c.section}`, 'Deleted class record');
+                                setConfirmDeleteKey(null);
+                              }}
+                              className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                            >
+                              Del
+                            </button>
+                            <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(delKey)}
+                            className="rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Delete class"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {c.coTeachers && c.coTeachers.length > 0 && (
+                      <p className="mt-1.5 text-[11px] text-slate-600">
+                        Co-teachers / Managers: {c.coTeachers.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <div className="flex justify-between text-xs font-mono tabular-nums">
+                      <span>
+                        Students: <strong>{liveCount}</strong> / {c.capacity ?? '∞'}
+                      </span>
+                      <span>Fee: ₹{c.monthlyFee.toLocaleString('en-IN')}/mo</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStuClassFilter(`${c.name}-${c.section}`);
+                        setSubTab('students');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F2942] hover:underline cursor-pointer"
+                    >
+                      <Users className="h-3 w-3" /> View Students in {c.name}-{c.section}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
-          <form onSubmit={handleAddClass} className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-3 h-fit">
-            <h3 className="text-sm font-semibold text-[#0F2942]">Create Class / Section</h3>
+
+          <form onSubmit={handleSaveClass} className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-3 h-fit">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F2942]">
+                {editingClassId ? 'Edit Class & Managers' : 'Create Class / Section'}
+              </h3>
+              {editingClassId && (
+                <button type="button" onClick={resetClassForm} className="text-xs text-slate-500 hover:underline cursor-pointer">
+                  Cancel
+                </button>
+              )}
+            </div>
             <input required value={clsName} onChange={(e) => setClsName(e.target.value)} placeholder="Grade 9" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <input value={clsSection} onChange={(e) => setClsSection(e.target.value)} placeholder="Section (e.g., A)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <input type="number" value={clsCap} onChange={(e) => setClsCap(e.target.value)} placeholder="Capacity (blank = no limit)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            <input type="number" value={clsCap} onChange={(e) => setClsCap(e.target.value)} placeholder="Capacity (blank = Unlimited)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <input type="number" value={clsFee} onChange={(e) => setClsFee(e.target.value)} placeholder="Monthly Fee (₹)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <input value={clsTeacher} onChange={(e) => setClsTeacher(e.target.value)} placeholder="Class Teacher" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+
+            <div className="text-xs">
+              <label className="block font-medium text-slate-700 mb-1">Primary Class Teacher (Manager)</label>
+              <select
+                value={clsTeacherId}
+                onChange={(e) => setClsTeacherId(e.target.value)}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
+              >
+                <option value="">Unassigned</option>
+                {staff.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name} ({st.department})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="text-xs">
+              <label className="block font-medium text-slate-700 mb-1">Co-Teachers / Subject Managers</label>
+              <div className="max-h-32 overflow-y-auto space-y-1 rounded border border-slate-200 p-2 bg-slate-50">
+                {staff
+                  .filter((st) => st.id !== clsTeacherId)
+                  .map((st) => {
+                    const checked = clsCoTeachers.includes(st.name);
+                    return (
+                      <label key={st.id} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setClsCoTeachers((prev) =>
+                              checked ? prev.filter((n) => n !== st.name) : [...prev, st.name]
+                            )
+                          }
+                        />
+                        <span>{st.name}</span>
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+
             <button type="submit" className="w-full rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              Add Class
+              {editingClassId ? 'Save Class Changes' : 'Add Class'}
             </button>
           </form>
         </div>
       )}
 
+      {/* STAFF TAB */}
       {subTab === 'staff' && (
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">Name / ID</th>
-                <th className="px-4 py-2.5 font-medium">Role & Dept</th>
-                <th className="px-4 py-2.5 font-medium">NFC Card</th>
-                <th className="px-4 py-2.5 font-medium">Granted Modules</th>
-                <th className="px-4 py-2.5 font-medium text-right">Monthly Salary</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {staff.map((st) => (
-                <tr key={st.id}>
-                  <td className="px-4 py-2.5">
-                    <p className="font-semibold text-slate-900">{st.name}</p>
-                    <p className="font-mono text-[11px] text-slate-500">{st.loginId}</p>
-                  </td>
-                  <td className="px-4 py-2.5 capitalize">{st.role.replace('_', ' ')} · {st.department}</td>
-                  <td className="px-4 py-2.5 font-mono text-[11px]">{st.cardCode}</td>
-                  <td className="px-4 py-2.5 text-slate-600">{st.modules.join(', ')}</td>
-                  <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{st.salary.toLocaleString('en-IN')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-8 space-y-4">
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Name / ID</th>
+                      <th className="px-4 py-2.5 font-medium">Role & Managed Classes</th>
+                      <th className="px-4 py-2.5 font-medium">Modules</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Salary</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {staff.map((st) => {
+                      const delKey = `stf:${st.id}`;
+                      return (
+                        <tr key={st.id}>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-slate-900">{st.name}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{st.loginId} · {st.cardCode}</p>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <p className="capitalize">{st.role.replace('_', ' ')} · {st.department}</p>
+                            <p className="text-[11px] text-slate-500">
+                              Classes: {st.assignedClasses.length ? st.assignedClasses.join(', ') : 'None'}
+                            </p>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-600 text-[11px]">{st.modules.join(', ')}</td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                            ₹{st.salary.toLocaleString('en-IN')}
+                            <p className="text-[10px] text-slate-500">Leave bal: {st.leaveBalance}</p>
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setPayslipStaff(st)}
+                                className="rounded px-2 py-1 text-[11px] text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                              >
+                                Payslip
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setLeaveTargetStaffId(st.id)}
+                                className="rounded px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-50 cursor-pointer"
+                              >
+                                Leave
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditStaff(st)}
+                                className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              {confirmDeleteKey === delKey ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteStaff(st.id);
+                                      onAddAudit('DELETE_STAFF', 'staff', st.loginId, `Deleted staff ${st.name}`);
+                                      setConfirmDeleteKey(null);
+                                    }}
+                                    className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                                  >
+                                    Del
+                                  </button>
+                                  <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                                    No
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(delKey)}
+                                  className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Leave Requests Queue */}
+            <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
+              <h3 className="text-sm font-semibold text-[#0F2942]">Staff Leave Requests</h3>
+              <div className="divide-y divide-slate-100 text-xs">
+                {staff.flatMap((st) =>
+                  st.leaveRequests.map((lv) => (
+                    <div key={`${st.id}-${lv.id}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                      <div>
+                        <span className="font-semibold text-slate-900">{st.name}</span> ·{' '}
+                        <span className="font-mono text-slate-500">{lv.date}</span> — {lv.reason}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="capitalize font-medium text-slate-600">{lv.status}</span>
+                        {lv.status === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = {
+                                  ...st,
+                                  leaveBalance: Math.max(0, st.leaveBalance - 1),
+                                  leaveRequests: st.leaveRequests.map((r) =>
+                                    r.id === lv.id ? { ...r, status: 'approved' as const } : r
+                                  ),
+                                };
+                                onUpdateStaff(updated);
+                                onAddAudit('APPROVE_LEAVE', 'staff', st.loginId, `Approved leave on ${lv.date}`);
+                              }}
+                              className="text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = {
+                                  ...st,
+                                  leaveRequests: st.leaveRequests.map((r) =>
+                                    r.id === lv.id ? { ...r, status: 'rejected' as const } : r
+                                  ),
+                                };
+                                onUpdateStaff(updated);
+                                onAddAudit('REJECT_LEAVE', 'staff', st.loginId, `Rejected leave on ${lv.date}`);
+                              }}
+                              className="text-rose-700 hover:underline cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+                {staff.every((st) => st.leaveRequests.length === 0) && (
+                  <p className="py-2 text-slate-500">No leave requests logged yet.</p>
+                )}
+              </div>
+              {leaveTargetStaffId && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 text-xs">
+                  <span className="font-medium text-slate-700">
+                    New leave for {staff.find((s) => s.id === leaveTargetStaffId)?.name}:
+                  </span>
+                  <input type="date" value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
+                  <input value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="Reason..." className="flex-1 min-w-[140px] rounded border border-slate-300 px-2 py-1" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = staff.find((s) => s.id === leaveTargetStaffId);
+                      if (!target || !leaveDate || !leaveReason.trim()) return;
+                      onUpdateStaff({
+                        ...target,
+                        leaveRequests: [
+                          { id: `lv-${Date.now()}`, date: leaveDate, reason: leaveReason.trim(), status: 'pending' },
+                          ...target.leaveRequests,
+                        ],
+                      });
+                      setLeaveTargetStaffId(null);
+                      setLeaveDate('');
+                      setLeaveReason('');
+                    }}
+                    className="rounded bg-[#0F2942] px-3 py-1 text-white cursor-pointer"
+                  >
+                    Submit
+                  </button>
+                  <button type="button" onClick={() => setLeaveTargetStaffId(null)} className="text-slate-500 cursor-pointer">
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Add / Edit Staff Form */}
+          <form onSubmit={handleSaveStaff} className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-3 h-fit text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F2942]">
+                {editingStaffId ? 'Edit Staff Member' : 'Add Teacher / Office Staff'}
+              </h3>
+              {editingStaffId && (
+                <button type="button" onClick={resetStaffForm} className="text-slate-500 hover:underline cursor-pointer">
+                  Cancel
+                </button>
+              )}
+            </div>
+            <input required value={stName} onChange={(e) => setStName(e.target.value)} placeholder="Full Name *" className="w-full rounded border border-slate-300 px-3 py-2" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={stRole} onChange={(e) => setStRole(e.target.value as 'teacher' | 'office_staff')} className="rounded border border-slate-300 bg-white px-2 py-2">
+                <option value="teacher">Teacher</option>
+                <option value="office_staff">Office Staff</option>
+              </select>
+              <input value={stLoginId} onChange={(e) => setStLoginId(e.target.value)} placeholder="ID (auto)" className="rounded border border-slate-300 px-2 py-2 font-mono" />
+            </div>
+            <input value={stDept} onChange={(e) => setStDept(e.target.value)} placeholder="Department" className="w-full rounded border border-slate-300 px-3 py-2" />
+            <div className="grid grid-cols-2 gap-2">
+              <input value={stPhone} onChange={(e) => setStPhone(e.target.value)} placeholder="Phone" className="rounded border border-slate-300 px-2 py-2" />
+              <input value={stCard} onChange={(e) => setStCard(e.target.value)} placeholder="NFC Card" className="rounded border border-slate-300 px-2 py-2 font-mono" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] text-slate-600">Salary (₹)</label>
+                <input type="number" value={stSalary} onChange={(e) => setStSalary(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Leave Balance</label>
+                <input type="number" value={stLeaveBal} onChange={(e) => setStLeaveBal(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Managed Classes</label>
+              <div className="flex flex-wrap gap-1.5">
+                {classes.map((c) => {
+                  const tag = `${c.name}-${c.section}`;
+                  const active = stClasses.includes(tag);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() =>
+                        setStClasses((prev) => (active ? prev.filter((x) => x !== tag) : [...prev, tag]))
+                      }
+                      className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
+                        active ? 'border-[#0F2942] bg-[#0F2942] text-white' : 'border-slate-300 bg-white text-slate-600'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Granted ERP Modules</label>
+              <div className="flex flex-wrap gap-1.5">
+                {OFFICE_MODULES.map((m) => {
+                  const active = stModules.includes(m);
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        setStModules((prev) => (active ? prev.filter((x) => x !== m) : [...prev, m]))
+                      }
+                      className={`rounded border px-2 py-0.5 text-[11px] capitalize cursor-pointer ${
+                        active ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-slate-300 bg-white text-slate-600'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <button type="submit" className="w-full rounded-md bg-[#0F2942] px-4 py-2 font-medium text-white cursor-pointer">
+              {editingStaffId ? 'Save Staff Changes' : 'Add Staff Member'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* PRINTABLE PAYSLIP MODAL */}
+      {payslipStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between no-print">
+              <h3 className="text-sm font-semibold text-[#0F2942]">Salary Payslip Preview</h3>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print
+                </button>
+                <button type="button" onClick={() => setPayslipStaff(null)} className="rounded p-1 hover:bg-slate-100 cursor-pointer">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="print-only-area rounded-lg border border-slate-300 p-4 text-xs space-y-3">
+              <div className="flex justify-between border-b border-slate-200 pb-2">
+                <div>
+                  <p className="font-display text-lg font-semibold text-[#0F2942]">{settings.schoolName}</p>
+                  <p className="text-slate-500">Monthly Salary Slip</p>
+                </div>
+                <span className="font-mono text-slate-500">{new Date().toISOString().slice(0, 7)}</span>
+              </div>
+              <p><strong>Employee:</strong> {payslipStaff.name} ({payslipStaff.loginId})</p>
+              <p><strong>Department:</strong> {payslipStaff.department}</p>
+              <p><strong>Leave Balance:</strong> {payslipStaff.leaveBalance} days</p>
+              <div className="flex justify-between border-t border-slate-200 pt-2 font-mono text-sm font-semibold text-[#0F2942]">
+                <span>Net Payable</span>
+                <span>₹{payslipStaff.salary.toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

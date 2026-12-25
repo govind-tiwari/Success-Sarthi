@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
-import { Bell, BookOpen, Calendar, Plus, Send, ShieldCheck } from 'lucide-react';
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import { Bell, BookOpen, Calendar, Edit3, Plus, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import type {
   AcademicItem,
   AuditEntry,
@@ -20,7 +22,17 @@ interface Props {
   students: StudentRecord[];
   auditLogs: AuditEntry[];
   onAddAcademic: (item: AcademicItem) => void;
+  onUpdateAcademic: (item: AcademicItem) => void;
+  onDeleteAcademic: (id: string) => void;
   onAddNotice: (notice: NoticeRecord) => void;
+  onUpdateNotice: (notice: NoticeRecord) => void;
+  onDeleteNotice: (id: string) => void;
+  onAddInventory: (item: InventoryItem) => void;
+  onUpdateInventory: (item: InventoryItem) => void;
+  onDeleteInventory: (id: string) => void;
+  onAddHoliday: (h: HolidayEvent) => void;
+  onUpdateHoliday: (h: HolidayEvent) => void;
+  onDeleteHoliday: (id: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
@@ -34,77 +46,238 @@ export const OperationsModule: React.FC<Props> = ({
   students,
   auditLogs,
   onAddAcademic,
+  onUpdateAcademic,
+  onDeleteAcademic,
   onAddNotice,
+  onUpdateNotice,
+  onDeleteNotice,
+  onAddInventory,
+  onUpdateInventory,
+  onDeleteInventory,
+  onAddHoliday,
+  onUpdateHoliday,
+  onDeleteHoliday,
   onAddAudit,
 }) => {
-  const [hwTitle, setHwTitle] = useState('');
-  const [hwSubject, setHwSubject] = useState('Mathematics');
-  const [hwClass, setHwClass] = useState('Grade 5');
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Academics CRUD
+  const [acKindFilter, setAcKindFilter] = useState<'all' | AcademicItem['kind']>('all');
+  const [acKind, setAcKind] = useState<AcademicItem['kind']>('homework');
+  const [acClass, setAcClass] = useState('Grade 5');
+  const [acSection, setAcSection] = useState('A');
+  const [acSubject, setAcSubject] = useState('Mathematics');
+  const [acTitle, setAcTitle] = useState('');
+  const [acSlot, setAcSlot] = useState('Due next working day');
+  const [acTeacher, setAcTeacher] = useState(staff[0]?.name || 'Teacher');
+  const [editingAc, setEditingAc] = useState<AcademicItem | null>(null);
+
+  // Notices CRUD
   const [ntTitle, setNtTitle] = useState('');
   const [ntBody, setNtBody] = useState('');
   const [ntAudience, setNtAudience] = useState<NoticeRecord['audience']>('everyone');
   const [ntChannel, setNtChannel] = useState<NoticeRecord['channel']>('both');
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [ntStatus, setNtStatus] = useState<NoticeRecord['status']>('sent');
+  const [editingNt, setEditingNt] = useState<NoticeRecord | null>(null);
+
+  // Inventory CRUD
+  const [invKind, setInvKind] = useState<InventoryItem['kind']>('book_set');
+  const [invSku, setInvSku] = useState('');
+  const [invTitle, setInvTitle] = useState('');
+  const [invClassTag, setInvClassTag] = useState('All Grades');
+  const [invPrice, setInvPrice] = useState('');
+  const [invStock, setInvStock] = useState('10');
+  const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [issueBookId, setIssueBookId] = useState<string | null>(null);
+  const [issueStudentName, setIssueStudentName] = useState(students[0]?.name || '');
+  const [issueDueDate, setIssueDueDate] = useState('2027-01-15');
+
+  // Holiday CRUD
+  const [holTitle, setHolTitle] = useState('');
+  const [holDate, setHolDate] = useState('');
+  const [holKind, setHolKind] = useState<HolidayEvent['kind']>('holiday');
+  const [editingHolId, setEditingHolId] = useState<string | null>(null);
+
+  // Audit search
+  const [auditSearch, setAuditSearch] = useState('');
+
+  const filteredAcademics = useMemo(
+    () => academics.filter((a) => acKindFilter === 'all' || a.kind === acKindFilter),
+    [academics, acKindFilter]
+  );
+
+  const filteredAudit = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (a) =>
+        a.action.toLowerCase().includes(q) ||
+        a.actorName.toLowerCase().includes(q) ||
+        a.entityType.toLowerCase().includes(q) ||
+        a.entityId.toLowerCase().includes(q) ||
+        a.reason.toLowerCase().includes(q)
+    );
+  }, [auditLogs, auditSearch]);
 
   if (section === 'academics') {
     return (
       <div className="space-y-6">
-        <div className="border-b border-slate-200 pb-4">
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Academics, Timetable & Exams</h2>
-          <p className="mt-1 text-sm text-slate-600">Homework publishing, class/teacher timetables, exam schedule, and grade summary.</p>
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
+          <div>
+            <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Academics, Timetable & Exams</h2>
+            <p className="mt-1 text-sm text-slate-600">Full CRUD for homework, class/teacher timetables, and exam schedules.</p>
+          </div>
+          <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
+            {(['all', 'homework', 'timetable', 'exam'] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setAcKindFilter(k)}
+                className={`rounded-md px-3 py-1 text-xs font-medium capitalize cursor-pointer ${
+                  acKindFilter === k ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
         </div>
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!hwTitle.trim()) return;
-            onAddAcademic({
+            if (!acTitle.trim()) return;
+            const item: AcademicItem = {
               id: `ac-${Date.now()}`,
-              kind: 'homework',
-              className: hwClass,
-              section: 'A',
-              subject: hwSubject,
-              title: hwTitle.trim(),
-              dateOrSlot: 'Due next working day',
-              teacherName: staff[0]?.name || 'Teacher',
+              kind: acKind,
+              className: acClass,
+              section: acSection || 'A',
+              subject: acSubject.trim() || 'General',
+              title: acTitle.trim(),
+              dateOrSlot: acSlot.trim() || 'Scheduled',
+              teacherName: acTeacher || staff[0]?.name || 'Teacher',
               published: true,
-            });
-            setHwTitle('');
-            setFeedback('Homework published to parent and student portals.');
+            };
+            onAddAcademic(item);
+            onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${item.className}-${item.section})`);
+            setAcTitle('');
+            setFeedback(`Published ${item.kind} item.`);
           }}
-          className="rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center gap-3"
+          className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
         >
-          <select value={hwClass} onChange={(e) => setHwClass(e.target.value)} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
-            <option>Grade 5</option>
-            <option>Grade 7</option>
-            <option>Grade 8</option>
-            <option>Grade 10</option>
-          </select>
-          <input value={hwSubject} onChange={(e) => setHwSubject(e.target.value)} placeholder="Subject" className="w-36 rounded-md border border-slate-300 px-3 py-2 text-xs" />
-          <input value={hwTitle} onChange={(e) => setHwTitle(e.target.value)} placeholder="Assign homework task..." className="flex-1 min-w-[200px] rounded-md border border-slate-300 px-3 py-2 text-xs" />
-          <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-            <Plus className="h-3.5 w-3.5" />
-            Publish Homework
-          </button>
-          {feedback && <p className="w-full text-xs text-emerald-700">{feedback}</p>}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+            <select value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <option value="homework">Homework</option>
+              <option value="timetable">Timetable</option>
+              <option value="exam">Exam</option>
+            </select>
+            <input value={acClass} onChange={(e) => setAcClass(e.target.value)} placeholder="Grade 5" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+            <input value={acSection} onChange={(e) => setAcSection(e.target.value)} placeholder="Sec A" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+            <input value={acSubject} onChange={(e) => setAcSubject(e.target.value)} placeholder="Subject" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+            <input value={acSlot} onChange={(e) => setAcSlot(e.target.value)} placeholder="Date / Time slot" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+            <select value={acTeacher} onChange={(e) => setAcTeacher(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              {staff.map((st) => (
+                <option key={st.id} value={st.name}>{st.name}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input required value={acTitle} onChange={(e) => setAcTitle(e.target.value)} placeholder="Homework task, period title, or exam name..." className="flex-1 min-w-[220px] rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
+              <Plus className="h-3.5 w-3.5" /> Add Item
+            </button>
+          </div>
+          {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
         </form>
 
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
-          {academics.map((ac) => (
-            <div key={ac.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
-              <div>
-                <p className="text-slate-500 capitalize">
-                  {ac.kind} · {ac.className}-{ac.section} · {ac.subject}
-                </p>
-                <p className="mt-0.5 text-sm font-semibold text-[#0F2942]">{ac.title}</p>
+          {filteredAcademics.map((ac) => {
+            const delKey = `ac:${ac.id}`;
+            return (
+              <div key={ac.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
+                <div>
+                  <p className="text-slate-500 capitalize">
+                    {ac.kind} · {ac.className}-{ac.section} · {ac.subject}
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold text-[#0F2942]">{ac.title}</p>
+                  <p className="text-slate-500">{ac.dateOrSlot} · {ac.teacherName}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAcademic({ ...ac, published: !ac.published })}
+                    className={`rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      ac.published
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-300 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {ac.published ? 'Published' : 'Draft'}
+                  </button>
+                  <button type="button" onClick={() => setEditingAc({ ...ac })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  {confirmDeleteKey === delKey ? (
+                    <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteAcademic(ac.id);
+                          onAddAudit('DELETE_ACADEMIC', ac.kind, ac.id, `Deleted ${ac.title}`);
+                          setConfirmDeleteKey(null);
+                        }}
+                        className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                      >
+                        Del
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                        No
+                      </button>
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="text-right text-slate-600">
-                <p className="font-mono">{ac.dateOrSlot}</p>
-                <p>{ac.teacherName}</p>
+            );
+          })}
+        </div>
+
+        {editingAc && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Academic Item</h3>
+                <button type="button" onClick={() => setEditingAc(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
+              </div>
+              <input value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <div className="grid grid-cols-2 gap-2">
+                <input value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+              </div>
+              <input value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingAc(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateAcademic(editingAc);
+                    onAddAudit('UPDATE_ACADEMIC', editingAc.kind, editingAc.id, `Updated ${editingAc.title}`);
+                    setEditingAc(null);
+                  }}
+                  className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+                >
+                  Save
+                </button>
               </div>
             </div>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -116,7 +289,7 @@ export const OperationsModule: React.FC<Props> = ({
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
             <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Notices, Reminders & WhatsApp</h2>
-            <p className="mt-1 text-sm text-slate-600">Targeted portal pushes and approved WhatsApp templates with opt-in tracking.</p>
+            <p className="mt-1 text-sm text-slate-600">Create, edit, schedule/send, and delete targeted announcements.</p>
           </div>
           <button
             type="button"
@@ -149,7 +322,7 @@ export const OperationsModule: React.FC<Props> = ({
           onSubmit={(e) => {
             e.preventDefault();
             if (!ntTitle.trim() || !ntBody.trim()) return;
-            onAddNotice({
+            const rec: NoticeRecord = {
               id: `nt-${Date.now()}`,
               schoolId: 'success-sarthi',
               title: ntTitle.trim(),
@@ -158,19 +331,21 @@ export const OperationsModule: React.FC<Props> = ({
               targetValue: ntAudience === 'everyone' ? 'All Families' : 'Targeted Group',
               channel: ntChannel,
               templateName: 'school_notice_v1',
-              scheduledAt: 'Immediate',
-              status: 'sent',
+              scheduledAt: ntStatus === 'sent' ? 'Immediate' : new Date().toISOString().slice(0, 16).replace('T', ' '),
+              status: ntStatus,
               recipientCount: students.length,
               optInCount: Math.max(1, students.length - 1),
-            });
+            };
+            onAddNotice(rec);
+            onAddAudit('ADD_NOTICE', 'notice', rec.id, `Created notice: ${rec.title}`);
             setNtTitle('');
             setNtBody('');
-            setFeedback('Notice dispatched to portal and WhatsApp template queue.');
+            setFeedback('Notice saved.');
           }}
           className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
         >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <input required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="sm:col-span-1 rounded-md border border-slate-300 px-3 py-2 text-xs" />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <input required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <select value={ntAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="everyone">Everyone</option>
               <option value="class">Specific Class</option>
@@ -182,29 +357,98 @@ export const OperationsModule: React.FC<Props> = ({
               <option value="portal_push">Portal Push Only</option>
               <option value="whatsapp">WhatsApp Template</option>
             </select>
+            <select value={ntStatus} onChange={(e) => setNtStatus(e.target.value as NoticeRecord['status'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
+              <option value="sent">Send Now</option>
+              <option value="scheduled">Schedule</option>
+            </select>
           </div>
           <textarea rows={2} required value={ntBody} onChange={(e) => setNtBody(e.target.value)} placeholder="Notice body..." className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
           <div className="flex items-center justify-between">
             <span className="text-xs text-emerald-700">{feedback || 'Respects WhatsApp opt-in consent log.'}</span>
             <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              <Send className="h-3.5 w-3.5" />
-              Dispatch Notice
+              <Send className="h-3.5 w-3.5" /> Save Notice
             </button>
           </div>
         </form>
 
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
-          {notices.map((n) => (
-            <div key={n.id} className="p-4 text-xs">
-              <div className="flex flex-wrap justify-between gap-2 text-slate-500">
-                <span>Template: <span className="font-mono">{n.templateName}</span> · {n.targetValue}</span>
-                <span className="font-mono tabular-nums">{n.optInCount}/{n.recipientCount} opted-in · {n.status}</span>
+          {notices.map((n) => {
+            const delKey = `nt:${n.id}`;
+            return (
+              <div key={n.id} className="p-4 text-xs flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap gap-2 text-slate-500">
+                    <span>Template: <span className="font-mono">{n.templateName}</span> · {n.targetValue}</span>
+                    <span className="font-mono tabular-nums">{n.optInCount}/{n.recipientCount} opted-in</span>
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-[#0F2942]">{n.title}</p>
+                  <p className="mt-1 text-slate-600">{n.body}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateNotice({ ...n, status: n.status === 'sent' ? 'scheduled' : 'sent' })}
+                    className={`rounded border px-2 py-0.5 text-[11px] capitalize cursor-pointer ${
+                      n.status === 'sent' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {n.status}
+                  </button>
+                  <button type="button" onClick={() => setEditingNt({ ...n })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  {confirmDeleteKey === delKey ? (
+                    <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteNotice(n.id);
+                          onAddAudit('DELETE_NOTICE', 'notice', n.id, `Deleted notice: ${n.title}`);
+                          setConfirmDeleteKey(null);
+                        }}
+                        className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                      >
+                        Del
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <p className="mt-1 text-sm font-semibold text-[#0F2942]">{n.title}</p>
-              <p className="mt-1 text-slate-600">{n.body}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
+
+        {editingNt && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Notice</h3>
+                <button type="button" onClick={() => setEditingNt(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
+              </div>
+              <input value={editingNt.title} onChange={(e) => setEditingNt({ ...editingNt, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <textarea rows={3} value={editingNt.body} onChange={(e) => setEditingNt({ ...editingNt, body: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingNt(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateNotice(editingNt);
+                    onAddAudit('UPDATE_NOTICE', 'notice', editingNt.id, `Updated notice: ${editingNt.title}`);
+                    setEditingNt(null);
+                  }}
+                  className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+                >
+                  Save Notice
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -214,99 +458,333 @@ export const OperationsModule: React.FC<Props> = ({
       <div className="space-y-6">
         <div className="border-b border-slate-200 pb-4">
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Library, Inventory & Calendar</h2>
-          <p className="mt-1 text-sm text-slate-600">Book issues & fines, uniforms, lab assets, and school holiday schedule.</p>
+          <p className="mt-1 text-sm text-slate-600">Full CRUD for books, library issue/return & fines, uniforms, lab assets, and holidays.</p>
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-8 overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3.5">
-              <BookOpen className="h-4 w-4 text-[#0F2942]" />
-              <h3 className="text-sm font-semibold text-[#0F2942]">Inventory, Library & Assets</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 font-medium">SKU</th>
-                    <th className="px-4 py-2.5 font-medium">Item</th>
-                    <th className="px-4 py-2.5 font-medium">Type</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Stock</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Price</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {inventory.map((it) => (
-                    <tr key={it.id}>
-                      <td className="px-4 py-2.5 font-mono text-[11px]">{it.sku}</td>
-                      <td className="px-4 py-2.5">
-                        <p className="font-medium text-slate-900">{it.title}</p>
-                        {it.issuedTo && (
-                          <p className="text-[11px] text-amber-700">Issued to {it.issuedTo} · Due {it.dueDate} · Fine ₹{it.fineAmount}</p>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 capitalize">{it.kind.replace('_', ' ')}</td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{it.stock}</td>
-                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{it.price.toLocaleString('en-IN')}</td>
+          <div className="lg:col-span-8 space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!invTitle.trim() || !invSku.trim()) return;
+                const rec: InventoryItem = {
+                  id: `inv-${Date.now()}`,
+                  schoolId: 'success-sarthi',
+                  kind: invKind,
+                  sku: invSku.trim().toUpperCase(),
+                  title: invTitle.trim(),
+                  classTag: invClassTag.trim() || 'All Grades',
+                  price: Number(invPrice || 0),
+                  stock: Number(invStock || 0),
+                };
+                onAddInventory(rec);
+                onAddAudit('ADD_INVENTORY', 'inventory', rec.sku, `Added ${rec.title} (stock: ${rec.stock})`);
+                setInvSku('');
+                setInvTitle('');
+                setInvPrice('');
+                setInvStock('10');
+              }}
+              className="rounded-lg border border-slate-200 bg-white p-4 grid grid-cols-2 gap-2 sm:grid-cols-6 text-xs"
+            >
+              <select value={invKind} onChange={(e) => setInvKind(e.target.value as InventoryItem['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
+                <option value="book_set">Book Set</option>
+                <option value="book">Book</option>
+                <option value="stationery">Stationery</option>
+                <option value="uniform">Uniform</option>
+                <option value="library_book">Library Book</option>
+                <option value="asset">Lab/Asset</option>
+              </select>
+              <input required value={invSku} onChange={(e) => setInvSku(e.target.value)} placeholder="SKU" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              <input required value={invTitle} onChange={(e) => setInvTitle(e.target.value)} placeholder="Item title" className="col-span-2 rounded border border-slate-300 px-2 py-1.5" />
+              <input type="number" min={0} value={invPrice} onChange={(e) => setInvPrice(e.target.value)} placeholder="Price ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              <div className="flex gap-1">
+                <input type="number" min={0} value={invStock} onChange={(e) => setInvStock(e.target.value)} placeholder="Qty" className="w-16 rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <button type="submit" className="flex-1 rounded bg-[#0F2942] px-2 py-1.5 text-white cursor-pointer">Add</button>
+              </div>
+            </form>
+
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3.5">
+                <BookOpen className="h-4 w-4 text-[#0F2942]" />
+                <h3 className="text-sm font-semibold text-[#0F2942]">Inventory, Library & Assets ({inventory.length})</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">SKU</th>
+                      <th className="px-4 py-2.5 font-medium">Item</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Stock</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Price</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {inventory.map((it) => {
+                      const delKey = `inv:${it.id}`;
+                      return (
+                        <tr key={it.id}>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">{it.sku}</td>
+                          <td className="px-4 py-2.5">
+                            <p className="font-medium text-slate-900">{it.title}</p>
+                            <p className="text-[11px] capitalize text-slate-500">{it.kind.replace('_', ' ')} · {it.classTag}</p>
+                            {it.issuedTo && (
+                              <p className="text-[11px] text-amber-700">Issued to {it.issuedTo} · Due {it.dueDate} · Fine ₹{it.fineAmount || 0}</p>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            <button type="button" onClick={() => onUpdateInventory({ ...it, stock: Math.max(0, it.stock - 1) })} className="px-1.5 text-slate-500 hover:text-slate-900 cursor-pointer">−</button>
+                            <span className="px-1">{it.stock}</span>
+                            <button type="button" onClick={() => onUpdateInventory({ ...it, stock: it.stock + 1 })} className="px-1.5 text-slate-500 hover:text-slate-900 cursor-pointer">+</button>
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{it.price.toLocaleString('en-IN')}</td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {it.kind === 'library_book' && (
+                                it.issuedTo ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateInventory({ ...it, issuedTo: undefined, dueDate: undefined, fineAmount: 0, stock: it.stock + 1 });
+                                      onAddAudit('RETURN_LIBRARY_BOOK', 'inventory', it.sku, `Returned from ${it.issuedTo}`);
+                                    }}
+                                    className="rounded px-2 py-0.5 text-[11px] text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                                  >
+                                    Return
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIssueBookId(it.id)}
+                                    className="rounded px-2 py-0.5 text-[11px] text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                                  >
+                                    Issue
+                                  </button>
+                                )
+                              )}
+                              <button type="button" onClick={() => setEditingInv({ ...it })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              {confirmDeleteKey === delKey ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onDeleteInventory(it.id);
+                                      onAddAudit('DELETE_INVENTORY', 'inventory', it.sku, `Deleted ${it.title}`);
+                                      setConfirmDeleteKey(null);
+                                    }}
+                                    className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                                  >
+                                    Del
+                                  </button>
+                                  <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
+                                </span>
+                              ) : (
+                                <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {issueBookId && (
+                <div className="border-t border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center gap-2 text-xs">
+                  <select value={issueStudentName} onChange={(e) => setIssueStudentName(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
+                    {students.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+                  </select>
+                  <input type="date" value={issueDueDate} onChange={(e) => setIssueDueDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const book = inventory.find((b) => b.id === issueBookId);
+                      if (!book) return;
+                      onUpdateInventory({ ...book, issuedTo: issueStudentName, dueDate: issueDueDate, fineAmount: 0, stock: Math.max(0, book.stock - 1) });
+                      onAddAudit('ISSUE_LIBRARY_BOOK', 'inventory', book.sku, `Issued to ${issueStudentName} due ${issueDueDate}`);
+                      setIssueBookId(null);
+                    }}
+                    className="rounded bg-[#0F2942] px-3 py-1 text-white cursor-pointer"
+                  >
+                    Confirm Issue
+                  </button>
+                  <button type="button" onClick={() => setIssueBookId(null)} className="text-slate-500 cursor-pointer">Cancel</button>
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5">
+          {/* Calendar / Holidays CRUD */}
+          <div className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-4 h-fit">
             <div className="flex items-center gap-2">
               <Calendar className="h-4 w-4 text-[#0F2942]" />
               <h3 className="text-sm font-semibold text-[#0F2942]">School Calendar</h3>
             </div>
-            <div className="mt-4 divide-y divide-slate-100 text-xs">
-              {holidays.map((h) => (
-                <div key={h.id} className="flex items-center justify-between py-2.5">
-                  <div>
-                    <p className="font-medium text-slate-900">{h.title}</p>
-                    <p className="capitalize text-slate-500">{h.kind}</p>
+            <div className="divide-y divide-slate-100 text-xs">
+              {holidays.map((h) => {
+                const delKey = `hol:${h.id}`;
+                return (
+                  <div key={h.id} className="flex items-center justify-between gap-2 py-2.5">
+                    <div>
+                      <p className="font-medium text-slate-900">{h.title}</p>
+                      <p className="capitalize text-slate-500">{h.kind} · <span className="font-mono">{h.date}</span></p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingHolId(h.id);
+                          setHolTitle(h.title);
+                          setHolDate(h.date);
+                          setHolKind(h.kind);
+                        }}
+                        className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      {confirmDeleteKey === delKey ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteHoliday(h.id);
+                            setConfirmDeleteKey(null);
+                          }}
+                          className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                        >
+                          Del
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="font-mono text-slate-600">{h.date}</span>
-                </div>
-              ))}
+                );
+              })}
             </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!holTitle.trim() || !holDate) return;
+                if (editingHolId) {
+                  onUpdateHoliday({ id: editingHolId, title: holTitle.trim(), date: holDate, kind: holKind });
+                } else {
+                  onAddHoliday({ id: `hol-${Date.now()}`, title: holTitle.trim(), date: holDate, kind: holKind });
+                }
+                setEditingHolId(null);
+                setHolTitle('');
+                setHolDate('');
+              }}
+              className="border-t border-slate-200 pt-3 space-y-2 text-xs"
+            >
+              <p className="font-semibold text-[#0F2942]">{editingHolId ? 'Edit Event' : 'Add Holiday / Event'}</p>
+              <input required value={holTitle} onChange={(e) => setHolTitle(e.target.value)} placeholder="Title" className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
+              <div className="flex gap-2">
+                <input required type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1.5" />
+                <select value={holKind} onChange={(e) => setHolKind(e.target.value as HolidayEvent['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
+                  <option value="holiday">Holiday</option>
+                  <option value="exam">Exam</option>
+                  <option value="event">Event</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <button type="submit" className="flex-1 rounded bg-[#0F2942] px-3 py-1.5 text-white cursor-pointer">
+                  {editingHolId ? 'Save Event' : 'Add Event'}
+                </button>
+                {editingHolId && (
+                  <button type="button" onClick={() => { setEditingHolId(null); setHolTitle(''); setHolDate(''); }} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </form>
           </div>
         </div>
+
+        {editingInv && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Inventory Item</h3>
+                <button type="button" onClick={() => setEditingInv(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
+              </div>
+              <input value={editingInv.title} onChange={(e) => setEditingInv({ ...editingInv, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <div className="grid grid-cols-2 gap-2">
+                <input value={editingInv.sku} onChange={(e) => setEditingInv({ ...editingInv, sku: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <input value={editingInv.classTag} onChange={(e) => setEditingInv({ ...editingInv, classTag: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input type="number" value={editingInv.price} onChange={(e) => setEditingInv({ ...editingInv, price: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <input type="number" value={editingInv.stock} onChange={(e) => setEditingInv({ ...editingInv, stock: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingInv(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateInventory(editingInv);
+                    onAddAudit('UPDATE_INVENTORY', 'inventory', editingInv.sku, `Updated ${editingInv.title}`);
+                    setEditingInv(null);
+                  }}
+                  className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+                >
+                  Save Item
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 pb-4">
-        <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Audit Log</h2>
-        <p className="mt-1 text-sm text-slate-600">Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes.</p>
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
+        <div>
+          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Audit Log</h2>
+          <p className="mt-1 text-sm text-slate-600">Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes.</p>
+        </div>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <input
+            value={auditSearch}
+            onChange={(e) => setAuditSearch(e.target.value)}
+            placeholder="Search action, actor, ID..."
+            className="rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+          />
+        </div>
       </div>
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-            <tr>
-              <th className="px-4 py-2.5 font-medium">Timestamp</th>
-              <th className="px-4 py-2.5 font-medium">Actor</th>
-              <th className="px-4 py-2.5 font-medium">Action</th>
-              <th className="px-4 py-2.5 font-medium">Entity</th>
-              <th className="px-4 py-2.5 font-medium">Reason</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {auditLogs.map((a) => (
-              <tr key={a.id}>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">{a.createdAt}</td>
-                <td className="px-4 py-2.5 font-medium">{a.actorName} <span className="text-slate-400">· {a.actorRole}</span></td>
-                <td className="px-4 py-2.5 font-mono text-[11px] text-[#0F2942]">
-                  <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3" />{a.action}</span>
-                </td>
-                <td className="px-4 py-2.5 font-mono text-[11px]">{a.entityType}:{a.entityId}</td>
-                <td className="px-4 py-2.5 text-slate-700">{a.reason}</td>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <tr>
+                <th className="px-4 py-2.5 font-medium">Timestamp</th>
+                <th className="px-4 py-2.5 font-medium">Actor</th>
+                <th className="px-4 py-2.5 font-medium">Action</th>
+                <th className="px-4 py-2.5 font-medium">Entity</th>
+                <th className="px-4 py-2.5 font-medium">Reason</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredAudit.map((a) => (
+                <tr key={a.id}>
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">{a.createdAt}</td>
+                  <td className="px-4 py-2.5 font-medium">{a.actorName} <span className="text-slate-400">· {a.actorRole}</span></td>
+                  <td className="px-4 py-2.5 font-mono text-[11px] text-[#0F2942]">
+                    <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3" />{a.action}</span>
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-[11px]">{a.entityType}:{a.entityId}</td>
+                  <td className="px-4 py-2.5 text-slate-700">{a.reason}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

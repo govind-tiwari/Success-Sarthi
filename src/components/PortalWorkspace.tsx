@@ -1,9 +1,12 @@
+'use client';
+
 import React, { useState } from 'react';
 import type { AppUser } from '../lib/backend';
 import {
   Bell,
   BookOpen,
   Cloud,
+  Database,
   FileText,
   Globe,
   Layers,
@@ -58,36 +61,69 @@ type ModuleKey =
 
 interface Props {
   user: AppUser | null;
-  isAdminEmail: boolean;
+  backendDisplayName: string;
+  canResetLocalDemo: boolean;
+  saveStatus: string | null;
   onSignIn: () => void;
   onSignOut: () => void;
   onBackToWebsite: () => void;
   settings: SchoolSettings;
   onUpdateSettings: (next: SchoolSettings) => void;
+  onSaveSettings: (next: SchoolSettings) => Promise<void>;
+  onAllocateStudentId: () => Promise<string>;
+  onExportBackup: () => void;
+  onResetDemoData?: () => Promise<void>;
   content: PublicContentItem[];
+  onAddContent: (item: PublicContentItem) => void;
+  onUpdateContentItem: (item: PublicContentItem) => void;
   onUpdateContent: (next: PublicContentItem[]) => void;
+  onDeleteContent: (id: string) => void;
   classes: SchoolClass[];
   onAddClass: (cls: SchoolClass) => void;
+  onUpdateClass: (cls: SchoolClass) => void;
+  onDeleteClass: (id: string) => void;
   students: StudentRecord[];
   onAddStudents: (records: StudentRecord[]) => void;
-  onUpdateStudentConsent: (id: string, consent: boolean) => void;
+  onUpdateStudent: (stu: StudentRecord) => void;
+  onDeleteStudent: (id: string) => void;
   staff: StaffRecord[];
+  onAddStaff: (st: StaffRecord) => void;
+  onUpdateStaff: (st: StaffRecord) => void;
+  onDeleteStaff: (id: string) => void;
   admissions: AdmissionRecord[];
-  onConvertAdmission: (adm: AdmissionRecord) => void;
-  onUpdateAdmissionStatus: (id: string, status: AdmissionRecord['status']) => void;
+  onAddAdmission: (adm: AdmissionRecord) => void;
+  onUpdateAdmission: (adm: AdmissionRecord) => void;
+  onDeleteAdmission: (id: string) => void;
+  onConvertAdmission: (adm: AdmissionRecord) => Promise<StudentRecord | void>;
   readers: CardReaderDevice[];
-  onToggleReaderApproval: (readerId: string) => void;
+  onAddReader: (r: CardReaderDevice) => void;
+  onUpdateReader: (r: CardReaderDevice) => void;
+  onDeleteReader: (id: string) => void;
   attendanceEvents: AttendanceEvent[];
   onRecordAttendance: (evt: AttendanceEvent) => void;
+  onUpdateAttendance: (evt: AttendanceEvent) => void;
+  onDeleteAttendance: (id: string) => void;
   inventory: InventoryItem[];
+  onAddInventory: (it: InventoryItem) => void;
+  onUpdateInventory: (it: InventoryItem) => void;
+  onDeleteInventory: (id: string) => void;
   bills: FeeBill[];
   onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
+  onMarkBillPaid: (billId: string) => void;
   onReturnBill: (billId: string, reason: string) => void;
+  onDeleteBill: (billId: string) => void;
   notices: NoticeRecord[];
   onAddNotice: (notice: NoticeRecord) => void;
+  onUpdateNotice: (notice: NoticeRecord) => void;
+  onDeleteNotice: (id: string) => void;
   academics: AcademicItem[];
   onAddAcademic: (item: AcademicItem) => void;
+  onUpdateAcademic: (item: AcademicItem) => void;
+  onDeleteAcademic: (id: string) => void;
   holidays: HolidayEvent[];
+  onAddHoliday: (h: HolidayEvent) => void;
+  onUpdateHoliday: (h: HolidayEvent) => void;
+  onDeleteHoliday: (id: string) => void;
   auditLogs: AuditEntry[];
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
@@ -103,7 +139,7 @@ const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ cl
   { key: 'operations', label: 'Library & Inventory', icon: BookOpen, roles: ['admin', 'office_staff'] },
   { key: 'studio', label: 'SVG Brand Studio', icon: Layers, roles: ['admin'] },
   { key: 'audit', label: 'Audit Log', icon: ShieldCheck, roles: ['admin'] },
-  { key: 'settings', label: 'AWS & R2 Config', icon: Cloud, roles: ['admin'] },
+  { key: 'settings', label: 'DB, ID & R2 Config', icon: Cloud, roles: ['admin'] },
 ];
 
 export const PortalWorkspace: React.FC<Props> = (props) => {
@@ -124,7 +160,6 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
   return (
     <div className="min-h-screen flex bg-[#F8F9FA] text-[#0F172A]">
-      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
@@ -132,7 +167,6 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         />
       )}
 
-      {/* Sidebar */}
       <aside
         className={`no-print fixed inset-y-0 left-0 z-50 w-64 flex flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
@@ -207,7 +241,6 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         </div>
       </aside>
 
-      {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
@@ -219,12 +252,18 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <p className="truncate text-xs text-slate-500">
-              {props.settings.schoolName} <span className="mx-1">/</span>
-              <span className="font-medium text-slate-900">
-                {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
-              </span>
-            </p>
+            <div className="min-w-0">
+              <p className="truncate text-xs text-slate-500">
+                {props.settings.schoolName} <span className="mx-1">/</span>
+                <span className="font-medium text-slate-900">
+                  {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
+                </span>
+              </p>
+              <p className="flex items-center gap-1 text-[10px] text-emerald-700 truncate">
+                <Database className="h-3 w-3 shrink-0" />
+                {props.saveStatus || props.backendDisplayName}
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -250,7 +289,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] whitespace-nowrap cursor-pointer"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                Google Sign-In
+                Sign In
               </button>
             )}
           </div>
@@ -285,7 +324,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   <p className="text-xs text-slate-500">Website Photo Consent</p>
                   <button
                     type="button"
-                    onClick={() => props.onUpdateStudentConsent(myStudent.id, !myStudent.parentalConsent)}
+                    onClick={() => props.onUpdateStudent({ ...myStudent, parentalConsent: !myStudent.parentalConsent })}
                     className="mt-1 text-sm font-semibold text-[#0F2942] underline underline-offset-4 cursor-pointer"
                   >
                     {myStudent.parentalConsent ? 'Granted (Tap to revoke)' : 'Private (Tap to grant)'}
@@ -317,7 +356,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   {props.settings.schoolName} Operations Overview
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                  Active DB: <span className="font-mono text-xs">{props.settings.dbProvider}</span> · Object storage: Cloudflare R2 · Tenant: <span className="font-mono text-xs">{props.settings.schoolId}</span>
+                  DB: <span className="font-mono text-xs">{props.backendDisplayName}</span> · Next Student ID:{' '}
+                  <span className="font-mono text-xs font-semibold text-[#0F2942]">
+                    {props.settings.studentIdPrefix}
+                    {String(props.settings.studentIdNextSeq).padStart(props.settings.studentIdPadding, '0')}
+                    {props.settings.studentIdSuffix}
+                  </span>
                 </p>
               </div>
 
@@ -348,21 +392,21 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 <div className="rounded-lg border border-slate-200 bg-white p-5">
                   <h2 className="text-sm font-semibold text-[#0F2942]">Quick Actions</h2>
                   <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-                    <button type="button" onClick={() => setActiveKey('attendance')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">Open NFC Scanner</p>
-                      <p className="mt-0.5 text-slate-500">Tap student/teacher cards</p>
+                    <button type="button" onClick={() => setActiveKey('people')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">People & Classes</p>
+                      <p className="mt-0.5 text-slate-500">Students, ID rules, teachers</p>
                     </button>
                     <button type="button" onClick={() => setActiveKey('billing')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
                       <p className="font-semibold text-[#0F2942]">Billing Counter</p>
                       <p className="mt-0.5 text-slate-500">Issue fees & book receipts</p>
                     </button>
-                    <button type="button" onClick={() => setActiveKey('cms')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">Edit Website CMS</p>
-                      <p className="mt-0.5 text-slate-500">Update banners & notices</p>
+                    <button type="button" onClick={() => setActiveKey('attendance')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">NFC Attendance</p>
+                      <p className="mt-0.5 text-slate-500">Readers & card tap log</p>
                     </button>
                     <button type="button" onClick={() => setActiveKey('settings')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">AWS & R2 Config</p>
-                      <p className="mt-0.5 text-slate-500">Choose DB & storage target</p>
+                      <p className="font-semibold text-[#0F2942]">DB, ID & R2 Config</p>
+                      <p className="mt-0.5 text-slate-500">Sequence, backup & storage</p>
                     </button>
                   </div>
                 </div>
@@ -389,22 +433,36 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <CmsManagerModule
               items={props.content}
               schoolId={props.settings.schoolId}
+              onAddItem={props.onAddContent}
+              onUpdateItem={props.onUpdateContentItem}
               onUpdateItems={props.onUpdateContent}
+              onDeleteItem={props.onDeleteContent}
               onAddAudit={props.onAddAudit}
             />
           )}
 
           {currentModule === 'people' && (
             <PeopleClassesModule
+              settings={props.settings}
               classes={props.classes}
               students={props.students}
               staff={props.staff}
               admissions={props.admissions}
+              onSaveSettings={props.onSaveSettings}
+              onAllocateStudentId={props.onAllocateStudentId}
               onAddClass={props.onAddClass}
+              onUpdateClass={props.onUpdateClass}
+              onDeleteClass={props.onDeleteClass}
               onAddStudents={props.onAddStudents}
-              onUpdateStudentConsent={props.onUpdateStudentConsent}
+              onUpdateStudent={props.onUpdateStudent}
+              onDeleteStudent={props.onDeleteStudent}
+              onAddAdmission={props.onAddAdmission}
+              onUpdateAdmission={props.onUpdateAdmission}
+              onDeleteAdmission={props.onDeleteAdmission}
               onConvertAdmission={props.onConvertAdmission}
-              onUpdateAdmissionStatus={props.onUpdateAdmissionStatus}
+              onAddStaff={props.onAddStaff}
+              onUpdateStaff={props.onUpdateStaff}
+              onDeleteStaff={props.onDeleteStaff}
               onAddAudit={props.onAddAudit}
             />
           )}
@@ -416,8 +474,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               readers={props.readers}
               events={props.attendanceEvents}
               cutoffTime={props.settings.cutoffTime}
-              onToggleReaderApproval={props.onToggleReaderApproval}
+              onAddReader={props.onAddReader}
+              onUpdateReader={props.onUpdateReader}
+              onDeleteReader={props.onDeleteReader}
               onRecordEvent={props.onRecordAttendance}
+              onUpdateEvent={props.onUpdateAttendance}
+              onDeleteEvent={props.onDeleteAttendance}
               onAddAudit={props.onAddAudit}
             />
           )}
@@ -428,7 +490,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               inventory={props.inventory}
               bills={props.bills}
               onCreateBill={props.onCreateBill}
+              onMarkBillPaid={props.onMarkBillPaid}
               onReturnBill={props.onReturnBill}
+              onDeleteBill={props.onDeleteBill}
               onAddAudit={props.onAddAudit}
             />
           )}
@@ -444,7 +508,17 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               students={props.students}
               auditLogs={props.auditLogs}
               onAddAcademic={props.onAddAcademic}
+              onUpdateAcademic={props.onUpdateAcademic}
+              onDeleteAcademic={props.onDeleteAcademic}
               onAddNotice={props.onAddNotice}
+              onUpdateNotice={props.onUpdateNotice}
+              onDeleteNotice={props.onDeleteNotice}
+              onAddInventory={props.onAddInventory}
+              onUpdateInventory={props.onUpdateInventory}
+              onDeleteInventory={props.onDeleteInventory}
+              onAddHoliday={props.onAddHoliday}
+              onUpdateHoliday={props.onUpdateHoliday}
+              onDeleteHoliday={props.onDeleteHoliday}
               onAddAudit={props.onAddAudit}
             />
           )}
@@ -454,8 +528,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           {currentModule === 'settings' && (
             <CloudStorageSettings
               settings={props.settings}
-              isAdminSignedIn={Boolean(props.user && props.isAdminEmail)}
+              backendDisplayName={props.backendDisplayName}
+              canResetLocalDemo={props.canResetLocalDemo}
               onUpdateSettings={props.onUpdateSettings}
+              onSaveSettings={props.onSaveSettings}
+              onExportBackup={props.onExportBackup}
+              onResetDemoData={props.onResetDemoData}
             />
           )}
         </main>

@@ -1,6 +1,9 @@
+'use client';
+
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, HardDrive } from 'lucide-react';
-import { DB_PROVIDERS, persistSchoolSettings } from '../../lib/db/provider';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, RotateCcw } from 'lucide-react';
+import { DB_PROVIDERS } from '../../lib/db/provider';
+import { formatStudentId } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings } from '../../types/erp';
 
 interface InfraStatus {
@@ -14,13 +17,26 @@ interface InfraStatus {
 
 interface Props {
   settings: SchoolSettings;
-  isAdminSignedIn: boolean;
+  backendDisplayName: string;
+  canResetLocalDemo: boolean;
   onUpdateSettings: (next: SchoolSettings) => void;
+  onSaveSettings: (next: SchoolSettings) => Promise<void>;
+  onExportBackup: () => void;
+  onResetDemoData?: () => Promise<void>;
 }
 
-export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedIn, onUpdateSettings }) => {
+export const CloudStorageSettings: React.FC<Props> = ({
+  settings,
+  backendDisplayName,
+  canResetLocalDemo,
+  onUpdateSettings,
+  onSaveSettings,
+  onExportBackup,
+  onResetDemoData,
+}) => {
   const [infra, setInfra] = useState<InfraStatus | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
     fetch('/api/infra/status')
@@ -29,13 +45,15 @@ export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedI
       .catch(() => {});
   }, []);
 
+  const previewStudentId = formatStudentId(settings, settings.studentIdNextSeq);
+
   const handleSave = async () => {
     setSavedNotice(null);
-    if (isAdminSignedIn) {
-      await persistSchoolSettings(settings);
-      setSavedNotice('Settings saved via the active environment backend adapter.');
-    } else {
-      setSavedNotice('Updated locally for preview. Sign in as Admin with Google to persist to Firestore.');
+    try {
+      await onSaveSettings(settings);
+      setSavedNotice(`Settings saved to ${backendDisplayName}.`);
+    } catch (err) {
+      setSavedNotice(err instanceof Error ? err.message : 'Unable to save settings.');
     }
   };
 
@@ -43,10 +61,10 @@ export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedI
     <div className="space-y-6">
       <div className="border-b border-slate-200 pb-4">
         <h2 className="font-display text-2xl font-semibold text-[#0F2942]">
-          Database Freedom, AWS Amplify & Cloudflare R2
+          Database Freedom, Student ID Sequence & Cloudflare R2
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Choose where Success Sarthi keeps its database while routing all images, documents, ID cards, and PDF receipts to Cloudflare R2.
+          Configure Student ID numbering rules, choose database target, back up data, and route media assets to Cloudflare R2.
         </p>
       </div>
 
@@ -78,6 +96,75 @@ export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedI
             </button>
           );
         })}
+      </div>
+
+      {/* Student ID Sequence Editor */}
+      <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Hash className="h-4 w-4 text-[#0F2942]" />
+            <h3 className="text-sm font-semibold text-[#0F2942]">Student ID Numbering Sequence</h3>
+          </div>
+          <span className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs text-[#0F2942]">
+            Next Admission ID: <strong>{previewStudentId}</strong>
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700">Prefix / Words</label>
+            <input
+              type="text"
+              value={settings.studentIdPrefix}
+              onChange={(e) => onUpdateSettings({ ...settings, studentIdPrefix: e.target.value })}
+              placeholder="SS-2026-"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700">Next Sequence Number</label>
+            <input
+              type="number"
+              min={1}
+              value={settings.studentIdNextSeq}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  studentIdNextSeq: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                })
+              }
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
+            <input
+              type="number"
+              min={0}
+              max={8}
+              value={settings.studentIdPadding}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  studentIdPadding: Math.min(8, Math.max(0, Math.floor(Number(e.target.value) || 0))),
+                })
+              }
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700">Optional Suffix</label>
+            <input
+              type="text"
+              value={settings.studentIdSuffix}
+              onChange={(e) => onUpdateSettings({ ...settings, studentIdSuffix: e.target.value })}
+              placeholder="-A"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+            />
+          </div>
+        </div>
+        <p className="text-xs text-slate-500">
+          Every new student enrolment, admission conversion, and CSV import row without an explicit ID will automatically use this pattern and increment the counter.
+        </p>
       </div>
 
       {/* Cloudflare R2 & School Settings */}
@@ -144,54 +231,91 @@ export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedI
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <span className="text-xs text-slate-500">Secrets remain strictly server-side in AWS Amplify env vars.</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <span className="text-xs text-slate-500">Active DB: {backendDisplayName}</span>
             <button
               type="button"
               onClick={handleSave}
               className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
             >
-              Save Configuration
+              Save All Settings
             </button>
           </div>
           {savedNotice && <p className="text-xs text-emerald-800">{savedNotice}</p>}
         </div>
 
-        <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-6 space-y-3 text-xs">
-          <div className="flex items-center gap-2">
-            <Cloud className="h-4 w-4 text-[#0F2942]" />
-            <h3 className="text-sm font-semibold text-[#0F2942]">Production Deployment Readiness</h3>
-          </div>
-          <div className="divide-y divide-slate-100">
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">AWS Amplify Spec</span>
-              <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
+        <div className="lg:col-span-5 space-y-4">
+          <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-3 text-xs">
+            <div className="flex items-center gap-2">
+              <Cloud className="h-4 w-4 text-[#0F2942]" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">Data Backup & Readiness</h3>
             </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Next.js PWA Blueprint</span>
-              <span className="font-mono text-slate-900">nextjs-pwa-blueprint/</span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={onExportBackup}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export JSON Backup
+              </button>
+              {canResetLocalDemo && onResetDemoData && (
+                confirmReset ? (
+                  <span className="inline-flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onResetDemoData();
+                        setConfirmReset(false);
+                        setSavedNotice('Local demo data restored to initial seed.');
+                      }}
+                      className="rounded-md bg-rose-700 px-3 py-2 font-medium text-white cursor-pointer"
+                    >
+                      Confirm Reset
+                    </button>
+                    <button type="button" onClick={() => setConfirmReset(false)} className="text-slate-600 cursor-pointer">
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 font-medium text-rose-800 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset Demo Data
+                  </button>
+                )
+              )}
             </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Cloudflare R2 Presign</span>
-              <span className={infra?.storage.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                {infra?.storage.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
-              </span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Razorpay Webhook Secret</span>
-              <span className={infra?.payments.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                {infra?.payments.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
-              </span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">WhatsApp Business API</span>
-              <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
-              </span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Setup Guide</span>
-              <span className="font-mono text-slate-900">docs/AWS_AMPLIFY_AND_R2_SETUP.md</span>
+            <div className="divide-y divide-slate-100 pt-2">
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">AWS Amplify Spec</span>
+                <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Supabase Schema</span>
+                <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Cloudflare R2 Presign</span>
+                <span className={infra?.storage.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
+                  {infra?.storage.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Razorpay Webhook Secret</span>
+                <span className={infra?.payments.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                  {infra?.payments.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">WhatsApp Business API</span>
+                <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                  {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
+                </span>
+              </div>
             </div>
           </div>
         </div>

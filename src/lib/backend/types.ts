@@ -1,4 +1,11 @@
-import type { AdmissionRecord, DbProviderId, PublicContentItem, SchoolSettings } from '@/types/erp';
+import type {
+  AdmissionRecord,
+  DbProviderId,
+  ErpCollectionKey,
+  ErpSnapshot,
+  PublicContentItem,
+  SchoolSettings,
+} from '@/types/erp';
 import type { BackendProviderKind } from '@/lib/config/environment';
 
 export interface AppUser {
@@ -25,6 +32,11 @@ export interface AuditLogInput {
   reason: string;
 }
 
+export interface AllocatedStudentId {
+  studentId: string;
+  nextSeq: number;
+}
+
 export interface BackendAdapter {
   readonly kind: BackendProviderKind;
   readonly displayName: string;
@@ -39,4 +51,13 @@ export interface BackendAdapter {
   ): Promise<SaveAdmissionResult>;
   persistSchoolSettings(settings: SchoolSettings): Promise<void>;
   appendAuditLog(entry: AuditLogInput): Promise<void>;
+
+  // Full ERP CRUD & sequence allocation
+  loadAllErpData(): Promise<ErpSnapshot>;
+  loadSchoolSettings(): Promise<SchoolSettings>;
+  upsertErpRecord<T extends { id: string }>(collection: ErpCollectionKey, record: T): Promise<void>;
+  upsertErpRecords<T extends { id: string }>(collection: ErpCollectionKey, records: T[]): Promise<void>;
+  deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void>;
+  allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId>;
+  resetErpSnapshot?(): Promise<ErpSnapshot>;
 }

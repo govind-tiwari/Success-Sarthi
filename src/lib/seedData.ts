@@ -31,6 +31,10 @@ export const INITIAL_SETTINGS: SchoolSettings = {
   r2PublicBaseUrl: 'https://media.successsarthi.edu.in',
   cutoffTime: '08:30',
   schoolGstin: 'Unregistered (Configure)',
+  studentIdPrefix: 'SS-2026-',
+  studentIdNextSeq: 105,
+  studentIdPadding: 3,
+  studentIdSuffix: '',
 };
 
 export const INITIAL_CONTENT: PublicContentItem[] = [

@@ -1,5 +1,7 @@
+'use client';
+
 import React, { useMemo, useState } from 'react';
-import { Download, Printer, Receipt, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Download, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { FeeBill, InventoryItem, StudentRecord } from '../../types/erp';
 
 interface Props {
@@ -7,7 +9,9 @@ interface Props {
   inventory: InventoryItem[];
   bills: FeeBill[];
   onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
+  onMarkBillPaid: (billId: string) => void;
   onReturnBill: (billId: string, reason: string) => void;
+  onDeleteBill: (billId: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
@@ -16,7 +20,9 @@ export const BillingCounterModule: React.FC<Props> = ({
   inventory,
   bills,
   onCreateBill,
+  onMarkBillPaid,
   onReturnBill,
+  onDeleteBill,
   onAddAudit,
 }) => {
   const [lookup, setLookup] = useState(students[0]?.loginId || '');
@@ -25,10 +31,14 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [discount, setDiscount] = useState(0);
   const [lateFee, setLateFee] = useState(0);
   const [paymentMode, setPaymentMode] = useState<FeeBill['paymentMode']>('razorpay');
+  const [billStatus, setBillStatus] = useState<'paid' | 'pending'>('paid');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<FeeBill | null>(null);
   const [returnBillId, setReturnBillId] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | FeeBill['status']>('all');
 
   const matchedStudent = useMemo(() => {
     const q = lookup.trim().toUpperCase();
@@ -59,6 +69,19 @@ export const BillingCounterModule: React.FC<Props> = ({
   const subtotal = cartItems.reduce((sum, item) => sum + item.price * item.qty, 0);
   const total = Math.max(0, subtotal - Number(discount || 0) + Number(lateFee || 0));
 
+  const filteredBills = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    return bills.filter((b) => {
+      const matchStatus = ledgerFilter === 'all' || b.status === ledgerFilter;
+      const matchQ =
+        !q ||
+        b.billNumber.toLowerCase().includes(q) ||
+        b.studentName.toLowerCase().includes(q) ||
+        b.className.toLowerCase().includes(q);
+      return matchStatus && matchQ;
+    });
+  }, [bills, ledgerSearch, ledgerFilter]);
+
   const toggleSku = (sku: string) => {
     setSelectedSkus((prev) => (prev.includes(sku) ? prev.filter((s) => s !== sku) : [...prev, sku]));
   };
@@ -68,7 +91,7 @@ export const BillingCounterModule: React.FC<Props> = ({
     const billNumber = `SS-2026-${Math.floor(1000 + Math.random() * 8999)}`;
     let gatewayEventId: string | undefined;
 
-    if (paymentMode === 'razorpay' || paymentMode === 'cashfree') {
+    if (billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')) {
       const eventId = `evt_${paymentMode}_${billNumber}`;
       const res = await fetch('/api/payments/verify', {
         method: 'POST',
@@ -101,7 +124,7 @@ export const BillingCounterModule: React.FC<Props> = ({
       lateFee: Number(lateFee || 0),
       total,
       paymentMode,
-      status: 'paid',
+      status: billStatus,
       gatewayEventId,
       dateKey: new Date().toISOString().slice(0, 10),
       createdAt: new Date().toISOString().slice(0, 10),
@@ -111,18 +134,18 @@ export const BillingCounterModule: React.FC<Props> = ({
       bill,
       selectedSkus.map((sku) => ({ sku, qty: 1 }))
     );
-    onAddAudit('ISSUE_BILL', 'bill', billNumber, `Collected ₹${total} via ${paymentMode.toUpperCase()}`);
+    onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${billStatus} bill ₹${total} via ${paymentMode.toUpperCase()}`);
     setActiveReceipt(bill);
     setSelectedSkus([]);
     setDiscount(0);
     setLateFee(0);
-    setFeedback(`Bill ${billNumber} issued and marked paid (${paymentMode.toUpperCase()}). Stock updated.`);
+    setFeedback(`Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()}).`);
   };
 
   const handleTestDuplicateWebhook = async () => {
     const sampleBill = bills.find((b) => b.gatewayEventId);
     if (!sampleBill?.gatewayEventId) {
-      setFeedback('Issue a Razorpay/Cashfree bill first to test duplicate webhook protection.');
+      setFeedback('Issue a Razorpay/Cashfree paid bill first to test duplicate webhook protection.');
       return;
     }
     const res = await fetch('/api/payments/verify', {
@@ -168,7 +191,7 @@ export const BillingCounterModule: React.FC<Props> = ({
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Unified Billing Counter</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Fees, book sets, stationery & uniforms in one numbered receipt · Stock auto-deducts · Webhook idempotency enabled
+            Fees, book sets, stationery & uniforms · Mark paid, return with stock restore, delete cancelled/returned bills
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -190,7 +213,6 @@ export const BillingCounterModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Summary Row */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 no-print">
         <div className="rounded-lg border border-slate-200 bg-white p-4">
           <p className="text-xs text-slate-500">Collected Total</p>
@@ -210,7 +232,6 @@ export const BillingCounterModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Billing Form + Live Receipt */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 no-print">
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-6 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -263,7 +284,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3 pt-2">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
             <div>
               <label className="block text-xs font-medium text-slate-700">Discount (₹)</label>
               <input
@@ -298,6 +319,17 @@ export const BillingCounterModule: React.FC<Props> = ({
                 <option value="cheque">Cheque</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700">Status</label>
+              <select
+                value={billStatus}
+                onChange={(e) => setBillStatus(e.target.value as 'paid' | 'pending')}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="paid">Mark Paid</option>
+                <option value="pending">Pending Due</option>
+              </select>
+            </div>
           </div>
 
           <div className="flex items-center justify-between border-t border-slate-200 pt-4">
@@ -323,7 +355,6 @@ export const BillingCounterModule: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Printable Receipt Preview */}
         <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-6">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#0F2942]">Printable Bill Preview</h3>
@@ -365,7 +396,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                 <p>Subtotal: ₹{activeReceipt.subtotal}</p>
                 {activeReceipt.discount > 0 && <p>Discount: −₹{activeReceipt.discount}</p>}
                 {activeReceipt.lateFee > 0 && <p>Late Fee: +₹{activeReceipt.lateFee}</p>}
-                <p className="text-sm font-semibold text-[#0F2942]">Total Paid: ₹{activeReceipt.total}</p>
+                <p className="text-sm font-semibold text-[#0F2942]">Total: ₹{activeReceipt.total}</p>
                 <p className="text-[11px] text-slate-500">Mode: {activeReceipt.paymentMode.toUpperCase()} · Status: {activeReceipt.status.toUpperCase()}</p>
               </div>
             </div>
@@ -375,10 +406,32 @@ export const BillingCounterModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Bills History */}
+      {/* Bills Ledger with search/filter & CRUD */}
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white no-print">
-        <div className="border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-[#0F2942]">Billing Ledger</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
+          <h3 className="text-sm font-semibold text-[#0F2942]">Billing Ledger ({filteredBills.length})</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                placeholder="Search bill # or student..."
+                className="rounded-md border border-slate-300 pl-8 pr-3 py-1 text-xs"
+              />
+            </div>
+            <select
+              value={ledgerFilter}
+              onChange={(e) => setLedgerFilter(e.target.value as 'all' | FeeBill['status'])}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+            >
+              <option value="all">All Status</option>
+              <option value="paid">Paid</option>
+              <option value="pending">Pending</option>
+              <option value="returned">Returned</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -393,7 +446,7 @@ export const BillingCounterModule: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {bills.map((b) => (
+              {filteredBills.map((b) => (
                 <tr key={b.id} className="hover:bg-slate-50">
                   <td className="px-4 py-2.5 font-mono font-medium text-[#0F2942]">{b.billNumber}</td>
                   <td className="px-4 py-2.5">{b.studentName} <span className="text-slate-400">· {b.className}</span></td>
@@ -406,24 +459,66 @@ export const BillingCounterModule: React.FC<Props> = ({
                       <span className="text-rose-700 font-medium">Returned ({b.reason})</span>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => setActiveReceipt(b)}
-                      className="text-[#0F2942] hover:underline cursor-pointer"
-                    >
-                      View PDF
-                    </button>
-                    {b.status === 'paid' && (
+                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setReturnBillId(b.id)}
-                        className="inline-flex items-center gap-1 text-rose-700 hover:underline cursor-pointer"
+                        onClick={() => setActiveReceipt(b)}
+                        className="text-[#0F2942] hover:underline cursor-pointer"
                       >
-                        <RotateCcw className="h-3 w-3" />
-                        Return
+                        PDF
                       </button>
-                    )}
+                      {b.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMarkBillPaid(b.id);
+                            onAddAudit('MARK_BILL_PAID', 'bill', b.billNumber, `Marked pending bill ₹${b.total} as paid`);
+                          }}
+                          className="inline-flex items-center gap-1 text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> Paid
+                        </button>
+                      )}
+                      {b.status === 'paid' && (
+                        <button
+                          type="button"
+                          onClick={() => setReturnBillId(b.id)}
+                          className="inline-flex items-center gap-1 text-rose-700 hover:underline cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" /> Return
+                        </button>
+                      )}
+                      {(b.status === 'returned' || b.status === 'cancelled' || b.status === 'pending') && (
+                        confirmDeleteId === b.id ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteBill(b.id);
+                                onAddAudit('DELETE_BILL', 'bill', b.billNumber, `Deleted ${b.status} bill`);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                            >
+                              Del
+                            </button>
+                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(b.id)}
+                            className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Delete bill"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

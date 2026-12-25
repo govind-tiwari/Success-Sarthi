@@ -25,7 +25,9 @@ export interface SchoolClass {
   name: string;
   section: string;
   capacity: number | null; // null = unlimited per PRD
+  classTeacherId?: string;
   teacherName: string;
+  coTeachers?: string[];
   monthlyFee: number;
   studentCount: number;
 }
@@ -195,4 +197,41 @@ export interface SchoolSettings {
   r2PublicBaseUrl: string;
   cutoffTime: string;
   schoolGstin: string;
+  studentIdPrefix: string;
+  studentIdNextSeq: number;
+  studentIdPadding: number;
+  studentIdSuffix: string;
 }
+
+export type ErpCollectionKey =
+  | 'content'
+  | 'classes'
+  | 'students'
+  | 'staff'
+  | 'admissions'
+  | 'readers'
+  | 'attendance'
+  | 'inventory'
+  | 'bills'
+  | 'notices'
+  | 'academics'
+  | 'holidays'
+  | 'audit_logs';
+
+export interface ErpSnapshot {
+  settings: SchoolSettings;
+  content: PublicContentItem[];
+  classes: SchoolClass[];
+  students: StudentRecord[];
+  staff: StaffRecord[];
+  admissions: AdmissionRecord[];
+  readers: CardReaderDevice[];
+  attendance: AttendanceEvent[];
+  inventory: InventoryItem[];
+  bills: FeeBill[];
+  notices: NoticeRecord[];
+  academics: AcademicItem[];
+  holidays: HolidayEvent[];
+  audit_logs: AuditEntry[];
+}
+

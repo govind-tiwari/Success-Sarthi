@@ -31,6 +31,8 @@ const schema = a.schema({
       section: a.string().required(),
       capacity: a.integer(), // Optional; null/blank means unlimited
       classTeacherId: a.string(),
+      teacherName: a.string(),
+      coTeachers: a.string().array(),
       monthlyFee: a.float().required(),
     })
     .authorization((allow) => [
@@ -52,6 +54,11 @@ const schema = a.schema({
       photoR2Key: a.string(),
       parentalConsent: a.boolean().default(false), // Required before showing name/photo on public website
       status: a.enum(['ACTIVE', 'PROMOTED', 'TRANSFERRED']),
+      feeDue: a.float().default(0),
+      attendancePct: a.float().default(100),
+      lastRemarks: a.string(),
+      achievements: a.string().array(),
+      marksJson: a.string(),
     })
     .authorization((allow) => [
       allow.groups(['ADMIN', 'OFFICE_STAFF', 'TEACHER']).to(['read']),
@@ -125,6 +132,126 @@ const schema = a.schema({
     .authorization((allow) => [
       allow.groups(['ADMIN']).to(['read']),
       allow.authenticated().to(['create']),
+    ]),
+
+  SchoolSettings: a
+    .model({
+      schoolId: a.string().required(),
+      schoolName: a.string().required(),
+      dbProvider: a.string(),
+      r2BucketName: a.string(),
+      r2PublicBaseUrl: a.string(),
+      cutoffTime: a.string(),
+      schoolGstin: a.string(),
+      studentIdPrefix: a.string().default('SS-2026-'),
+      studentIdNextSeq: a.integer().default(101),
+      studentIdPadding: a.integer().default(3),
+      studentIdSuffix: a.string().default(''),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read']),
+      allow.groups(['ADMIN']).to(['create', 'update', 'delete']),
+    ]),
+
+  Staff: a
+    .model({
+      schoolId: a.string().required(),
+      loginId: a.string().required(),
+      name: a.string().required(),
+      role: a.enum(['TEACHER', 'OFFICE_STAFF']),
+      department: a.string(),
+      cardCode: a.string(),
+      phone: a.string(),
+      salary: a.float().default(0),
+      leaveBalance: a.integer().default(0),
+      assignedClasses: a.string().array(),
+      modules: a.string().array(),
+      leaveRequestsJson: a.string(),
+    })
+    .authorization((allow) => [
+      allow.groups(['ADMIN', 'OFFICE_STAFF', 'TEACHER']).to(['read']),
+      allow.groups(['ADMIN']).to(['create', 'update', 'delete']),
+    ]),
+
+  CardReader: a
+    .model({
+      schoolId: a.string().required(),
+      name: a.string().required(),
+      deviceCode: a.string().required(),
+      gate: a.string(),
+      kind: a.enum(['NFC_READER', 'ANDROID_PHONE']),
+      approved: a.boolean().default(false),
+      lastSeen: a.string(),
+    })
+    .authorization((allow) => [
+      allow.groups(['ADMIN', 'OFFICE_STAFF', 'TEACHER']).to(['read']),
+      allow.groups(['ADMIN']).to(['create', 'update', 'delete']),
+    ]),
+
+  InventoryItem: a
+    .model({
+      schoolId: a.string().required(),
+      kind: a.enum(['BOOK_SET', 'BOOK', 'STATIONERY', 'UNIFORM', 'LIBRARY_BOOK', 'ASSET']),
+      sku: a.string().required(),
+      title: a.string().required(),
+      classTag: a.string(),
+      price: a.float().default(0),
+      stock: a.integer().default(0),
+      issuedTo: a.string(),
+      dueDate: a.string(),
+      fineAmount: a.float().default(0),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read']),
+      allow.groups(['ADMIN', 'OFFICE_STAFF']).to(['create', 'update', 'delete']),
+    ]),
+
+  Notice: a
+    .model({
+      schoolId: a.string().required(),
+      title: a.string().required(),
+      body: a.string().required(),
+      audience: a.enum(['EVERYONE', 'CLASS', 'SECTION', 'STUDENT']),
+      targetValue: a.string(),
+      channel: a.enum(['PORTAL_PUSH', 'WHATSAPP', 'BOTH']),
+      templateName: a.string(),
+      scheduledAt: a.string(),
+      status: a.enum(['SENT', 'SCHEDULED']),
+      recipientCount: a.integer().default(0),
+      optInCount: a.integer().default(0),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read']),
+      allow.groups(['ADMIN', 'OFFICE_STAFF', 'TEACHER']).to(['create', 'update', 'delete']),
+    ]),
+
+  AcademicItem: a
+    .model({
+      schoolId: a.string().required(),
+      kind: a.enum(['HOMEWORK', 'TIMETABLE', 'EXAM']),
+      className: a.string().required(),
+      section: a.string(),
+      subject: a.string().required(),
+      title: a.string().required(),
+      dateOrSlot: a.string(),
+      teacherName: a.string(),
+      published: a.boolean().default(true),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read']),
+      allow.groups(['ADMIN', 'OFFICE_STAFF', 'TEACHER']).to(['create', 'update', 'delete']),
+    ]),
+
+  Holiday: a
+    .model({
+      schoolId: a.string().required(),
+      title: a.string().required(),
+      date: a.string().required(),
+      kind: a.enum(['HOLIDAY', 'EXAM', 'EVENT']),
+    })
+    .authorization((allow) => [
+      allow.authenticated().to(['read']),
+      allow.groups(['ADMIN', 'OFFICE_STAFF']).to(['create', 'update', 'delete']),
     ]),
 });
 

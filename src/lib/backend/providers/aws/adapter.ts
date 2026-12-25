@@ -2,8 +2,37 @@
 
 import { getPublicEnvironment } from '@/lib/config/environment';
 import { getAwsPublicConfig } from './config';
-import type { AppUser, AuditLogInput, BackendAdapter, SaveAdmissionResult } from '../../types';
-import type { AdmissionRecord, PublicContentItem, SchoolSettings } from '@/types/erp';
+import type {
+  AllocatedStudentId,
+  AppUser,
+  AuditLogInput,
+  BackendAdapter,
+  SaveAdmissionResult,
+} from '../../types';
+import type {
+  AdmissionRecord,
+  ErpCollectionKey,
+  ErpSnapshot,
+  PublicContentItem,
+  SchoolSettings,
+} from '@/types/erp';
+import {
+  INITIAL_ACADEMICS,
+  INITIAL_ADMISSIONS,
+  INITIAL_ATTENDANCE,
+  INITIAL_AUDIT,
+  INITIAL_BILLS,
+  INITIAL_CLASSES,
+  INITIAL_CONTENT,
+  INITIAL_HOLIDAYS,
+  INITIAL_INVENTORY,
+  INITIAL_NOTICES,
+  INITIAL_READERS,
+  INITIAL_SETTINGS,
+  INITIAL_STAFF,
+  INITIAL_STUDENTS,
+} from '@/lib/seedData';
+import { formatStudentId } from '@/lib/erpHelpers';
 
 /**
  * AWS Production adapter targeting the Amplify Gen 2 backend defined in `amplify/`:
@@ -49,6 +78,44 @@ export class AwsBackendAdapter implements BackendAdapter {
     // No-op until Cognito session is active.
   }
 
+  async loadSchoolSettings(): Promise<SchoolSettings> {
+    const cfg = getAwsPublicConfig();
+    if (!cfg.appSyncEndpoint) {
+      return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
+    }
+    const res = await fetch('/api/aws/erp?collection=settings', { cache: 'no-store' });
+    if (!res.ok) return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
+    const data = await res.json();
+    return data.settings ? { ...INITIAL_SETTINGS, ...data.settings } : { ...INITIAL_SETTINGS, schoolId: this.schoolId };
+  }
+
+  async loadAllErpData(): Promise<ErpSnapshot> {
+    const cfg = getAwsPublicConfig();
+    if (!cfg.appSyncEndpoint) {
+      return {
+        settings: { ...INITIAL_SETTINGS, schoolId: this.schoolId },
+        content: INITIAL_CONTENT,
+        classes: INITIAL_CLASSES,
+        students: INITIAL_STUDENTS,
+        staff: INITIAL_STAFF,
+        admissions: INITIAL_ADMISSIONS,
+        readers: INITIAL_READERS,
+        attendance: INITIAL_ATTENDANCE,
+        inventory: INITIAL_INVENTORY,
+        bills: INITIAL_BILLS,
+        notices: INITIAL_NOTICES,
+        academics: INITIAL_ACADEMICS,
+        holidays: INITIAL_HOLIDAYS,
+        audit_logs: INITIAL_AUDIT,
+      };
+    }
+    const res = await fetch('/api/aws/erp', { cache: 'no-store' });
+    if (!res.ok) {
+      throw new Error('Failed to load ERP data from AWS backend.');
+    }
+    return (await res.json()) as ErpSnapshot;
+  }
+
   async loadVisiblePublicContent(): Promise<PublicContentItem[]> {
     const cfg = getAwsPublicConfig();
     if (!cfg.appSyncEndpoint) return [];
@@ -91,5 +158,55 @@ export class AwsBackendAdapter implements BackendAdapter {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...entry, schoolId: this.schoolId }),
     });
+  }
+
+  async upsertErpRecord<T extends { id: string }>(
+    collection: ErpCollectionKey,
+    record: T
+  ): Promise<void> {
+    await this.upsertErpRecords(collection, [record]);
+  }
+
+  async upsertErpRecords<T extends { id: string }>(
+    collection: ErpCollectionKey,
+    records: T[]
+  ): Promise<void> {
+    const res = await fetch('/api/aws/erp', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ schoolId: this.schoolId, collection, records }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Failed to save ${collection} to AWS backend.`);
+    }
+  }
+
+  async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+    const res = await fetch(
+      `/api/aws/erp?collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Failed to delete record from ${collection} in AWS backend.`);
+    }
+  }
+
+  async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+    const res = await fetch('/api/aws/erp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'allocateStudentId', schoolId: this.schoolId }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.studentId) {
+        return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
+      }
+    }
+    const cfg = currentSettings ?? (await this.loadSchoolSettings());
+    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
+    return { studentId: formatStudentId(cfg, seq), nextSeq: seq + 1 };
   }
 }

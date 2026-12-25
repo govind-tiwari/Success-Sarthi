@@ -1,16 +1,29 @@
+'use client';
+
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, Upload } from 'lucide-react';
+import { ArrowDown, ArrowUp, Edit3, Eye, EyeOff, Plus, Trash2, Upload, X } from 'lucide-react';
 import { uploadAssetToR2 } from '../../lib/storage/r2';
 import type { ContentSection, PublicContentItem } from '../../types/erp';
 
 interface Props {
   items: PublicContentItem[];
   schoolId: string;
+  onAddItem: (item: PublicContentItem) => void;
+  onUpdateItem: (item: PublicContentItem) => void;
   onUpdateItems: (next: PublicContentItem[]) => void;
+  onDeleteItem: (id: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
-export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateItems, onAddAudit }) => {
+export const CmsManagerModule: React.FC<Props> = ({
+  items,
+  schoolId,
+  onAddItem,
+  onUpdateItem,
+  onUpdateItems,
+  onDeleteItem,
+  onAddAudit,
+}) => {
   const [section, setSection] = useState<ContentSection>('notice');
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
@@ -18,6 +31,10 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
   const [file, setFile] = useState<File | null>(null);
   const [consentVerified, setConsentVerified] = useState(true);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const [editing, setEditing] = useState<PublicContentItem | null>(null);
+  const [editFile, setEditFile] = useState<File | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = items
     .filter((i) => i.section === section)
@@ -37,7 +54,7 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
       setMsg(
         uploaded.mode === 'cloudflare-r2'
           ? `Uploaded image to Cloudflare R2 (${uploaded.key}).`
-          : `Added with preview image. Set R2 credentials on AWS Amplify to persist remotely (${uploaded.key}).`
+          : `Added with preview image. Set R2 credentials to persist remotely (${uploaded.key}).`
       );
     }
 
@@ -56,15 +73,32 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
       updatedAt: new Date().toISOString().slice(0, 10),
     };
 
-    onUpdateItems([...items, newItem]);
+    onAddItem(newItem);
     onAddAudit('CMS_ADD_CONTENT', 'public_content', newItem.id, `Added ${section}: ${newItem.title}`);
     setTitle('');
     setSubtitle('');
     setFile(null);
   };
 
-  const toggleVisibility = (id: string) => {
-    onUpdateItems(items.map((item) => (item.id === id ? { ...item, visible: !item.visible } : item)));
+  const handleSaveEdit = async () => {
+    if (!editing || !editing.title.trim()) return;
+    let next = { ...editing, updatedAt: new Date().toISOString().slice(0, 10) };
+    if (editFile) {
+      const folder = editing.section === 'banner' ? 'banners' : editing.section === 'catalog' ? 'catalog' : 'gallery';
+      const uploaded = await uploadAssetToR2(editFile, folder, schoolId);
+      next = { ...next, mediaUrl: uploaded.url, r2Key: uploaded.key };
+      setMsg(`Updated image (${uploaded.key}).`);
+    }
+    onUpdateItem(next);
+    onAddAudit('CMS_UPDATE_CONTENT', 'public_content', next.id, `Updated ${next.section}: ${next.title}`);
+    setEditing(null);
+    setEditFile(null);
+  };
+
+  const toggleVisibility = (item: PublicContentItem) => {
+    const next = { ...item, visible: !item.visible, updatedAt: new Date().toISOString().slice(0, 10) };
+    onUpdateItem(next);
+    onAddAudit('CMS_TOGGLE_VISIBILITY', 'public_content', item.id, `Set visible=${next.visible}`);
   };
 
   const reorder = (id: string, dir: -1 | 1) => {
@@ -84,7 +118,7 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
       <div className="border-b border-slate-200 pb-4">
         <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Public Website CMS</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Add, hide, and reorder banners, catalog items, gallery photos (with parental consent check), and public notices. Changes appear immediately on the public website.
+          Add, edit, delete, hide, and reorder banners, catalog items, gallery photos (with parental consent check), and public notices.
         </p>
       </div>
 
@@ -164,6 +198,7 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
             <div className="min-w-0">
               <p className="text-xs text-slate-500">
                 #{idx + 1} · {item.category} · {item.visible ? 'Visible' : 'Hidden'}
+                {item.section === 'gallery' ? (item.consentVerified ? ' · Consent OK' : ' · Consent Pending') : ''}
                 {item.r2Key ? ` · R2: ${item.r2Key}` : ''}
               </p>
               <p className="mt-0.5 truncate text-sm font-semibold text-[#0F2942]">{item.title}</p>
@@ -190,16 +225,129 @@ export const CmsManagerModule: React.FC<Props> = ({ items, schoolId, onUpdateIte
               </button>
               <button
                 type="button"
-                onClick={() => toggleVisibility(item.id)}
+                onClick={() => toggleVisibility(item)}
                 className="rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                 aria-label="Toggle visibility"
               >
                 {item.visible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4 text-slate-400" />}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing({ ...item });
+                  setEditFile(null);
+                }}
+                className="rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Edit entry"
+              >
+                <Edit3 className="h-4 w-4" />
+              </button>
+              {confirmDeleteId === item.id ? (
+                <span className="inline-flex items-center gap-1 pl-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteItem(item.id);
+                      onAddAudit('CMS_DELETE_CONTENT', 'public_content', item.id, `Deleted ${item.section}: ${item.title}`);
+                      setConfirmDeleteId(null);
+                    }}
+                    className="rounded bg-rose-700 px-2 py-0.5 text-[11px] text-white cursor-pointer"
+                  >
+                    Del
+                  </button>
+                  <button type="button" onClick={() => setConfirmDeleteId(null)} className="text-[11px] text-slate-500 cursor-pointer">
+                    No
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(item.id)}
+                  className="rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  aria-label="Delete entry"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
         ))}
+        {filtered.length === 0 && (
+          <p className="p-6 text-center text-xs text-slate-500">No entries in {section} yet.</p>
+        )}
       </div>
+
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-display text-lg font-semibold text-[#0F2942] capitalize">Edit {editing.section} Entry</h3>
+              <button type="button" onClick={() => setEditing(null)} className="rounded p-1 hover:bg-slate-100 cursor-pointer">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600">Title</label>
+                <input
+                  value={editing.title}
+                  onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Category</label>
+                <input
+                  value={editing.category}
+                  onChange={(e) => setEditing({ ...editing, category: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Description / Body</label>
+                <textarea
+                  rows={3}
+                  value={editing.subtitle}
+                  onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Media URL (or replace via R2 upload)</label>
+                <input
+                  value={editing.mediaUrl}
+                  onChange={(e) => setEditing({ ...editing, mediaUrl: e.target.value })}
+                  placeholder="https://..."
+                  className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-3 py-1.5">
+                  <Upload className="h-3.5 w-3.5" />
+                  {editFile ? editFile.name : 'Replace image'}
+                  <input type="file" accept="image/*" className="sr-only" onChange={(e) => setEditFile(e.target.files?.[0] || null)} />
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editing.consentVerified)}
+                    onChange={(e) => setEditing({ ...editing, consentVerified: e.target.checked })}
+                  />
+                  Parental consent verified
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button type="button" onClick={() => setEditing(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">
+                Cancel
+              </button>
+              <button type="button" onClick={handleSaveEdit} className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer">
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

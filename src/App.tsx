@@ -1,13 +1,23 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicWebsite } from './components/PublicWebsite';
 import { PortalWorkspace } from './components/PortalWorkspace';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { getBackendAdapter, type AppUser } from './lib/backend';
 import { getPublicEnvironment } from './lib/config/environment';
-import { appendAuditLog, loadVisiblePublicContent } from './lib/db/provider';
+import {
+  allocateNextStudentId,
+  appendAuditLog,
+  deleteErpRecord,
+  loadAllErpData,
+  persistSchoolSettings,
+  resetErpSnapshot,
+  upsertErpRecord,
+  upsertErpRecords,
+} from './lib/db/provider';
+import { downloadJsonFile } from './lib/erpHelpers';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -30,20 +40,27 @@ import type {
   AttendanceEvent,
   AuditEntry,
   CardReaderDevice,
+  ErpCollectionKey,
   FeeBill,
+  HolidayEvent,
   InventoryItem,
   NoticeRecord,
   PublicContentItem,
   SchoolClass,
   SchoolSettings,
+  StaffRecord,
   StudentRecord,
 } from './types/erp';
 
 export default function App() {
   const [view, setView] = useState<'website' | 'portal'>('website');
   const [user, setUser] = useState<AppUser | null>(null);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
 
   const envConfig = useMemo(() => getPublicEnvironment(), []);
+  const adapter = useMemo(() => getBackendAdapter(), []);
+
   const [settings, setSettings] = useState<SchoolSettings>({
     ...INITIAL_SETTINGS,
     schoolId: envConfig.schoolId,
@@ -52,7 +69,7 @@ export default function App() {
   const [content, setContent] = useState<PublicContentItem[]>(INITIAL_CONTENT);
   const [classes, setClasses] = useState<SchoolClass[]>(INITIAL_CLASSES);
   const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
-  const [staff] = useState(INITIAL_STAFF);
+  const [staff, setStaff] = useState<StaffRecord[]>(INITIAL_STAFF);
   const [admissions, setAdmissions] = useState<AdmissionRecord[]>(INITIAL_ADMISSIONS);
   const [readers, setReaders] = useState<CardReaderDevice[]>(INITIAL_READERS);
   const [attendanceEvents, setAttendanceEvents] = useState<AttendanceEvent[]>(INITIAL_ATTENDANCE);
@@ -60,34 +77,91 @@ export default function App() {
   const [bills, setBills] = useState<FeeBill[]>(INITIAL_BILLS);
   const [notices, setNotices] = useState<NoticeRecord[]>(INITIAL_NOTICES);
   const [academics, setAcademics] = useState<AcademicItem[]>(INITIAL_ACADEMICS);
-  const [holidays] = useState(INITIAL_HOLIDAYS);
+  const [holidays, setHolidays] = useState<HolidayEvent[]>(INITIAL_HOLIDAYS);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(INITIAL_AUDIT);
 
-  const isAdminEmail = Boolean(user?.role === 'admin' && user.emailVerified);
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flashStatus = (msg: string) => {
+    setSaveStatus(msg);
+    if (statusTimer.current) clearTimeout(statusTimer.current);
+    statusTimer.current = setTimeout(() => setSaveStatus(null), 3000);
+  };
 
+  const persistOne = <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string) => {
+    if (!hydrated) return;
+    upsertErpRecord(collection, record)
+      .then(() => flashStatus(`Saved ${label} to DB`))
+      .catch((err) => {
+        console.error(`Failed saving ${collection}:`, err);
+        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+      });
+  };
+
+  const persistMany = <T extends { id: string }>(collection: ErpCollectionKey, records: T[], label: string) => {
+    if (!hydrated || !records.length) return;
+    upsertErpRecords(collection, records)
+      .then(() => flashStatus(`Saved ${label} to DB`))
+      .catch((err) => {
+        console.error(`Failed saving ${collection}:`, err);
+        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+      });
+  };
+
+  const removeOne = (collection: ErpCollectionKey, id: string, label: string) => {
+    if (!hydrated) return;
+    deleteErpRecord(collection, id)
+      .then(() => flashStatus(`Deleted ${label} from DB`))
+      .catch((err) => {
+        console.error(`Failed deleting ${collection}:`, err);
+        flashStatus(`Delete error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+      });
+  };
+
+  // Hydrate full ERP state from the active backend adapter once on mount
   useEffect(() => {
-    const adapter = getBackendAdapter();
+    let active = true;
     let unsubscribe = () => {};
     try {
       unsubscribe = adapter.onAuthChange((currentUser) => {
-        setUser(currentUser);
+        if (active) setUser(currentUser);
       });
     } catch (error) {
       console.warn('Backend auth listener unavailable in current setup:', error);
     }
 
-    loadVisiblePublicContent()
-      .then((remote) => {
-        if (remote.length > 0) setContent(remote);
+    loadAllErpData()
+      .then((snap) => {
+        if (!active) return;
+        setSettings(snap.settings);
+        setContent(snap.content);
+        setClasses(snap.classes);
+        setStudents(snap.students);
+        setStaff(snap.staff);
+        setAdmissions(snap.admissions);
+        setReaders(snap.readers);
+        setAttendanceEvents(snap.attendance);
+        setInventory(snap.inventory);
+        setBills(snap.bills);
+        setNotices(snap.notices);
+        setAcademics(snap.academics);
+        setHolidays(snap.holidays);
+        setAuditLogs(snap.audit_logs);
+        setHydrated(true);
       })
-      .catch((error) => console.warn('Using bundled campus content:', error));
+      .catch((err) => {
+        console.warn('Hydration warning, falling back to seed state:', err);
+        if (active) setHydrated(true);
+      });
 
-    return () => unsubscribe();
-  }, []);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [adapter]);
 
   const handleSignIn = async () => {
     try {
-      const signedIn = await getBackendAdapter().signIn();
+      const signedIn = await adapter.signIn();
       if (signedIn) setUser(signedIn);
     } catch (err) {
       console.error('Sign-In failed:', err);
@@ -96,19 +170,32 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
-      await getBackendAdapter().signOut();
+      await adapter.signOut();
       setUser(null);
     } catch (err) {
       console.error('Sign-Out failed:', err);
     }
   };
 
+  const handleSaveSettings = async (next: SchoolSettings) => {
+    setSettings(next);
+    await persistSchoolSettings(next);
+    flashStatus('Saved settings & Student ID sequence');
+  };
+
+  const handleAllocateStudentId = async (): Promise<string> => {
+    const res = await allocateNextStudentId(settings);
+    setSettings((prev) => ({ ...prev, studentIdNextSeq: res.nextSeq }));
+    return res.studentId;
+  };
+
   const addAudit = (action: string, entityType: string, entityId: string, reason: string) => {
     const actorName = user?.displayName || user?.email || 'Admin';
+    const actorRole = user?.role === 'admin' ? 'Admin' : 'Staff';
     const entry: AuditEntry = {
-      id: `aud-${Date.now()}`,
+      id: `aud-${Date.now()}-${Math.floor(Math.random() * 100)}`,
       actorName,
-      actorRole: isAdminEmail ? 'Admin' : 'Staff',
+      actorRole,
       action,
       entityType,
       entityId,
@@ -117,74 +204,197 @@ export default function App() {
     };
     setAuditLogs((prev) => [entry, ...prev]);
 
-    if (isAdminEmail && user) {
-      appendAuditLog({
-        actorUid: user.id,
-        actorName,
-        actorRole: entry.actorRole,
-        action,
-        entityType,
-        entityId,
-        reason,
-      }).catch((e) => console.warn('Audit log write skipped:', e));
+    appendAuditLog({
+      actorUid: user?.id || 'local-admin',
+      actorName,
+      actorRole,
+      action,
+      entityType,
+      entityId,
+      reason,
+    }).catch((e) => console.warn('Audit log write skipped:', e));
+  };
+
+  // Bi-directional helper to keep teacher.assignedClasses aligned when class teacher changes
+  const syncTeacherClassLink = (cls: SchoolClass) => {
+    const classTag = `${cls.name}-${cls.section}`;
+    setStaff((prev) => {
+      const updatedStaff = prev.map((st) => {
+        const isPrimary = cls.classTeacherId ? st.id === cls.classTeacherId : st.name === cls.teacherName;
+        const isCo = Boolean(cls.coTeachers?.includes(st.name));
+        const hasTag = st.assignedClasses.includes(classTag);
+        if ((isPrimary || isCo) && !hasTag) {
+          return { ...st, assignedClasses: [...st.assignedClasses, classTag] };
+        }
+        return st;
+      });
+      const changed = updatedStaff.filter((st, idx) => st !== prev[idx]);
+      if (changed.length > 0) persistMany('staff', changed, 'teacher class assignments');
+      return updatedStaff;
+    });
+  };
+
+  // Billing handlers
+  const handleCreateBill = (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => {
+    setBills((prev) => [bill, ...prev]);
+    persistOne('bills', bill, bill.billNumber);
+
+    if (stockChanges.length > 0) {
+      setInventory((prev) => {
+        const changed: InventoryItem[] = [];
+        const next = prev.map((item) => {
+          const change = stockChanges.find((c) => c.sku === item.sku);
+          if (!change) return item;
+          const updated = { ...item, stock: Math.max(0, item.stock - change.qty) };
+          changed.push(updated);
+          return updated;
+        });
+        persistMany('inventory', changed, 'inventory stock');
+        return next;
+      });
+    }
+
+    if (bill.status === 'paid') {
+      setStudents((prev) => {
+        const next = prev.map((s) => (s.id === bill.studentId ? { ...s, feeDue: 0 } : s));
+        const updatedStu = next.find((s) => s.id === bill.studentId);
+        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
+        return next;
+      });
     }
   };
 
-  const handleCreateBill = (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => {
-    setBills((prev) => [bill, ...prev]);
-    if (stockChanges.length > 0) {
-      setInventory((prev) =>
-        prev.map((item) => {
-          const change = stockChanges.find((c) => c.sku === item.sku);
-          return change ? { ...item, stock: Math.max(0, item.stock - change.qty) } : item;
-        })
+  const handleMarkBillPaid = (billId: string) => {
+    const target = bills.find((b) => b.id === billId);
+    if (!target) return;
+    const updated: FeeBill = { ...target, status: 'paid' };
+    setBills((prev) => prev.map((b) => (b.id === billId ? updated : b)));
+    persistOne('bills', updated, updated.billNumber);
+
+    setStudents((prev) => {
+      const next = prev.map((s) =>
+        s.id === target.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - target.total) } : s
       );
-    }
-    setStudents((prev) =>
-      prev.map((s) => (s.id === bill.studentId ? { ...s, feeDue: 0 } : s))
-    );
+      const updatedStu = next.find((s) => s.id === target.studentId);
+      if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
+      return next;
+    });
   };
 
   const handleReturnBill = (billId: string, reason: string) => {
     const target = bills.find((b) => b.id === billId);
     if (!target) return;
-    setBills((prev) => prev.map((b) => (b.id === billId ? { ...b, status: 'returned', reason } : b)));
+    const updatedBill: FeeBill = { ...target, status: 'returned', reason };
+    setBills((prev) => prev.map((b) => (b.id === billId ? updatedBill : b)));
+    persistOne('bills', updatedBill, updatedBill.billNumber);
+
     const skuLines = target.items.filter((i) => i.sku);
     if (skuLines.length > 0) {
-      setInventory((prev) =>
-        prev.map((inv) => {
+      setInventory((prev) => {
+        const changed: InventoryItem[] = [];
+        const next = prev.map((inv) => {
           const returned = skuLines.find((l) => l.sku === inv.sku);
-          return returned ? { ...inv, stock: inv.stock + returned.qty } : inv;
-        })
-      );
+          if (!returned) return inv;
+          const updatedInv = { ...inv, stock: inv.stock + returned.qty };
+          changed.push(updatedInv);
+          return updatedInv;
+        });
+        persistMany('inventory', changed, 'restored stock');
+        return next;
+      });
+    }
+
+    // Re-open tuition due amount for non-inventory lines
+    const tuitionReturned = target.items
+      .filter((i) => !i.sku)
+      .reduce((sum, i) => sum + i.price * i.qty, 0);
+    if (tuitionReturned > 0) {
+      setStudents((prev) => {
+        const next = prev.map((s) =>
+          s.id === target.studentId ? { ...s, feeDue: s.feeDue + tuitionReturned } : s
+        );
+        const updatedStu = next.find((s) => s.id === target.studentId);
+        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
+        return next;
+      });
     }
     addAudit('RETURN_BILL', 'bill', target.billNumber, reason);
   };
 
-  const handleConvertAdmission = (adm: AdmissionRecord) => {
-    const nextNum = 101 + students.length;
+  const handleConvertAdmission = async (adm: AdmissionRecord): Promise<StudentRecord> => {
+    const allocatedId = await handleAllocateStudentId();
+    const clsMatch = classes.find((c) => c.name === adm.targetClass);
+    const classCount = students.filter((s) => s.className === adm.targetClass).length;
     const newStu: StudentRecord = {
       id: `stu-${Date.now()}`,
       schoolId: settings.schoolId,
-      loginId: `SS-2026-${nextNum}`,
+      loginId: allocatedId,
       name: adm.applicantName,
       className: adm.targetClass,
-      section: 'A',
-      rollNo: String(nextNum - 90).padStart(2, '0'),
-      cardCode: `NTAG-NEW-${nextNum}`,
+      section: clsMatch?.section || 'A',
+      rollNo: String(classCount + 1).padStart(2, '0'),
+      cardCode: `NTAG-NEW-${Math.floor(1000 + Math.random() * 8999)}`,
       guardianName: adm.guardianName,
       guardianPhone: adm.phone,
       parentalConsent: false,
       status: 'active',
-      feeDue: 3000,
+      feeDue: clsMatch?.monthlyFee ?? 3000,
       attendancePct: 100,
       lastRemarks: `Converted from admission enquiry ${adm.id}.`,
       achievements: [],
       marks: [],
     };
+    const updatedAdm: AdmissionRecord = { ...adm, status: 'converted' };
     setStudents((prev) => [newStu, ...prev]);
-    setAdmissions((prev) => prev.map((a) => (a.id === adm.id ? { ...a, status: 'converted' } : a)));
+    setAdmissions((prev) => prev.map((a) => (a.id === adm.id ? updatedAdm : a)));
+    persistOne('students', newStu, newStu.loginId);
+    persistOne('admissions', updatedAdm, adm.applicantName);
     addAudit('CONVERT_ADMISSION', 'admission', adm.id, `Created student ${newStu.loginId}`);
+    return newStu;
+  };
+
+  const handleExportBackup = () => {
+    downloadJsonFile(
+      {
+        exportedAt: new Date().toISOString(),
+        settings,
+        content,
+        classes,
+        students,
+        staff,
+        admissions,
+        readers,
+        attendance: attendanceEvents,
+        inventory,
+        bills,
+        notices,
+        academics,
+        holidays,
+        audit_logs: auditLogs,
+      },
+      `${settings.schoolId}-backup-${new Date().toISOString().slice(0, 10)}.json`
+    );
+    flashStatus('Exported full JSON backup');
+  };
+
+  const handleResetDemoData = async () => {
+    const snap = await resetErpSnapshot();
+    if (!snap) return;
+    setSettings(snap.settings);
+    setContent(snap.content);
+    setClasses(snap.classes);
+    setStudents(snap.students);
+    setStaff(snap.staff);
+    setAdmissions(snap.admissions);
+    setReaders(snap.readers);
+    setAttendanceEvents(snap.attendance);
+    setInventory(snap.inventory);
+    setBills(snap.bills);
+    setNotices(snap.notices);
+    setAcademics(snap.academics);
+    setHolidays(snap.holidays);
+    setAuditLogs(snap.audit_logs);
+    flashStatus('Local DB reset to initial seed');
   };
 
   return (
@@ -195,48 +405,186 @@ export default function App() {
           settings={settings}
           activeDbProvider={settings.dbProvider}
           onOpenPortal={() => setView('portal')}
-          onAdmissionCreated={(record) => setAdmissions((prev) => [record, ...prev])}
+          onAdmissionCreated={(record) => {
+            setAdmissions((prev) => [record, ...prev]);
+            persistOne('admissions', record, record.applicantName);
+          }}
         />
       ) : (
         <PortalWorkspace
           user={user}
-          isAdminEmail={isAdminEmail}
+          backendDisplayName={adapter.displayName}
+          canResetLocalDemo={adapter.kind === 'local'}
+          saveStatus={saveStatus}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onBackToWebsite={() => setView('website')}
           settings={settings}
           onUpdateSettings={setSettings}
+          onSaveSettings={handleSaveSettings}
+          onAllocateStudentId={handleAllocateStudentId}
+          onExportBackup={handleExportBackup}
+          onResetDemoData={adapter.kind === 'local' ? handleResetDemoData : undefined}
           content={content}
-          onUpdateContent={setContent}
+          onAddContent={(item) => {
+            setContent((prev) => [...prev, item]);
+            persistOne('content', item, item.title);
+          }}
+          onUpdateContentItem={(item) => {
+            setContent((prev) => prev.map((c) => (c.id === item.id ? item : c)));
+            persistOne('content', item, item.title);
+          }}
+          onUpdateContent={(next) => {
+            setContent(next);
+            persistMany('content', next, 'website content');
+          }}
+          onDeleteContent={(id) => {
+            setContent((prev) => prev.filter((c) => c.id !== id));
+            removeOne('content', id, 'content item');
+          }}
           classes={classes}
-          onAddClass={(cls) => setClasses((prev) => [...prev, cls])}
+          onAddClass={(cls) => {
+            setClasses((prev) => [...prev, cls]);
+            persistOne('classes', cls, `${cls.name}-${cls.section}`);
+            syncTeacherClassLink(cls);
+          }}
+          onUpdateClass={(cls) => {
+            setClasses((prev) => prev.map((c) => (c.id === cls.id ? cls : c)));
+            persistOne('classes', cls, `${cls.name}-${cls.section}`);
+            syncTeacherClassLink(cls);
+          }}
+          onDeleteClass={(id) => {
+            setClasses((prev) => prev.filter((c) => c.id !== id));
+            removeOne('classes', id, 'class');
+          }}
           students={students}
-          onAddStudents={(recs) => setStudents((prev) => [...recs, ...prev])}
-          onUpdateStudentConsent={(id, consent) => {
-            setStudents((prev) => prev.map((s) => (s.id === id ? { ...s, parentalConsent: consent } : s)));
-            addAudit('UPDATE_CONSENT', 'student', id, `Parental website consent set to ${consent ? 'GRANTED' : 'PRIVATE'}`);
+          onAddStudents={(recs) => {
+            setStudents((prev) => [...recs, ...prev]);
+            persistMany('students', recs, `${recs.length} student(s)`);
+          }}
+          onUpdateStudent={(stu) => {
+            setStudents((prev) => prev.map((s) => (s.id === stu.id ? stu : s)));
+            persistOne('students', stu, stu.loginId);
+          }}
+          onDeleteStudent={(id) => {
+            setStudents((prev) => prev.filter((s) => s.id !== id));
+            removeOne('students', id, 'student');
           }}
           staff={staff}
+          onAddStaff={(st) => {
+            setStaff((prev) => [...prev, st]);
+            persistOne('staff', st, st.name);
+          }}
+          onUpdateStaff={(st) => {
+            setStaff((prev) => prev.map((x) => (x.id === st.id ? st : x)));
+            persistOne('staff', st, st.name);
+          }}
+          onDeleteStaff={(id) => {
+            setStaff((prev) => prev.filter((x) => x.id !== id));
+            removeOne('staff', id, 'staff member');
+          }}
           admissions={admissions}
+          onAddAdmission={(adm) => {
+            setAdmissions((prev) => [adm, ...prev]);
+            persistOne('admissions', adm, adm.applicantName);
+          }}
+          onUpdateAdmission={(adm) => {
+            setAdmissions((prev) => prev.map((a) => (a.id === adm.id ? adm : a)));
+            persistOne('admissions', adm, adm.applicantName);
+          }}
+          onDeleteAdmission={(id) => {
+            setAdmissions((prev) => prev.filter((a) => a.id !== id));
+            removeOne('admissions', id, 'admission enquiry');
+          }}
           onConvertAdmission={handleConvertAdmission}
-          onUpdateAdmissionStatus={(id, status) =>
-            setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
-          }
           readers={readers}
-          onToggleReaderApproval={(readerId) =>
-            setReaders((prev) => prev.map((r) => (r.id === readerId ? { ...r, approved: !r.approved } : r)))
-          }
+          onAddReader={(r) => {
+            setReaders((prev) => [...prev, r]);
+            persistOne('readers', r, r.name);
+          }}
+          onUpdateReader={(r) => {
+            setReaders((prev) => prev.map((x) => (x.id === r.id ? r : x)));
+            persistOne('readers', r, r.name);
+          }}
+          onDeleteReader={(id) => {
+            setReaders((prev) => prev.filter((x) => x.id !== id));
+            removeOne('readers', id, 'reader');
+          }}
           attendanceEvents={attendanceEvents}
-          onRecordAttendance={(evt) => setAttendanceEvents((prev) => [evt, ...prev])}
+          onRecordAttendance={(evt) => {
+            setAttendanceEvents((prev) => [evt, ...prev]);
+            persistOne('attendance', evt, evt.personName);
+          }}
+          onUpdateAttendance={(evt) => {
+            setAttendanceEvents((prev) => prev.map((e) => (e.id === evt.id ? evt : e)));
+            persistOne('attendance', evt, evt.personName);
+          }}
+          onDeleteAttendance={(id) => {
+            setAttendanceEvents((prev) => prev.filter((e) => e.id !== id));
+            removeOne('attendance', id, 'attendance log');
+          }}
           inventory={inventory}
+          onAddInventory={(it) => {
+            setInventory((prev) => [it, ...prev]);
+            persistOne('inventory', it, it.sku);
+          }}
+          onUpdateInventory={(it) => {
+            setInventory((prev) => prev.map((x) => (x.id === it.id ? it : x)));
+            persistOne('inventory', it, it.sku);
+          }}
+          onDeleteInventory={(id) => {
+            setInventory((prev) => prev.filter((x) => x.id !== id));
+            removeOne('inventory', id, 'inventory item');
+          }}
           bills={bills}
           onCreateBill={handleCreateBill}
+          onMarkBillPaid={handleMarkBillPaid}
           onReturnBill={handleReturnBill}
+          onDeleteBill={(id) => {
+            setBills((prev) => prev.filter((b) => b.id !== id));
+            removeOne('bills', id, 'bill');
+          }}
           notices={notices}
-          onAddNotice={(n) => setNotices((prev) => [n, ...prev])}
+          onAddNotice={(n) => {
+            setNotices((prev) => [n, ...prev]);
+            persistOne('notices', n, n.title);
+          }}
+          onUpdateNotice={(n) => {
+            setNotices((prev) => prev.map((x) => (x.id === n.id ? n : x)));
+            persistOne('notices', n, n.title);
+          }}
+          onDeleteNotice={(id) => {
+            setNotices((prev) => prev.filter((x) => x.id !== id));
+            removeOne('notices', id, 'notice');
+          }}
           academics={academics}
-          onAddAcademic={(ac) => setAcademics((prev) => [ac, ...prev])}
+          onAddAcademic={(ac) => {
+            setAcademics((prev) => [ac, ...prev]);
+            persistOne('academics', ac, ac.title);
+          }}
+          onUpdateAcademic={(ac) => {
+            setAcademics((prev) => prev.map((x) => (x.id === ac.id ? ac : x)));
+            persistOne('academics', ac, ac.title);
+          }}
+          onDeleteAcademic={(id) => {
+            setAcademics((prev) => prev.filter((x) => x.id !== id));
+            removeOne('academics', id, 'academic item');
+          }}
           holidays={holidays}
+          onAddHoliday={(h) => {
+            setHolidays((prev) => [...prev, h].sort((a, b) => a.date.localeCompare(b.date)));
+            persistOne('holidays', h, h.title);
+          }}
+          onUpdateHoliday={(h) => {
+            setHolidays((prev) =>
+              prev.map((x) => (x.id === h.id ? h : x)).sort((a, b) => a.date.localeCompare(b.date))
+            );
+            persistOne('holidays', h, h.title);
+          }}
+          onDeleteHoliday={(id) => {
+            setHolidays((prev) => prev.filter((x) => x.id !== id));
+            removeOne('holidays', id, 'holiday');
+          }}
           auditLogs={auditLogs}
           onAddAudit={addAudit}
         />
