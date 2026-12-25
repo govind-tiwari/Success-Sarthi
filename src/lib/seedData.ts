@@ -16,17 +16,17 @@ import type {
 } from '../types/erp';
 
 export const SCHOOL_IMAGES = {
-  campus: '/src/assets/images/success_sarthi_campus_1798203993101.jpg',
-  classroom: '/src/assets/images/success_sarthi_classroom_1798203991494.jpg',
-  lab: '/src/assets/images/success_sarthi_lab_1798203992469.jpg',
-  library: '/src/assets/images/success_sarthi_library_1798203992107.jpg',
-  crest: '/src/assets/images/success_sarthi_icon_1798203989667.jpg',
+  campus: '/assets/images/success_sarthi_campus_1798203993101.jpg',
+  classroom: '/assets/images/success_sarthi_classroom_1798203991494.jpg',
+  lab: '/assets/images/success_sarthi_lab_1798203992469.jpg',
+  library: '/assets/images/success_sarthi_library_1798203992107.jpg',
+  crest: '/assets/images/success_sarthi_icon_1798203989667.jpg',
 };
 
 export const INITIAL_SETTINGS: SchoolSettings = {
   schoolId: 'success-sarthi',
   schoolName: 'Success Sarthi',
-  dbProvider: 'firebase',
+  dbProvider: 'aws-amplify',
   r2BucketName: 'success-sarthi-media',
   r2PublicBaseUrl: 'https://media.successsarthi.edu.in',
   cutoffTime: '08:30',

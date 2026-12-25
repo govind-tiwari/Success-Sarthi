@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicWebsite } from './components/PublicWebsite';
 import { PortalWorkspace } from './components/PortalWorkspace';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { getBackendAdapter, type AppUser } from './lib/backend';
+import { getPublicEnvironment } from './lib/config/environment';
 import { appendAuditLog, loadVisiblePublicContent } from './lib/db/provider';
-import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider, testFirestoreConnection } from './lib/firebase';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -39,9 +41,14 @@ import type {
 
 export default function App() {
   const [view, setView] = useState<'website' | 'portal'>('website');
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
 
-  const [settings, setSettings] = useState<SchoolSettings>(INITIAL_SETTINGS);
+  const envConfig = useMemo(() => getPublicEnvironment(), []);
+  const [settings, setSettings] = useState<SchoolSettings>({
+    ...INITIAL_SETTINGS,
+    schoolId: envConfig.schoolId,
+    dbProvider: envConfig.backendProvider === 'aws' ? 'aws-amplify' : 'postgres-rest',
+  });
   const [content, setContent] = useState<PublicContentItem[]>(INITIAL_CONTENT);
   const [classes, setClasses] = useState<SchoolClass[]>(INITIAL_CLASSES);
   const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
@@ -56,31 +63,44 @@ export default function App() {
   const [holidays] = useState(INITIAL_HOLIDAYS);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(INITIAL_AUDIT);
 
-  const isAdminEmail = Boolean(
-    user?.email && user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && user.emailVerified
-  );
+  const isAdminEmail = Boolean(user?.role === 'admin' && user.emailVerified);
 
   useEffect(() => {
-    testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    loadVisiblePublicContent().then((remote) => {
-      if (remote.length > 0) setContent(remote);
-    });
-    return unsub;
+    const adapter = getBackendAdapter();
+    let unsubscribe = () => {};
+    try {
+      unsubscribe = adapter.onAuthChange((currentUser) => {
+        setUser(currentUser);
+      });
+    } catch (error) {
+      console.warn('Backend auth listener unavailable in current setup:', error);
+    }
+
+    loadVisiblePublicContent()
+      .then((remote) => {
+        if (remote.length > 0) setContent(remote);
+      })
+      .catch((error) => console.warn('Using bundled campus content:', error));
+
+    return () => unsubscribe();
   }, []);
 
   const handleSignIn = async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
+      const signedIn = await getBackendAdapter().signIn();
+      if (signedIn) setUser(signedIn);
     } catch (err) {
-      console.error('Google Sign-In failed:', err);
+      console.error('Sign-In failed:', err);
     }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    try {
+      await getBackendAdapter().signOut();
+      setUser(null);
+    } catch (err) {
+      console.error('Sign-Out failed:', err);
+    }
   };
 
   const addAudit = (action: string, entityType: string, entityId: string, reason: string) => {
@@ -99,8 +119,9 @@ export default function App() {
 
     if (isAdminEmail && user) {
       appendAuditLog({
-        actorUid: user.uid,
+        actorUid: user.id,
         actorName,
+        actorRole: entry.actorRole,
         action,
         entityType,
         entityId,

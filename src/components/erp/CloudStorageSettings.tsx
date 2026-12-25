@@ -33,7 +33,7 @@ export const CloudStorageSettings: React.FC<Props> = ({ settings, isAdminSignedI
     setSavedNotice(null);
     if (isAdminSignedIn) {
       await persistSchoolSettings(settings);
-      setSavedNotice('Settings saved to Firebase Firestore and reflected across the active adapter.');
+      setSavedNotice('Settings saved via the active environment backend adapter.');
     } else {
       setSavedNotice('Updated locally for preview. Sign in as Admin with Google to persist to Firestore.');
     }

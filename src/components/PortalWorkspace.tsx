@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { User } from 'firebase/auth';
+import type { AppUser } from '../lib/backend';
 import {
   Bell,
   BookOpen,
@@ -57,7 +57,7 @@ type ModuleKey =
   | 'settings';
 
 interface Props {
-  user: User | null;
+  user: AppUser | null;
   isAdminEmail: boolean;
   onSignIn: () => void;
   onSignOut: () => void;

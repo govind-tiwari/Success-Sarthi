@@ -7,7 +7,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-export const SCHOOL_ID = import.meta.env.VITE_SCHOOL_ID || 'success-sarthi';
+export const SCHOOL_ID = process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'Govindtiwari1998@gmail.com';
 
 export enum OperationType {
