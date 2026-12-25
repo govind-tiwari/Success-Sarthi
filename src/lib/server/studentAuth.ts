@@ -1,0 +1,131 @@
+import 'server-only';
+import crypto from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { DEFAULT_STUDENT_PASSWORD } from './policy';
+
+export const STUDENT_SESSION_COOKIE = 'ss_student_session';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+
+// Ephemeral fallback strictly for local dev when no secret env var is set (never a hardcoded string)
+let ephemeralDevSecret: Buffer | null = null;
+
+function getSessionSecret(): Buffer {
+  const configured =
+    process.env.STUDENT_SESSION_SECRET?.trim() ||
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (configured) {
+    return crypto.createHash('sha256').update(configured).digest();
+  }
+  if (!ephemeralDevSecret) {
+    ephemeralDevSecret = crypto.randomBytes(32);
+  }
+  return ephemeralDevSecret;
+}
+
+export function hashStudentPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyStudentPassword(plain: string, storedHash: string): boolean {
+  const parts = String(storedHash || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, hexHash] = parts;
+  if (!salt || !hexHash) return false;
+  try {
+    const derived = crypto.scryptSync(plain, salt, 64);
+    const expected = Buffer.from(hexHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+export interface StudentSessionPayload {
+  schoolId: string;
+  studentId: string;
+  loginId: string;
+  mustChangePassword: boolean;
+  exp: number;
+}
+
+export function signStudentSessionToken(payload: Omit<StudentSessionPayload, 'exp'>): string {
+  const full: StudentSessionPayload = { ...payload, exp: Date.now() + SESSION_TTL_MS };
+  const body = Buffer.from(JSON.stringify(full)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyStudentSessionToken(token: string | undefined | null): StudentSessionPayload | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(body).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as StudentSessionPayload;
+    if (!parsed?.studentId || !parsed?.loginId || !parsed?.schoolId || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function readStudentSessionFromRequest(request: Request): StudentSessionPayload | null {
+  const cookieHeader = request.headers.get('cookie') || '';
+  const match = cookieHeader
+    .split(';')
+    .map((s) => s.trim())
+    .find((s) => s.startsWith(`${STUDENT_SESSION_COOKIE}=`));
+  if (!match) return null;
+  const token = decodeURIComponent(match.slice(STUDENT_SESSION_COOKIE.length + 1));
+  return verifyStudentSessionToken(token);
+}
+
+/**
+ * Ensures a newly created student automatically receives a default login credential:
+ * login_id = Student ID, password = "password", must_change_password = true.
+ * Never overwrites an already-changed password.
+ */
+export async function ensureStudentCredentialInSupabase(
+  supabase: SupabaseClient,
+  schoolId: string,
+  studentId: string,
+  loginId: string
+): Promise<void> {
+  const normalizedLogin = loginId.trim();
+  if (!studentId || !normalizedLogin) return;
+
+  const existing = await supabase
+    .from('student_credentials')
+    .select('student_id')
+    .eq('school_id', schoolId)
+    .eq('student_id', studentId)
+    .maybeSingle();
+
+  if (existing.data) return;
+
+  await supabase
+    .from('student_credentials')
+    .upsert(
+      {
+        school_id: schoolId,
+        student_id: studentId,
+        login_id: normalizedLogin,
+        password_hash: hashStudentPassword(DEFAULT_STUDENT_PASSWORD),
+        must_change_password: true,
+      },
+      { onConflict: 'school_id,student_id' }
+    )
+    .then(() => {});
+}

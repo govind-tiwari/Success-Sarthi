@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { formatStudentId } from '@/lib/erpHelpers';
+import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
   requireAdmin,
@@ -7,6 +8,7 @@ import {
   resolveAuthorizedUser,
   verifyFirebaseBearerToken,
 } from '@/lib/server/auth';
+import { ensureStudentCredentialInSupabase } from '@/lib/server/studentAuth';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -41,8 +43,6 @@ const ALLOWED_COLLECTIONS = new Set<string>([
   'holidays',
   'audit_logs',
 ]);
-
-const ADMIN_ONLY_WRITE_COLLECTIONS = new Set<string>(['settings', 'content', 'staff', 'classes', 'readers']);
 
 function mapSettingsRow(schoolId: string, data: Record<string, unknown> | null): SchoolSettings {
   if (!data) return { ...INITIAL_SETTINGS, schoolId };
@@ -109,6 +109,13 @@ export async function GET(request: Request) {
 
   const verified = await verifyFirebaseBearerToken(request);
   const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
+  const isApproved =
+    Boolean(authorized) &&
+    authorized?.approvalStatus !== 'pending_review' &&
+    authorized?.approvalStatus !== 'suspended';
+  const canSeeAdminConsole = Boolean(
+    authorized && canReadAdminConsole(authorized.role, authorized.approvalStatus)
+  );
 
   const { data: rows, error } = await supabase
     .from('erp_records')
@@ -122,8 +129,8 @@ export async function GET(request: Request) {
   const grouped: Record<string, unknown[]> = {};
   for (const r of rows ?? []) {
     const key = String(r.collection);
-    if (!authorized && key !== 'content') continue;
-    if (key === 'users' && authorized?.role !== 'admin') continue;
+    if (!isApproved && key !== 'content') continue;
+    if (key === 'users' && !canSeeAdminConsole) continue;
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(r.data);
   }
@@ -136,21 +143,22 @@ export async function GET(request: Request) {
   return NextResponse.json({
     authenticated: Boolean(authorized),
     role: authorized?.role ?? 'visitor',
+    approvalStatus: authorized?.approvalStatus ?? 'pending_review',
     settings,
     content: pick('content', INITIAL_CONTENT),
-    classes: authorized ? pick('classes', INITIAL_CLASSES) : INITIAL_CLASSES,
-    students: authorized ? pick('students', INITIAL_STUDENTS) : INITIAL_STUDENTS,
-    staff: authorized ? pick('staff', INITIAL_STAFF) : INITIAL_STAFF,
-    admissions: authorized ? pick('admissions', INITIAL_ADMISSIONS) : INITIAL_ADMISSIONS,
-    readers: authorized ? pick('readers', INITIAL_READERS) : INITIAL_READERS,
-    attendance: authorized ? pick('attendance', INITIAL_ATTENDANCE) : INITIAL_ATTENDANCE,
-    inventory: authorized ? pick('inventory', INITIAL_INVENTORY) : INITIAL_INVENTORY,
-    bills: authorized ? pick('bills', INITIAL_BILLS) : INITIAL_BILLS,
-    notices: authorized ? pick('notices', INITIAL_NOTICES) : INITIAL_NOTICES,
-    academics: authorized ? pick('academics', INITIAL_ACADEMICS) : INITIAL_ACADEMICS,
-    holidays: authorized ? pick('holidays', INITIAL_HOLIDAYS) : INITIAL_HOLIDAYS,
-    audit_logs: authorized?.role === 'admin' ? pick('audit_logs', INITIAL_AUDIT) : [],
-    users: authorized?.role === 'admin' ? pick('users', []) : [],
+    classes: isApproved ? pick('classes', INITIAL_CLASSES) : INITIAL_CLASSES,
+    students: isApproved ? pick('students', INITIAL_STUDENTS) : INITIAL_STUDENTS,
+    staff: isApproved ? pick('staff', INITIAL_STAFF) : INITIAL_STAFF,
+    admissions: isApproved ? pick('admissions', INITIAL_ADMISSIONS) : INITIAL_ADMISSIONS,
+    readers: isApproved ? pick('readers', INITIAL_READERS) : INITIAL_READERS,
+    attendance: isApproved ? pick('attendance', INITIAL_ATTENDANCE) : INITIAL_ATTENDANCE,
+    inventory: isApproved ? pick('inventory', INITIAL_INVENTORY) : INITIAL_INVENTORY,
+    bills: isApproved ? pick('bills', INITIAL_BILLS) : INITIAL_BILLS,
+    notices: isApproved ? pick('notices', INITIAL_NOTICES) : INITIAL_NOTICES,
+    academics: isApproved ? pick('academics', INITIAL_ACADEMICS) : INITIAL_ACADEMICS,
+    holidays: isApproved ? pick('holidays', INITIAL_HOLIDAYS) : INITIAL_HOLIDAYS,
+    audit_logs: canSeeAdminConsole ? pick('audit_logs', INITIAL_AUDIT) : [],
+    users: canSeeAdminConsole ? pick('users', []) : [],
   });
 }
 
@@ -201,10 +209,14 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: 'Invalid ERP upsert payload.' }, { status: 400 });
   }
 
-  const authCheck = ADMIN_ONLY_WRITE_COLLECTIONS.has(body.collection)
-    ? await requireAdmin(supabase, request, schoolId)
-    : await requireStaffOrAdmin(supabase, request, schoolId);
-  if (authCheck.errorResponse) return authCheck.errorResponse;
+  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+  if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, body.collection as ErpCollectionKey)) {
+    return NextResponse.json(
+      { error: `Your role (${authCheck.user.role}) is not authorized to modify "${body.collection}".` },
+      { status: 403 }
+    );
+  }
 
   if (!body.records.length) {
     return NextResponse.json({ ok: true, count: 0 });
@@ -223,7 +235,14 @@ export async function PUT(request: Request) {
     .upsert(payloadRows, { onConflict: 'school_id,collection,id' });
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  if (body.collection === 'content') {
+  if (body.collection === 'students') {
+    for (const stu of body.records) {
+      const stuLoginId = String(stu.loginId || stu.id || '').trim();
+      if (stuLoginId) {
+        await ensureStudentCredentialInSupabase(supabase, schoolId, String(stu.id), stuLoginId).catch(() => {});
+      }
+    }
+  } else if (body.collection === 'content') {
     const cmsRows = (body.records as unknown as PublicContentItem[]).map((item) => ({
       id: item.id,
       school_id: schoolId,
@@ -400,10 +419,14 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: 'Audit logs are immutable and cannot be deleted.' }, { status: 403 });
   }
 
-  const authCheck = ADMIN_ONLY_WRITE_COLLECTIONS.has(collection)
-    ? await requireAdmin(supabase, request, schoolId)
-    : await requireStaffOrAdmin(supabase, request, schoolId);
-  if (authCheck.errorResponse) return authCheck.errorResponse;
+  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+  if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, collection as ErpCollectionKey)) {
+    return NextResponse.json(
+      { error: `Your role (${authCheck.user.role}) is not authorized to delete from "${collection}".` },
+      { status: 403 }
+    );
+  }
 
   const { error } = await supabase
     .from('erp_records')

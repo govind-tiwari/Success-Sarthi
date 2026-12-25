@@ -37,6 +37,7 @@ interface Props {
   onAddStudents: (records: StudentRecord[]) => void;
   onUpdateStudent: (stu: StudentRecord) => void;
   onDeleteStudent: (id: string) => void;
+  onResetStudentPassword?: (stu: StudentRecord) => Promise<void> | void;
   onAddAdmission: (adm: AdmissionRecord) => void;
   onUpdateAdmission: (adm: AdmissionRecord) => void;
   onDeleteAdmission: (id: string) => void;
@@ -63,6 +64,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   onAddStudents,
   onUpdateStudent,
   onDeleteStudent,
+  onResetStudentPassword,
   onAddAdmission,
   onUpdateAdmission,
   onDeleteAdmission,
@@ -244,10 +246,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
         { subject: 'Mathematics', score: 0, maxScore: 100, grade: '-' },
         { subject: 'Science', score: 0, maxScore: 100, grade: '-' },
       ],
+      mustChangePassword: true,
     };
     onAddStudents([rec]);
-    onAddAudit('ADD_STUDENT', 'student', rec.loginId, `Enrolled ${rec.name} in ${rec.className}-${rec.section}`);
-    setStuFeedback(`Enrolled ${rec.name} with Student ID ${rec.loginId}`);
+    onAddAudit('ADD_STUDENT', 'student', rec.loginId, `Enrolled ${rec.name} in ${rec.className}-${rec.section} (default password set; forced reset on first login)`);
+    setStuFeedback(`Enrolled ${rec.name} · Login ID: ${rec.loginId} · Default Password: password (must change on first login)`);
     setStuName('');
     setStuLoginOverride('');
     setStuCard('');
@@ -886,8 +889,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Student Profile</h3>
-                <p className="text-xs font-mono text-slate-500">{editingStudent.loginId}</p>
+                <p className="text-xs font-mono text-slate-500">
+                  Login ID: {editingStudent.loginId} ·{' '}
+                  {editingStudent.mustChangePassword === false ? 'Custom password set' : 'Default password ("password") — reset required on first login'}
+                </p>
               </div>
+              <div className="flex items-center gap-2">
+                {onResetStudentPassword && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onResetStudentPassword(editingStudent);
+                      setEditingStudent({ ...editingStudent, mustChangePassword: true });
+                      setStuFeedback(`Reset password for ${editingStudent.loginId} back to "password" (forced reset on next login).`);
+                    }}
+                    className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Reset Password
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => setEditingStudent(null)}
@@ -895,6 +915,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               >
                 <X className="h-5 w-5" />
               </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">

@@ -22,9 +22,12 @@ export function isProtectedAdminEmail(email: string | null | undefined, emailVer
   return email.trim().toLowerCase() === getAuthorizedAdminEmail();
 }
 
+export const DEFAULT_STUDENT_PASSWORD = 'password';
+
 /**
  * Pure policy helper: determines role strictly server-side.
- * Never allows client-submitted roles to grant admin privileges.
+ * Never allows client-submitted roles to grant privileges.
+ * Verified primary owner email always resolves to 'owner' (protected admin).
  */
 export function resolveServerRole(params: {
   email: string | null;
@@ -33,31 +36,54 @@ export function resolveServerRole(params: {
   existingProtected?: boolean;
 }): { role: UserRole; isProtectedAdmin: boolean } {
   if (params.existingProtected || isProtectedAdminEmail(params.email, params.emailVerified)) {
-    return { role: 'admin', isProtectedAdmin: true };
+    return { role: 'owner', isProtectedAdmin: true };
   }
-  const existing = (params.existingRole || '').toLowerCase();
+  const existing = (params.existingRole || '').trim().toLowerCase();
   if (
+    existing === 'owner' ||
     existing === 'admin' ||
+    existing === 'executive' ||
     existing === 'staff' ||
     existing === 'office_staff' ||
     existing === 'teacher' ||
+    existing === 'parent' ||
     existing === 'student_parent' ||
     existing === 'visitor'
   ) {
     return { role: existing as UserRole, isProtectedAdmin: false };
   }
-  // Every new non-admin user defaults strictly to 'staff'
-  return { role: 'staff', isProtectedAdmin: false };
+  // Unassigned new non-owner user stays unprivileged until Owner assigns one of the 5 roles
+  return { role: 'visitor', isProtectedAdmin: false };
 }
 
+/**
+ * New non-owner users default strictly to 'pending_review' so they stay on the
+ * public school home page until Owner/Admin assigns one of the 5 roles.
+ */
 export function getNewStaffInitialApprovalStatus(): ApprovalStatus {
-  const policy = (process.env.NEW_STAFF_ACCESS_POLICY || 'immediate').trim().toLowerCase();
-  return policy === 'pending_review' ? 'pending_review' : 'approved';
+  const policy = (process.env.NEW_STAFF_ACCESS_POLICY || 'pending_review').trim().toLowerCase();
+  return policy === 'immediate' ? 'approved' : 'pending_review';
 }
 
 export function getAdminNotificationPolicy(): 'first_login' | 'every_login' {
   const policy = (process.env.NOTIFICATION_LOGIN_POLICY || 'first_login').trim().toLowerCase();
   return policy === 'every_login' ? 'every_login' : 'first_login';
+}
+
+/**
+ * Pure password validation helper for mandatory first-login student password reset.
+ */
+export function validateNewStudentPassword(newPassword: string, loginId: string): string | null {
+  const pw = typeof newPassword === 'string' ? newPassword : '';
+  if (pw.length < 8) return 'New password must be at least 8 characters long.';
+  if (pw.length > 128) return 'New password cannot exceed 128 characters.';
+  if (pw.trim().toLowerCase() === DEFAULT_STUDENT_PASSWORD) {
+    return 'You must choose a new password different from the default password.';
+  }
+  if (loginId && pw.trim().toLowerCase() === loginId.trim().toLowerCase()) {
+    return 'New password cannot be the same as your Student ID.';
+  }
+  return null;
 }
 
 function escapeHtml(value: string): string {

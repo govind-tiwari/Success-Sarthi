@@ -10,6 +10,11 @@ interface PublicWebsiteProps {
   content: PublicContentItem[];
   settings: SchoolSettings;
   activeDbProvider: DbProviderId;
+  pendingNotice?: {
+    email: string;
+    status: 'pending_review' | 'suspended';
+  } | null;
+  onSignOutPending?: () => void;
   onOpenPortal: () => void;
   onAdmissionCreated: (record: AdmissionRecord) => void;
 }
@@ -18,6 +23,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   content,
   settings,
   activeDbProvider,
+  pendingNotice,
+  onSignOutPending,
   onOpenPortal,
   onAdmissionCreated,
 }) => {
@@ -143,6 +150,39 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       </header>
 
       <main id="top">
+        {pendingNotice && (
+          <div className="mx-auto max-w-[1200px] px-6 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-5 py-3.5 text-xs text-amber-950">
+              <div>
+                <p className="font-semibold">
+                  {pendingNotice.status === 'suspended'
+                    ? 'Account Access Suspended'
+                    : 'Signed In — Waiting for Role Assignment'}
+                </p>
+                <p className="mt-0.5 text-amber-900">
+                  {pendingNotice.status === 'suspended' ? (
+                    <>Your account ({pendingNotice.email}) is currently suspended. Please contact the school Owner/Admin.</>
+                  ) : (
+                    <>
+                      Welcome, <strong>{pendingNotice.email}</strong>. The school Owner/Admin has been notified and will assign your role
+                      (<strong>Owner</strong>, <strong>Executive</strong>, <strong>Staff</strong>, <strong>Teacher</strong>, or <strong>Parent</strong>).
+                      You can browse the school home page in the meantime.
+                    </>
+                  )}
+                </p>
+              </div>
+              {onSignOutPending && (
+                <button
+                  type="button"
+                  onClick={onSignOutPending}
+                  className="rounded-md border border-amber-400 bg-white px-3 py-1.5 font-medium text-amber-950 hover:bg-amber-100 cursor-pointer shrink-0"
+                >
+                  Sign Out
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {/* Hero Split */}
         <section className="mx-auto max-w-[1200px] px-6 pt-12 pb-10">
           <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12">

@@ -3,6 +3,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import {
+  ASSIGNABLE_ROLES,
+  ROLE_LABELS,
+  getRoleDisplayLabel,
+  isOwnerRole,
+  normalizeRole,
+  type AssignableRole,
+} from '../../lib/auth/permissions';
 import type {
   AcademicItem,
   AccountAuditRecord,
@@ -119,11 +127,12 @@ export const OperationsModule: React.FC<Props> = ({
   const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
 
-  const isAdmin = currentUserRole === 'admin';
+  const isOwner = isOwnerRole(currentUserRole);
+  const canViewAdminData = isOwner || normalizeRole(currentUserRole) === 'executive';
   const displayedUsers = remoteUsers && remoteUsers.length > 0 ? remoteUsers : users;
 
   const refreshAdminUsers = async () => {
-    if (!isAdmin) return;
+    if (!canViewAdminData) return;
     setAdminLoading(true);
     setAdminStatusMsg(null);
     try {
@@ -153,15 +162,15 @@ export const OperationsModule: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (section === 'audit' && isAdmin) {
+    if (section === 'audit' && canViewAdminData) {
       void refreshAdminUsers();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, isAdmin, schoolId]);
+  }, [section, canViewAdminData, schoolId]);
 
   const handleUpdateUserAccess = async (
     targetUserId: string,
-    patch: { role?: 'admin' | 'staff'; approvalStatus?: ApprovalStatus }
+    patch: { role?: AssignableRole; approvalStatus?: ApprovalStatus }
   ) => {
     setAdminStatusMsg(null);
     try {
@@ -867,10 +876,10 @@ export const OperationsModule: React.FC<Props> = ({
               User Management &amp; Synced Profiles ({displayedUsers.length})
             </h3>
             <p className="text-[11px] text-slate-500">
-              Default role for new users is Staff. Only the authorized admin can assign roles or change approval status.
+              New sign-ins land on the home page as Pending Review until the Owner assigns one of the 5 roles: Owner, Executive, Staff, Teacher, or Parent.
             </p>
           </div>
-          {isAdmin && (
+          {canViewAdminData && (
             <button
               type="button"
               onClick={() => void refreshAdminUsers()}
@@ -917,25 +926,28 @@ export const OperationsModule: React.FC<Props> = ({
                         <p className="text-[11px] text-slate-500">{u.email || u.id}</p>
                       </td>
                       <td className="px-4 py-2.5">
-                        {isAdmin && !locked && remoteUsers ? (
+                        {isOwner && !locked && remoteUsers ? (
                           <select
-                            value={u.role === 'admin' ? 'admin' : 'staff'}
+                            value={normalizeRole(u.role) || 'parent'}
                             onChange={(e) =>
-                              void handleUpdateUserAccess(u.id, { role: e.target.value as 'admin' | 'staff' })
+                              void handleUpdateUserAccess(u.id, { role: e.target.value as AssignableRole })
                             }
                             className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
                           >
-                            <option value="staff">Staff</option>
-                            <option value="admin">Admin</option>
+                            {ASSIGNABLE_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {ROLE_LABELS[r]}
+                              </option>
+                            ))}
                           </select>
                         ) : (
-                          <span className="capitalize text-slate-700">{u.role.replace('_', ' ')}</span>
+                          <span className="text-slate-700">{getRoleDisplayLabel(u.role)}</span>
                         )}
                       </td>
                       <td className="px-4 py-2.5">
-                        {isAdmin && !locked && remoteUsers ? (
+                        {isOwner && !locked && remoteUsers ? (
                           <select
-                            value={u.approvalStatus || 'approved'}
+                            value={u.approvalStatus || 'pending_review'}
                             onChange={(e) =>
                               void handleUpdateUserAccess(u.id, {
                                 approvalStatus: e.target.value as ApprovalStatus,
@@ -943,12 +955,20 @@ export const OperationsModule: React.FC<Props> = ({
                             }
                             className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
                           >
-                            <option value="approved">Approved</option>
                             <option value="pending_review">Pending Review</option>
+                            <option value="approved">Approved</option>
                             <option value="suspended">Suspended</option>
                           </select>
                         ) : (
-                          <span className="capitalize text-[11px] text-emerald-700">
+                          <span
+                            className={`capitalize text-[11px] font-medium ${
+                              u.approvalStatus === 'pending_review'
+                                ? 'text-amber-700'
+                                : u.approvalStatus === 'suspended'
+                                  ? 'text-rose-700'
+                                  : 'text-emerald-700'
+                            }`}
+                          >
                             {(u.approvalStatus || 'approved').replace('_', ' ')}
                           </span>
                         )}
@@ -969,7 +989,7 @@ export const OperationsModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {isAdmin && (notifications.length > 0 || accountAudit.length > 0) && (
+      {canViewAdminData && (notifications.length > 0 || accountAudit.length > 0) && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
             <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">

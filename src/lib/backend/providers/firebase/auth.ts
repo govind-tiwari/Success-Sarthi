@@ -12,7 +12,7 @@ import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from '@/lib/firebase';
 import type { AppUser } from '../../types';
 
 function mapFirebaseUser(user: User): AppUser {
-  const isBootstrappedAdmin = Boolean(
+  const isBootstrappedOwner = Boolean(
     user.email && user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() && user.emailVerified
   );
   return {
@@ -20,7 +20,8 @@ function mapFirebaseUser(user: User): AppUser {
     email: user.email ?? null,
     displayName: user.displayName || user.email || 'Google User',
     emailVerified: user.emailVerified,
-    role: isBootstrappedAdmin ? 'admin' : 'staff',
+    role: isBootstrappedOwner ? 'owner' : 'visitor',
+    approvalStatus: isBootstrappedOwner ? 'approved' : 'pending_review',
     provider: 'firebase',
   };
 }

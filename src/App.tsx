@@ -4,9 +4,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicWebsite } from './components/PublicWebsite';
 import { PortalWorkspace } from './components/PortalWorkspace';
+import { ForcePasswordResetScreen, PortalLoginModal } from './components/PortalLoginModal';
+import { StudentPortalView } from './components/StudentPortalView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { getBackendAdapter, type AppUser } from './lib/backend';
+import { getFirebaseAuthHeaders } from './lib/backend/providers/firebase/auth';
 import { getPublicEnvironment } from './lib/config/environment';
+import { syncUserProfileWithMeta } from './lib/db/sync';
+import {
+  changeLocalStudentPassword,
+  ensureLocalStudentCredential,
+  resetLocalStudentPassword,
+  verifyLocalStudentLogin,
+} from './lib/auth/localStudentAuth';
 import {
   allocateNextStudentId,
   appendAuditLog,
@@ -55,9 +65,27 @@ import type {
   UserProfileRecord,
 } from './types/erp';
 
+interface StudentAuthSession {
+  studentId: string;
+  loginId: string;
+  mustChangePassword: boolean;
+  source: 'server' | 'local';
+  remoteData?: {
+    student: StudentRecord;
+    attendance: AttendanceEvent[];
+    bills: FeeBill[];
+    notices: NoticeRecord[];
+    academics: AcademicItem[];
+    holidays: HolidayEvent[];
+  };
+}
+
 export default function App() {
-  const [view, setView] = useState<'website' | 'portal'>('website');
+  const [view, setView] = useState<'website' | 'portal' | 'student_portal'>('website');
   const [user, setUser] = useState<AppUser | null>(null);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [studentSession, setStudentSession] = useState<StudentAuthSession | null>(null);
+  const [showStudentPasswordChange, setShowStudentPasswordChange] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -122,15 +150,38 @@ export default function App() {
   };
 
   const syncSignedInUser = (currentUser: AppUser, isSignIn: boolean) => {
-    syncUserProfile(currentUser, isSignIn)
-      .then((targets) => {
-        const label = targets.length ? targets.join(', ') : adapter.kind;
-        applyLocalUserProfile(currentUser, targets.length ? targets : [adapter.kind], isSignIn);
-        if (isSignIn) {
+    const applyResolvedUser = (
+      resolvedRole?: string,
+      resolvedApproval?: 'pending_review' | 'approved' | 'suspended',
+      targets: string[] = []
+    ) => {
+      const mergedUser: AppUser = {
+        ...currentUser,
+        role: (resolvedRole as AppUser['role']) || currentUser.role,
+        approvalStatus: resolvedApproval ?? currentUser.approvalStatus,
+      };
+      setUser(mergedUser);
+      const label = targets.length ? targets.join(', ') : adapter.kind;
+      applyLocalUserProfile(mergedUser, targets.length ? targets : [adapter.kind], isSignIn);
+      if (isSignIn) {
+        if (mergedUser.approvalStatus === 'pending_review' || mergedUser.approvalStatus === 'suspended') {
+          setView('website');
+          flashStatus('Signed in — waiting for Owner/Admin role assignment');
+        } else {
           flashStatus(`Synced profile to ${label}`);
         }
-      })
-      .catch((err) => console.warn('User profile sync skipped:', err));
+      }
+    };
+
+    if (adapter.kind === 'supabase') {
+      syncUserProfileWithMeta(settings.schoolId, currentUser, isSignIn)
+        .then((meta) => applyResolvedUser(meta.role, meta.approvalStatus, meta.syncedTo))
+        .catch((err) => console.warn('User profile sync skipped:', err));
+    } else {
+      syncUserProfile(currentUser, isSignIn)
+        .then((targets) => applyResolvedUser(currentUser.role, currentUser.approvalStatus, targets))
+        .catch((err) => console.warn('User profile sync skipped:', err));
+    }
 
     if (isSignIn) {
       recordActivity({
@@ -241,10 +292,18 @@ export default function App() {
     try {
       const signedIn = await adapter.signIn();
       if (signedIn) {
+        setStudentSession(null);
+        setLoginModalOpen(false);
         setUser(signedIn);
         if (syncedUserRef.current !== signedIn.id) {
           syncedUserRef.current = signedIn.id;
           syncSignedInUser(signedIn, true);
+        }
+        // New/pending users strictly remain on the public school home page
+        if (signedIn.approvalStatus === 'pending_review' || signedIn.approvalStatus === 'suspended') {
+          setView('website');
+        } else {
+          setView('portal');
         }
       }
     } catch (err) {
@@ -254,6 +313,189 @@ export default function App() {
     } finally {
       setAuthLoading(false);
     }
+  };
+
+  const loadRemoteStudentPortalData = async (loginIdFallback: string, studentIdFallback: string) => {
+    const res = await fetch('/api/auth/student/me', { cache: 'no-store' });
+    const data = (await res.json().catch(() => null)) as {
+      authenticated?: boolean;
+      mustChangePassword?: boolean;
+      student?: StudentRecord;
+      attendance?: AttendanceEvent[];
+      bills?: FeeBill[];
+      notices?: NoticeRecord[];
+      academics?: AcademicItem[];
+      holidays?: HolidayEvent[];
+    } | null;
+    if (res.ok && data?.authenticated && !data.mustChangePassword && data.student) {
+      setStudentSession({
+        studentId: data.student.id,
+        loginId: data.student.loginId,
+        mustChangePassword: false,
+        source: 'server',
+        remoteData: {
+          student: data.student,
+          attendance: data.attendance ?? [],
+          bills: data.bills ?? [],
+          notices: data.notices ?? [],
+          academics: data.academics ?? [],
+          holidays: data.holidays ?? [],
+        },
+      });
+      return true;
+    }
+    if (res.ok && data?.authenticated && data.mustChangePassword) {
+      setStudentSession({
+        studentId: studentIdFallback,
+        loginId: loginIdFallback,
+        mustChangePassword: true,
+        source: 'server',
+      });
+      return true;
+    }
+    return false;
+  };
+
+  const handleStudentLogin = async (
+    loginId: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setAuthError(null);
+    if (adapter.kind === 'supabase') {
+      const res = await fetch('/api/auth/student/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ schoolId: settings.schoolId, loginId, password }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        mustChangePassword?: boolean;
+        student?: { id: string; loginId: string; name: string };
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.student) {
+        return { ok: false, error: data?.error || 'Invalid Student ID or password.' };
+      }
+      setLoginModalOpen(false);
+      setShowStudentPasswordChange(false);
+      if (data.mustChangePassword) {
+        setStudentSession({
+          studentId: data.student.id,
+          loginId: data.student.loginId,
+          mustChangePassword: true,
+          source: 'server',
+        });
+      } else {
+        await loadRemoteStudentPortalData(data.student.loginId, data.student.id);
+      }
+      setView('student_portal');
+      return { ok: true };
+    }
+
+    // Local preview DB student auth (salted SHA-256 in localStorage)
+    const localRes = await verifyLocalStudentLogin(loginId, password, students);
+    if (!localRes.ok || !localRes.studentId || !localRes.loginId) {
+      return { ok: false, error: localRes.error || 'Invalid Student ID or password.' };
+    }
+    setLoginModalOpen(false);
+    setShowStudentPasswordChange(false);
+    setStudentSession({
+      studentId: localRes.studentId,
+      loginId: localRes.loginId,
+      mustChangePassword: Boolean(localRes.mustChangePassword),
+      source: 'local',
+    });
+    setView('student_portal');
+    return { ok: true };
+  };
+
+  const handleStudentChangePassword = async (
+    newPassword: string,
+    currentPassword?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!studentSession) return { ok: false, error: 'Not signed in.' };
+    if (studentSession.source === 'server') {
+      const res = await fetch('/api/auth/student/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.error || 'Could not update password.' };
+      }
+      setShowStudentPasswordChange(false);
+      await loadRemoteStudentPortalData(studentSession.loginId, studentSession.studentId);
+      flashStatus('Student password updated');
+      return { ok: true };
+    }
+
+    const res = await changeLocalStudentPassword(
+      studentSession.studentId,
+      studentSession.loginId,
+      newPassword,
+      currentPassword
+    );
+    if (!res.ok) return res;
+    setStudents((prev) => {
+      const next = prev.map((s) =>
+        s.id === studentSession.studentId
+          ? { ...s, mustChangePassword: false, passwordChangedAt: res.passwordChangedAt }
+          : s
+      );
+      const updated = next.find((s) => s.id === studentSession.studentId);
+      if (updated) persistOne('students', updated, updated.loginId);
+      return next;
+    });
+    setStudentSession({ ...studentSession, mustChangePassword: false });
+    setShowStudentPasswordChange(false);
+    flashStatus('Password updated — welcome to your Student Portal');
+    return { ok: true };
+  };
+
+  const handleStudentSignOut = async () => {
+    if (studentSession?.source === 'server') {
+      await fetch('/api/auth/student/logout', { method: 'POST' }).catch(() => {});
+    }
+    setStudentSession(null);
+    setShowStudentPasswordChange(false);
+    setView('website');
+  };
+
+  const handleResetStudentPassword = async (stu: StudentRecord) => {
+    if (adapter.kind === 'supabase') {
+      const headers = await getFirebaseAuthHeaders();
+      await fetch('/api/admin/students/reset-password', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ schoolId: settings.schoolId, studentId: stu.id, loginId: stu.loginId }),
+      });
+    } else {
+      await resetLocalStudentPassword(stu.id, stu.loginId);
+    }
+    const updated = { ...stu, mustChangePassword: true, passwordChangedAt: undefined };
+    setStudents((prev) => prev.map((s) => (s.id === stu.id ? updated : s)));
+    persistOne('students', updated, stu.loginId);
+    addAudit('RESET_STUDENT_PASSWORD', 'student', stu.loginId, 'Reset portal password to default (forced reset on next login)');
+    flashStatus(`Reset password for ${stu.loginId} to default "password"`);
+  };
+
+  const handleOpenPortalEntry = () => {
+    setAuthError(null);
+    if (studentSession) {
+      setView('student_portal');
+      return;
+    }
+    if (user) {
+      if (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended') {
+        setView('website');
+        return;
+      }
+      setView('portal');
+      handleTrackNavigation('portal_overview');
+      return;
+    }
+    setLoginModalOpen(true);
   };
 
   const handleSignOut = async () => {
@@ -481,13 +723,17 @@ export default function App() {
       lastRemarks: `Converted from admission enquiry ${adm.id}.`,
       achievements: [],
       marks: [],
+      mustChangePassword: true,
     };
     const updatedAdm: AdmissionRecord = { ...adm, status: 'converted' };
     setStudents((prev) => [newStu, ...prev]);
     setAdmissions((prev) => prev.map((a) => (a.id === adm.id ? updatedAdm : a)));
     persistOne('students', newStu, newStu.loginId);
     persistOne('admissions', updatedAdm, adm.applicantName);
-    addAudit('CONVERT_ADMISSION', 'admission', adm.id, `Created student ${newStu.loginId}`);
+    if (adapter.kind !== 'supabase') {
+      void ensureLocalStudentCredential(newStu.id, newStu.loginId);
+    }
+    addAudit('CONVERT_ADMISSION', 'admission', adm.id, `Created student ${newStu.loginId} (default password: password)`);
     return newStu;
   };
 
@@ -537,17 +783,77 @@ export default function App() {
     flashStatus('Local DB reset to initial seed');
   };
 
+  const activeStudentRecord = studentSession
+    ? studentSession.remoteData?.student ??
+      students.find((s) => s.id === studentSession.studentId || s.loginId === studentSession.loginId) ??
+      null
+    : null;
+
+  const pendingWebsiteNotice =
+    user && (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended')
+      ? { email: user.email || user.displayName || 'Your account', status: user.approvalStatus }
+      : null;
+
   return (
     <ErrorBoundary>
-      {view === 'website' ? (
+      {view === 'student_portal' && studentSession ? (
+        studentSession.mustChangePassword || showStudentPasswordChange ? (
+          <ForcePasswordResetScreen
+            loginId={studentSession.loginId}
+            studentName={activeStudentRecord?.name || studentSession.loginId}
+            forced={studentSession.mustChangePassword}
+            onSubmit={handleStudentChangePassword}
+            onCancelOrLogout={() => {
+              if (studentSession.mustChangePassword) {
+                void handleStudentSignOut();
+              } else {
+                setShowStudentPasswordChange(false);
+              }
+            }}
+          />
+        ) : activeStudentRecord ? (
+          <StudentPortalView
+            schoolName={settings.schoolName}
+            student={activeStudentRecord}
+            attendance={studentSession.remoteData?.attendance ?? attendanceEvents}
+            bills={studentSession.remoteData?.bills ?? bills}
+            notices={studentSession.remoteData?.notices ?? notices}
+            academics={studentSession.remoteData?.academics ?? academics}
+            holidays={studentSession.remoteData?.holidays ?? holidays}
+            onToggleConsent={
+              studentSession.source === 'local'
+                ? (updated) => {
+                    setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                    persistOne('students', updated, updated.loginId);
+                  }
+                : undefined
+            }
+            onChangePassword={() => setShowStudentPasswordChange(true)}
+            onBackToWebsite={() => setView('website')}
+            onSignOut={() => void handleStudentSignOut()}
+          />
+        ) : (
+          <PublicWebsite
+            content={content}
+            settings={settings}
+            activeDbProvider={settings.dbProvider}
+            pendingNotice={pendingWebsiteNotice}
+            onSignOutPending={handleSignOut}
+            onOpenPortal={handleOpenPortalEntry}
+            onAdmissionCreated={(record) => {
+              setAdmissions((prev) => [record, ...prev]);
+              persistOne('admissions', record, record.applicantName);
+            }}
+          />
+        )
+      ) : view === 'website' ? (
         <PublicWebsite
           content={content}
           settings={settings}
           activeDbProvider={settings.dbProvider}
-          onOpenPortal={() => {
-            setView('portal');
-            handleTrackNavigation('portal_overview');
-          }}
+          pendingNotice={pendingWebsiteNotice}
+          onSignOutPending={handleSignOut}
+          onOpenPortal={handleOpenPortalEntry}
           onAdmissionCreated={(record) => {
             setAdmissions((prev) => [record, ...prev]);
             persistOne('admissions', record, record.applicantName);
@@ -612,6 +918,11 @@ export default function App() {
           onAddStudents={(recs) => {
             setStudents((prev) => [...recs, ...prev]);
             persistMany('students', recs, `${recs.length} student(s)`);
+            if (adapter.kind !== 'supabase') {
+              for (const stu of recs) {
+                void ensureLocalStudentCredential(stu.id, stu.loginId);
+              }
+            }
           }}
           onUpdateStudent={(stu) => {
             setStudents((prev) => prev.map((s) => (s.id === stu.id ? stu : s)));
@@ -621,6 +932,7 @@ export default function App() {
             setStudents((prev) => prev.filter((s) => s.id !== id));
             removeOne('students', id, 'student');
           }}
+          onResetStudentPassword={handleResetStudentPassword}
           staff={staff}
           onAddStaff={(st) => {
             setStaff((prev) => [...prev, st]);
@@ -740,6 +1052,15 @@ export default function App() {
           onAddAudit={addAudit}
         />
       )}
+      <PortalLoginModal
+        open={loginModalOpen}
+        schoolName={settings.schoolName}
+        authLoading={authLoading}
+        authError={authError}
+        onClose={() => setLoginModalOpen(false)}
+        onGoogleSignIn={handleSignIn}
+        onStudentLogin={handleStudentLogin}
+      />
       <OfflineIndicator />
     </ErrorBoundary>
   );

@@ -1,10 +1,12 @@
 import type {
   AdmissionRecord,
+  ApprovalStatus,
   DbProviderId,
   ErpCollectionKey,
   ErpSnapshot,
   PublicContentItem,
   SchoolSettings,
+  UserRole,
 } from '@/types/erp';
 import type { AuthProviderKind, BackendProviderKind } from '@/lib/config/environment';
 
@@ -13,8 +15,8 @@ export interface AppUser {
   email: string | null;
   displayName: string | null;
   emailVerified: boolean;
-  role: 'admin' | 'staff' | 'office_staff' | 'teacher' | 'student_parent' | 'visitor';
-  approvalStatus?: 'pending_review' | 'approved' | 'suspended';
+  role: UserRole;
+  approvalStatus?: ApprovalStatus;
   provider: AuthProviderKind | BackendProviderKind;
 }
 

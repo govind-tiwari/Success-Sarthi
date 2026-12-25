@@ -28,6 +28,16 @@ import { CloudStorageSettings } from './erp/CloudStorageSettings';
 import { PeopleClassesModule } from './erp/PeopleClassesModule';
 import { OperationsModule } from './erp/OperationsModule';
 import { LayeredSvgStudio } from './LayeredSvgStudio';
+import {
+  ASSIGNABLE_ROLES,
+  ROLE_LABELS,
+  canAccessModule,
+  getRoleDisplayLabel,
+  isOwnerRole,
+  normalizeRole,
+  type AssignableRole,
+  type PortalModuleKey,
+} from '../lib/auth/permissions';
 import type {
   AcademicItem,
   AdmissionRecord,
@@ -47,18 +57,7 @@ import type {
   UserRole,
 } from '../types/erp';
 
-type ModuleKey =
-  | 'overview'
-  | 'cms'
-  | 'people'
-  | 'attendance'
-  | 'billing'
-  | 'academics'
-  | 'notices'
-  | 'operations'
-  | 'studio'
-  | 'audit'
-  | 'settings';
+type ModuleKey = PortalModuleKey;
 
 interface Props {
   user: AppUser | null;
@@ -92,6 +91,7 @@ interface Props {
   onAddStudents: (records: StudentRecord[]) => void;
   onUpdateStudent: (stu: StudentRecord) => void;
   onDeleteStudent: (id: string) => void;
+  onResetStudentPassword?: (stu: StudentRecord) => Promise<void> | void;
   staff: StaffRecord[];
   onAddStaff: (st: StaffRecord) => void;
   onUpdateStaff: (st: StaffRecord) => void;
@@ -134,27 +134,39 @@ interface Props {
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
-const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }>; roles: UserRole[] }[] = [
-  { key: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'staff', 'office_staff', 'teacher', 'student_parent'] },
-  { key: 'cms', label: 'Website CMS', icon: FileText, roles: ['admin'] },
-  { key: 'people', label: 'People & Admissions', icon: Users, roles: ['admin', 'staff', 'office_staff'] },
-  { key: 'attendance', label: 'NFC Attendance', icon: Nfc, roles: ['admin', 'staff', 'office_staff', 'teacher'] },
-  { key: 'billing', label: 'Billing Counter', icon: Receipt, roles: ['admin', 'staff', 'office_staff'] },
-  { key: 'academics', label: 'Academics', icon: BookOpen, roles: ['admin', 'staff', 'teacher', 'student_parent'] },
-  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell, roles: ['admin', 'staff', 'teacher', 'student_parent'] },
-  { key: 'operations', label: 'Library & Inventory', icon: BookOpen, roles: ['admin', 'staff', 'office_staff'] },
-  { key: 'studio', label: 'SVG Brand Studio', icon: Layers, roles: ['admin'] },
-  { key: 'audit', label: 'Users, Audit & Alerts', icon: ShieldCheck, roles: ['admin'] },
-  { key: 'settings', label: 'DB, ID & R2 Config', icon: Cloud, roles: ['admin'] },
+const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'cms', label: 'Website CMS', icon: FileText },
+  { key: 'people', label: 'People & Admissions', icon: Users },
+  { key: 'attendance', label: 'NFC Attendance', icon: Nfc },
+  { key: 'billing', label: 'Billing Counter', icon: Receipt },
+  { key: 'academics', label: 'Academics', icon: BookOpen },
+  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell },
+  { key: 'operations', label: 'Library & Inventory', icon: BookOpen },
+  { key: 'studio', label: 'SVG Brand Studio', icon: Layers },
+  { key: 'audit', label: 'Users, Audit & Alerts', icon: ShieldCheck },
+  { key: 'settings', label: 'DB, ID & R2 Config', icon: Cloud },
 ];
 
 export const PortalWorkspace: React.FC<Props> = (props) => {
-  const [roleView, setRoleView] = useState<UserRole>('admin');
+  const actualRole = props.user?.role ?? 'visitor';
+  const actualApproval = props.user?.approvalStatus ?? 'approved';
+  const isActualOwner = isOwnerRole(actualRole);
+
+  const [previewRole, setPreviewRole] = useState<AssignableRole>('owner');
   const [activeKey, setActiveKey] = useState<ModuleKey>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const visibleNav = NAV_ITEMS.filter((n) => n.roles.includes(roleView));
-  const currentModule = visibleNav.some((n) => n.key === activeKey) ? activeKey : 'overview';
+  // Only verified Owner/Admin can preview other role views; every other signed-in user is strictly locked to their assigned role
+  const effectiveRole: UserRole = isActualOwner ? previewRole : actualRole;
+  const effectiveApproval = isActualOwner ? 'approved' : actualApproval;
+
+  const visibleNav = NAV_ITEMS.filter((n) => canAccessModule(effectiveRole, effectiveApproval, n.key));
+  const isAuthorizedForActive = canAccessModule(effectiveRole, effectiveApproval, activeKey);
+  const currentModule: ModuleKey = isAuthorizedForActive
+    ? activeKey
+    : (visibleNav[0]?.key ?? 'overview');
+  const isParentView = normalizeRole(effectiveRole) === 'parent';
 
   const myStudent = props.students[0];
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -221,25 +233,31 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         </nav>
 
         <div className="border-t border-slate-200 p-4 space-y-3">
-          <div>
-            <label className="block text-[11px] font-medium text-slate-500">Preview Role View</label>
-            <select
-              value={roleView}
-              onChange={(e) => {
-                const nextRole = e.target.value as UserRole;
-                setRoleView(nextRole);
-                setActiveKey('overview');
-                props.onTrackModule(`role_view:${nextRole}`);
-              }}
-              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-            >
-              <option value="admin">Admin (Full ERP)</option>
-              <option value="staff">Staff (Default Role)</option>
-              <option value="office_staff">Office Staff</option>
-              <option value="teacher">Teacher</option>
-              <option value="student_parent">Student / Parent</option>
-            </select>
-          </div>
+          {isActualOwner ? (
+            <div>
+              <label className="block text-[11px] font-medium text-slate-500">Preview Role View (Owner)</label>
+              <select
+                value={previewRole}
+                onChange={(e) => {
+                  const nextRole = e.target.value as AssignableRole;
+                  setPreviewRole(nextRole);
+                  setActiveKey('overview');
+                  props.onTrackModule(`role_view:${nextRole}`);
+                }}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              >
+                {ASSIGNABLE_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_LABELS[r]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+              Assigned Role: <strong className="text-[#0F2942]">{getRoleDisplayLabel(actualRole)}</strong>
+            </div>
+          )}
           <button
             type="button"
             onClick={props.onBackToWebsite}
@@ -284,8 +302,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   <p className="text-xs font-medium text-slate-800 max-w-[180px] truncate">
                     {props.user.displayName || props.user.email}
                   </p>
-                  <p className="text-[10px] text-slate-500 capitalize">
-                    {props.user.role.replace('_', ' ')} · {props.user.provider}
+                  <p className="text-[10px] text-slate-500">
+                    {getRoleDisplayLabel(props.user.role)} · {props.user.provider}
                   </p>
                 </div>
                 <button
@@ -326,7 +344,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         )}
 
         <main className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
-          {currentModule === 'overview' && roleView === 'student_parent' && myStudent && (
+          {!isAuthorizedForActive && activeKey !== 'overview' && (
+            <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+              Your assigned role ({getRoleDisplayLabel(effectiveRole)}) is not authorized to open the &ldquo;{activeKey}&rdquo; page. Showing your permitted workspace instead.
+            </div>
+          )}
+
+          {currentModule === 'overview' && isParentView && myStudent && (
             <div className="space-y-6">
               <div className="border-b border-slate-200 pb-4">
                 <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
@@ -379,7 +403,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             </div>
           )}
 
-          {currentModule === 'overview' && roleView !== 'student_parent' && (
+          {currentModule === 'overview' && !isParentView && (
             <div className="space-y-6">
               <div className="border-b border-slate-200 pb-4">
                 <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
@@ -486,6 +510,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onAddStudents={props.onAddStudents}
               onUpdateStudent={props.onUpdateStudent}
               onDeleteStudent={props.onDeleteStudent}
+              onResetStudentPassword={props.onResetStudentPassword}
               onAddAdmission={props.onAddAdmission}
               onUpdateAdmission={props.onUpdateAdmission}
               onDeleteAdmission={props.onDeleteAdmission}

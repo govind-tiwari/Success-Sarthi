@@ -211,11 +211,10 @@ export async function requireStaffOrAdmin(
       ),
     };
   }
-  const policy = (process.env.NEW_STAFF_ACCESS_POLICY || 'immediate').trim().toLowerCase();
-  if (policy === 'pending_review' && user.role !== 'admin' && user.approvalStatus === 'pending_review') {
+  if (!user.isProtectedAdmin && user.approvalStatus === 'pending_review') {
     return {
       errorResponse: NextResponse.json(
-        { error: 'Your Staff account is pending administrator approval.' },
+        { error: 'Your account is awaiting Owner/Admin role assignment.' },
         { status: 403 }
       ),
     };
@@ -230,10 +229,28 @@ export async function requireAdmin(
 ): Promise<{ user?: AuthorizedUserContext; errorResponse?: NextResponse }> {
   const res = await requireStaffOrAdmin(supabase, request, schoolId);
   if (res.errorResponse || !res.user) return res;
-  if (res.user.role !== 'admin') {
+  if (res.user.role !== 'owner' && res.user.role !== 'admin') {
     return {
       errorResponse: NextResponse.json(
-        { error: 'Administrator privileges required for this action.' },
+        { error: 'Owner (Admin) privileges required for this action.' },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user: res.user };
+}
+
+export async function requireOwnerOrExecutive(
+  supabase: SupabaseClient,
+  request: Request,
+  schoolId: string
+): Promise<{ user?: AuthorizedUserContext; errorResponse?: NextResponse }> {
+  const res = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (res.errorResponse || !res.user) return res;
+  if (res.user.role !== 'owner' && res.user.role !== 'admin' && res.user.role !== 'executive') {
+    return {
+      errorResponse: NextResponse.json(
+        { error: 'Owner or Executive privileges required.' },
         { status: 403 }
       ),
     };

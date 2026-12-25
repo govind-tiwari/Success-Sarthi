@@ -4,10 +4,12 @@ import {
   isProtectedAdminEmail,
   recordAccountAudit,
   requireAdmin,
+  requireOwnerOrExecutive,
 } from '@/lib/server/auth';
+import { ASSIGNABLE_ROLES, isOwnerRole } from '@/lib/auth/permissions';
 import type { ApprovalStatus } from '@/types/erp';
 
-const ASSIGNABLE_ROLES = new Set(['admin', 'staff']);
+const ALLOWED_ROLE_VALUES = new Set<string>([...ASSIGNABLE_ROLES, 'admin']);
 const VALID_APPROVAL_STATUSES = new Set<ApprovalStatus>(['pending_review', 'approved', 'suspended']);
 
 export async function GET(request: Request) {
@@ -17,7 +19,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
-  const authCheck = await requireAdmin(supabase, request, schoolId);
+  const authCheck = await requireOwnerOrExecutive(supabase, request, schoolId);
   if (authCheck.errorResponse) return authCheck.errorResponse;
 
   const [usersRes, auditRes, notifRes] = await Promise.all([
@@ -116,8 +118,11 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: 'targetUserId is required.' }, { status: 400 });
   }
 
-  if (body?.role !== undefined && !ASSIGNABLE_ROLES.has(body.role)) {
-    return NextResponse.json({ error: 'Only "admin" or "staff" roles may be assigned.' }, { status: 400 });
+  if (body?.role !== undefined && !ALLOWED_ROLE_VALUES.has(body.role)) {
+    return NextResponse.json(
+      { error: 'Role must be one of: owner, executive, staff, teacher, parent.' },
+      { status: 400 }
+    );
   }
   if (body?.approvalStatus !== undefined && !VALID_APPROVAL_STATUSES.has(body.approvalStatus)) {
     return NextResponse.json({ error: 'Invalid approvalStatus.' }, { status: 400 });
@@ -139,22 +144,23 @@ export async function PATCH(request: Request) {
     isProtectedAdminEmail(target.email as string | null, Boolean(target.email_verified));
 
   if (targetIsProtected) {
-    if (body?.role && body.role !== 'admin') {
+    if (body?.role && !isOwnerRole(body.role)) {
       return NextResponse.json(
-        { error: 'The authorized primary admin account is protected and cannot be demoted.' },
+        { error: 'The authorized primary Owner/Admin account is protected and cannot be demoted.' },
         { status: 403 }
       );
     }
     if (body?.approvalStatus && body.approvalStatus !== 'approved') {
       return NextResponse.json(
-        { error: 'The authorized primary admin account is protected and cannot be suspended.' },
+        { error: 'The authorized primary Owner/Admin account is protected and cannot be suspended.' },
         { status: 403 }
       );
     }
   }
 
   const nextRole = body?.role ?? String(target.role);
-  const nextStatus = body?.approvalStatus ?? String(target.approval_status || 'approved');
+  const nextStatus =
+    body?.approvalStatus ?? (body?.role && target.approval_status === 'pending_review' ? 'approved' : String(target.approval_status || 'pending_review'));
 
   const { data: updated, error: updErr } = await supabase
     .from('user_profiles')

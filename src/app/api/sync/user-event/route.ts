@@ -175,7 +175,9 @@ export async function POST(request: Request) {
       let notifications: unknown[] = [];
       const policy = getAdminNotificationPolicy();
       const shouldNotify =
-        isSignIn && (isFirstRegistration || policy === 'every_login') && !authorized.isProtectedAdmin;
+        isSignIn &&
+        (isFirstRegistration || authorized.approvalStatus === 'pending_review' || policy === 'every_login') &&
+        !authorized.isProtectedAdmin;
 
       if (shouldNotify) {
         const origin = new URL(request.url).origin;
@@ -186,7 +188,10 @@ export async function POST(request: Request) {
           userName: displayName,
           userEmail: verified.email || 'Unavailable',
           authProvider: authorized.provider,
-          role: profileRecord.role,
+          role:
+            profileRecord.approvalStatus === 'pending_review'
+              ? 'Pending role assignment (Owner / Executive / Staff / Teacher / Parent)'
+              : profileRecord.role,
           timestampIso: now,
           adminPortalUrl: `${origin}/?module=audit`,
           bucket: isFirstRegistration ? 'first' : now.slice(0, 13),

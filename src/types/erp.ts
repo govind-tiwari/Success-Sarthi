@@ -1,4 +1,13 @@
-export type UserRole = 'visitor' | 'student_parent' | 'teacher' | 'office_staff' | 'staff' | 'admin';
+export type UserRole =
+  | 'owner'
+  | 'executive'
+  | 'staff'
+  | 'teacher'
+  | 'parent'
+  | 'visitor'
+  | 'student_parent'
+  | 'office_staff'
+  | 'admin';
 
 export type ApprovalStatus = 'pending_review' | 'approved' | 'suspended';
 
@@ -53,6 +62,8 @@ export interface StudentRecord {
   achievements: string[];
   marks: { subject: string; score: number; maxScore: number; grade: string }[];
   ownerUid?: string;
+  mustChangePassword?: boolean;
+  passwordChangedAt?: string;
 }
 
 export interface StaffRecord {
