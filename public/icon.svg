@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0F2942"/>
+  <g transform="translate(256 268)">
+    <!-- Open book base -->
+    <path d="M-136 52 L-112 -44 L-12 -18 L-12 78 Z" fill="#FFFFFF"/>
+    <path d="M136 52 L112 -44 L12 -18 L12 78 Z" fill="#FFFFFF"/>
+    <path d="M-148 64 L-12 96 L0 84 L12 96 L148 64 L136 46 L12 74 L0 64 L-12 74 L-136 46 Z" fill="#C99A32"/>
+    <!-- Compass star -->
+    <polygon points="0,-168 24,-70 98,-112 54,-38 148,-16 54,6 98,74 24,36 0,118 -24,36 -98,74 -54,6 -148,-16 -54,-38 -98,-112 -24,-70" fill="#C99A32"/>
+    <polygon points="0,-140 16,-54 0,-18" fill="#FFFFFF"/>
+    <polygon points="0,-18 16,-54 78,-16" fill="#FFFFFF"/>
+    <polygon points="0,-18 -16,18 -78,-16" fill="#FFFFFF"/>
+    <polygon points="0,84 -16,18 0,-18" fill="#FFFFFF"/>
+  </g>
+</svg>

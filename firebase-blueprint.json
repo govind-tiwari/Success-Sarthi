@@ -1,0 +1,179 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and role assignment.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "office_staff", "teacher", "student_parent"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "uid", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "PublicContent": {
+      "title": "PublicContent",
+      "description": "CMS-managed public website banner, catalog, gallery, and notice entries.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "section": { "type": "string", "enum": ["banner", "catalog", "gallery", "notice"] },
+        "title": { "type": "string", "maxLength": 140 },
+        "subtitle": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "maxLength": 60 },
+        "mediaUrl": { "type": "string", "maxLength": 500 },
+        "r2Key": { "type": "string", "maxLength": 240 },
+        "visible": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "consentVerified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "section", "title", "visible", "sortOrder", "updatedAt"]
+    },
+    "AdmissionEnquiry": {
+      "title": "AdmissionEnquiry",
+      "description": "Public admission application and enquiry with R2 document key reference.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "maxLength": 120 },
+        "targetClass": { "type": "string", "maxLength": 40 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "documentKey": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "reviewed", "approved", "converted", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "applicantName", "targetClass", "guardianName", "phone", "status", "createdAt", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class and section configuration with optional capacity and fee structure.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 40 },
+        "section": { "type": "string", "maxLength": 16 },
+        "capacity": { "type": "number" },
+        "teacherName": { "type": "string", "maxLength": 100 },
+        "monthlyFee": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "name", "section", "monthlyFee", "updatedAt"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "Student profile linking login ID, NFC card code, fees, and parental consent.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loginId": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "className": { "type": "string", "maxLength": 40 },
+        "section": { "type": "string", "maxLength": 16 },
+        "rollNo": { "type": "string", "maxLength": 20 },
+        "cardCode": { "type": "string", "maxLength": 40 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianPhone": { "type": "string", "maxLength": 20 },
+        "parentalConsent": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "promoted", "transferred"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "loginId", "name", "className", "section", "guardianName", "guardianPhone", "parentalConsent", "status", "updatedAt"]
+    },
+    "AttendanceEvent": {
+      "title": "AttendanceEvent",
+      "description": "NFC/RFID card tap event or manual attendance adjustment.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cardCode": { "type": "string", "maxLength": 40 },
+        "readerId": { "type": "string", "maxLength": 64 },
+        "personId": { "type": "string", "maxLength": 64 },
+        "personName": { "type": "string", "maxLength": 120 },
+        "personType": { "type": "string", "enum": ["student", "teacher", "unknown"] },
+        "eventType": { "type": "string", "enum": ["tap_in", "tap_out", "duplicate_ignored", "rejected_unknown", "rejected_blocked", "manual_correction"] },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "offlineSynced": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "cardCode", "readerId", "personName", "personType", "eventType", "dateKey", "offlineSynced", "createdAt"]
+    },
+    "FeeBill": {
+      "title": "FeeBill",
+      "description": "Unified fee, book, stationery, and uniform bill with webhook idempotency.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billNumber": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "itemsSummary": { "type": "string", "maxLength": 400 },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "lateFee": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["razorpay", "cashfree", "upi", "cash", "cheque"] },
+        "status": { "type": "string", "enum": ["paid", "pending", "returned", "cancelled"] },
+        "reason": { "type": "string", "maxLength": 240 },
+        "gatewayEventId": { "type": "string", "maxLength": 100 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "billNumber", "studentId", "studentName", "itemsSummary", "subtotal", "discount", "lateFee", "total", "paymentMode", "status", "dateKey", "updatedAt"]
+    },
+    "SchoolSettings": {
+      "title": "SchoolSettings",
+      "description": "Database provider choice, Cloudflare R2 settings, and attendance cutoff rules.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "maxLength": 120 },
+        "dbProvider": { "type": "string", "enum": ["firebase", "aws-amplify", "postgres-rest"] },
+        "r2BucketName": { "type": "string", "maxLength": 80 },
+        "r2PublicBaseUrl": { "type": "string", "maxLength": 240 },
+        "cutoffTime": { "type": "string", "maxLength": 16 },
+        "schoolGstin": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "schoolName", "dbProvider", "cutoffTime", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only audit trail for marks, fees, attendance, and inventory changes.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "actorUid", "actorName", "action", "entityType", "entityId", "reason", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User role and profile document." },
+    "/public_content/{itemId}": { "schema": { "$ref": "#/entities/PublicContent" }, "description": "Public website CMS content." },
+    "/admissions/{admissionId}": { "schema": { "$ref": "#/entities/AdmissionEnquiry" }, "description": "Admission enquiries." },
+    "/classes/{classId}": { "schema": { "$ref": "#/entities/SchoolClass" }, "description": "Class and section definitions." },
+    "/students/{studentId}": { "schema": { "$ref": "#/entities/StudentRecord" }, "description": "Student profiles and card links." },
+    "/attendance/{eventId}": { "schema": { "$ref": "#/entities/AttendanceEvent" }, "description": "NFC/RFID tap and attendance records." },
+    "/bills/{billId}": { "schema": { "$ref": "#/entities/FeeBill" }, "description": "Unified billing and fee receipts." },
+    "/settings/{schoolId}": { "schema": { "$ref": "#/entities/SchoolSettings" }, "description": "School database and R2 storage settings." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable ERP audit logs." }
+  }
+}

@@ -1,0 +1,198 @@
+export type UserRole = 'visitor' | 'student_parent' | 'teacher' | 'office_staff' | 'admin';
+
+export type DbProviderId = 'firebase' | 'aws-amplify' | 'postgres-rest';
+
+export type ContentSection = 'banner' | 'catalog' | 'gallery' | 'notice';
+
+export interface PublicContentItem {
+  id: string;
+  schoolId: string;
+  section: ContentSection;
+  title: string;
+  subtitle: string;
+  category: string;
+  mediaUrl: string;
+  r2Key?: string;
+  visible: boolean;
+  sortOrder: number;
+  consentVerified?: boolean;
+  updatedAt: string;
+}
+
+export interface SchoolClass {
+  id: string;
+  schoolId: string;
+  name: string;
+  section: string;
+  capacity: number | null; // null = unlimited per PRD
+  teacherName: string;
+  monthlyFee: number;
+  studentCount: number;
+}
+
+export interface StudentRecord {
+  id: string;
+  schoolId: string;
+  loginId: string;
+  name: string;
+  className: string;
+  section: string;
+  rollNo: string;
+  cardCode: string; // NTAG213 / 13.56 MHz separate from loginId
+  guardianName: string;
+  guardianPhone: string;
+  parentalConsent: boolean;
+  status: 'active' | 'promoted' | 'transferred';
+  feeDue: number;
+  attendancePct: number;
+  lastRemarks: string;
+  achievements: string[];
+  marks: { subject: string; score: number; maxScore: number; grade: string }[];
+  ownerUid?: string;
+}
+
+export interface StaffRecord {
+  id: string;
+  schoolId: string;
+  loginId: string;
+  name: string;
+  role: 'teacher' | 'office_staff';
+  department: string;
+  cardCode: string;
+  phone: string;
+  salary: number;
+  leaveBalance: number;
+  assignedClasses: string[];
+  modules: string[]; // Office staff granular module access
+  leaveRequests: { id: string; date: string; reason: string; status: 'pending' | 'approved' | 'rejected' }[];
+}
+
+export interface AdmissionRecord {
+  id: string;
+  schoolId: string;
+  applicantName: string;
+  targetClass: string;
+  guardianName: string;
+  phone: string;
+  email: string;
+  notes: string;
+  documentKey?: string;
+  documentName?: string;
+  status: 'pending' | 'reviewed' | 'approved' | 'converted' | 'rejected';
+  createdAt: string;
+}
+
+export interface CardReaderDevice {
+  id: string;
+  name: string;
+  deviceCode: string;
+  gate: string;
+  kind: 'nfc-reader' | 'android-phone';
+  approved: boolean;
+  lastSeen: string;
+}
+
+export interface AttendanceEvent {
+  id: string;
+  schoolId: string;
+  cardCode: string;
+  readerId: string;
+  personId: string;
+  personName: string;
+  personType: 'student' | 'teacher' | 'unknown';
+  eventType: 'tap_in' | 'tap_out' | 'duplicate_ignored' | 'rejected_unknown' | 'rejected_blocked' | 'manual_correction';
+  timestampMs: number;
+  dateKey: string;
+  reason?: string;
+  offlineSynced: boolean;
+  parentAlertSent?: boolean;
+}
+
+export interface InventoryItem {
+  id: string;
+  schoolId: string;
+  kind: 'book_set' | 'book' | 'stationery' | 'uniform' | 'library_book' | 'asset';
+  sku: string;
+  title: string;
+  classTag: string;
+  price: number;
+  stock: number;
+  issuedTo?: string;
+  dueDate?: string;
+  fineAmount?: number;
+}
+
+export interface FeeBill {
+  id: string;
+  schoolId: string;
+  billNumber: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  items: { label: string; qty: number; price: number; sku?: string }[];
+  subtotal: number;
+  discount: number;
+  lateFee: number;
+  total: number;
+  paymentMode: 'razorpay' | 'cashfree' | 'upi' | 'cash' | 'cheque';
+  status: 'paid' | 'pending' | 'returned' | 'cancelled';
+  reason?: string;
+  gatewayEventId?: string;
+  dateKey: string;
+  createdAt: string;
+}
+
+export interface NoticeRecord {
+  id: string;
+  schoolId: string;
+  title: string;
+  body: string;
+  audience: 'everyone' | 'class' | 'section' | 'student';
+  targetValue: string;
+  channel: 'portal_push' | 'whatsapp' | 'both';
+  templateName: string;
+  scheduledAt: string;
+  status: 'sent' | 'scheduled';
+  recipientCount: number;
+  optInCount: number;
+}
+
+export interface AcademicItem {
+  id: string;
+  kind: 'homework' | 'timetable' | 'exam';
+  className: string;
+  section: string;
+  subject: string;
+  title: string;
+  dateOrSlot: string;
+  teacherName: string;
+  published: boolean;
+}
+
+export interface HolidayEvent {
+  id: string;
+  title: string;
+  date: string;
+  kind: 'holiday' | 'exam' | 'event';
+}
+
+export interface AuditEntry {
+  id: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface SchoolSettings {
+  schoolId: string;
+  schoolName: string;
+  dbProvider: DbProviderId;
+  r2BucketName: string;
+  r2PublicBaseUrl: string;
+  cutoffTime: string;
+  schoolGstin: string;
+}

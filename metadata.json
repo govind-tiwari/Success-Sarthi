@@ -1,0 +1,6 @@
+{
+  "name": "Success Sarthi",
+  "description": "School website, mobile-first PWA portal, and ERP for Success Sarthi with AWS Amplify Basic hosting/database architecture, Cloudflare R2 media storage, and live Firebase prototype.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

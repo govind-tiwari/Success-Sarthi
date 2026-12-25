@@ -1,0 +1,465 @@
+import React, { useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Bell,
+  BookOpen,
+  Cloud,
+  FileText,
+  Globe,
+  Layers,
+  LayoutDashboard,
+  LogIn,
+  LogOut,
+  Menu,
+  Nfc,
+  Receipt,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
+import { NfcAttendanceModule } from './erp/NfcAttendanceModule';
+import { BillingCounterModule } from './erp/BillingCounterModule';
+import { CmsManagerModule } from './erp/CmsManagerModule';
+import { CloudStorageSettings } from './erp/CloudStorageSettings';
+import { PeopleClassesModule } from './erp/PeopleClassesModule';
+import { OperationsModule } from './erp/OperationsModule';
+import { LayeredSvgStudio } from './LayeredSvgStudio';
+import type {
+  AcademicItem,
+  AdmissionRecord,
+  AttendanceEvent,
+  AuditEntry,
+  CardReaderDevice,
+  FeeBill,
+  HolidayEvent,
+  InventoryItem,
+  NoticeRecord,
+  PublicContentItem,
+  SchoolClass,
+  SchoolSettings,
+  StaffRecord,
+  StudentRecord,
+  UserRole,
+} from '../types/erp';
+
+type ModuleKey =
+  | 'overview'
+  | 'cms'
+  | 'people'
+  | 'attendance'
+  | 'billing'
+  | 'academics'
+  | 'notices'
+  | 'operations'
+  | 'studio'
+  | 'audit'
+  | 'settings';
+
+interface Props {
+  user: User | null;
+  isAdminEmail: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
+  onBackToWebsite: () => void;
+  settings: SchoolSettings;
+  onUpdateSettings: (next: SchoolSettings) => void;
+  content: PublicContentItem[];
+  onUpdateContent: (next: PublicContentItem[]) => void;
+  classes: SchoolClass[];
+  onAddClass: (cls: SchoolClass) => void;
+  students: StudentRecord[];
+  onAddStudents: (records: StudentRecord[]) => void;
+  onUpdateStudentConsent: (id: string, consent: boolean) => void;
+  staff: StaffRecord[];
+  admissions: AdmissionRecord[];
+  onConvertAdmission: (adm: AdmissionRecord) => void;
+  onUpdateAdmissionStatus: (id: string, status: AdmissionRecord['status']) => void;
+  readers: CardReaderDevice[];
+  onToggleReaderApproval: (readerId: string) => void;
+  attendanceEvents: AttendanceEvent[];
+  onRecordAttendance: (evt: AttendanceEvent) => void;
+  inventory: InventoryItem[];
+  bills: FeeBill[];
+  onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
+  onReturnBill: (billId: string, reason: string) => void;
+  notices: NoticeRecord[];
+  onAddNotice: (notice: NoticeRecord) => void;
+  academics: AcademicItem[];
+  onAddAcademic: (item: AcademicItem) => void;
+  holidays: HolidayEvent[];
+  auditLogs: AuditEntry[];
+  onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
+}
+
+const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }>; roles: UserRole[] }[] = [
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'office_staff', 'teacher', 'student_parent'] },
+  { key: 'cms', label: 'Website CMS', icon: FileText, roles: ['admin'] },
+  { key: 'people', label: 'People & Admissions', icon: Users, roles: ['admin', 'office_staff'] },
+  { key: 'attendance', label: 'NFC Attendance', icon: Nfc, roles: ['admin', 'office_staff', 'teacher'] },
+  { key: 'billing', label: 'Billing Counter', icon: Receipt, roles: ['admin', 'office_staff'] },
+  { key: 'academics', label: 'Academics', icon: BookOpen, roles: ['admin', 'teacher', 'student_parent'] },
+  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell, roles: ['admin', 'teacher', 'student_parent'] },
+  { key: 'operations', label: 'Library & Inventory', icon: BookOpen, roles: ['admin', 'office_staff'] },
+  { key: 'studio', label: 'SVG Brand Studio', icon: Layers, roles: ['admin'] },
+  { key: 'audit', label: 'Audit Log', icon: ShieldCheck, roles: ['admin'] },
+  { key: 'settings', label: 'AWS & R2 Config', icon: Cloud, roles: ['admin'] },
+];
+
+export const PortalWorkspace: React.FC<Props> = (props) => {
+  const [roleView, setRoleView] = useState<UserRole>('admin');
+  const [activeKey, setActiveKey] = useState<ModuleKey>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const visibleNav = NAV_ITEMS.filter((n) => n.roles.includes(roleView));
+  const currentModule = visibleNav.some((n) => n.key === activeKey) ? activeKey : 'overview';
+
+  const myStudent = props.students[0];
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayPresent = new Set(
+    props.attendanceEvents.filter((e) => e.dateKey === todayStr && e.eventType === 'tap_in').map((e) => e.personId)
+  ).size;
+  const totalCollected = props.bills.filter((b) => b.status === 'paid').reduce((s, b) => s + b.total, 0);
+  const pendingDues = props.students.reduce((s, st) => s + st.feeDue, 0);
+
+  return (
+    <div className="min-h-screen flex bg-[#F8F9FA] text-[#0F172A]">
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {/* Sidebar */}
+      <aside
+        className={`no-print fixed inset-y-0 left-0 z-50 w-64 flex flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <button
+            type="button"
+            onClick={props.onBackToWebsite}
+            className="font-display text-lg font-semibold text-[#0F2942] whitespace-nowrap cursor-pointer"
+          >
+            {props.settings.schoolName}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="rounded p-1 text-slate-500 lg:hidden"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+          {visibleNav.map((item) => {
+            const Icon = item.icon;
+            const active = currentModule === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setActiveKey(item.key);
+                  setSidebarOpen(false);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-200 p-4 space-y-3">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-500">Preview Role View</label>
+            <select
+              value={roleView}
+              onChange={(e) => {
+                setRoleView(e.target.value as UserRole);
+                setActiveKey('overview');
+              }}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="admin">Admin (Full ERP)</option>
+              <option value="office_staff">Office Staff</option>
+              <option value="teacher">Teacher</option>
+              <option value="student_parent">Student / Parent</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={props.onBackToWebsite}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            View Public Website
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <p className="truncate text-xs text-slate-500">
+              {props.settings.schoolName} <span className="mx-1">/</span>
+              <span className="font-medium text-slate-900">
+                {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton compact />
+            {props.user ? (
+              <div className="flex items-center gap-2">
+                <span className="hidden sm:inline text-xs text-slate-700 max-w-[160px] truncate">
+                  {props.user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={props.onSignOut}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={props.onSignIn}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] whitespace-nowrap cursor-pointer"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Google Sign-In
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
+          {currentModule === 'overview' && roleView === 'student_parent' && myStudent && (
+            <div className="space-y-6">
+              <div className="border-b border-slate-200 pb-4">
+                <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
+                  {myStudent.name} — Parent & Student Portal
+                </h1>
+                <p className="mt-1 text-sm text-slate-600">
+                  {myStudent.className}-{myStudent.section} · Login ID <span className="font-mono">{myStudent.loginId}</span> · Guardian: {myStudent.guardianName}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <p className="text-xs text-slate-500">Attendance</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">{myStudent.attendancePct}%</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <p className="text-xs text-slate-500">Pending Fee Due</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-amber-700">₹{myStudent.feeDue.toLocaleString('en-IN')}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <p className="text-xs text-slate-500">NFC Card Linked</p>
+                  <p className="mt-1 font-mono text-sm font-semibold text-slate-900">{myStudent.cardCode}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <p className="text-xs text-slate-500">Website Photo Consent</p>
+                  <button
+                    type="button"
+                    onClick={() => props.onUpdateStudentConsent(myStudent.id, !myStudent.parentalConsent)}
+                    className="mt-1 text-sm font-semibold text-[#0F2942] underline underline-offset-4 cursor-pointer"
+                  >
+                    {myStudent.parentalConsent ? 'Granted (Tap to revoke)' : 'Private (Tap to grant)'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-white p-6">
+                <h2 className="text-sm font-semibold text-[#0F2942]">Latest Published Marks & Remarks</h2>
+                <p className="mt-1 text-xs text-slate-600">{myStudent.lastRemarks}</p>
+                <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100 text-xs">
+                  {myStudent.marks.map((m) => (
+                    <div key={m.subject} className="flex justify-between py-2.5">
+                      <span className="font-medium text-slate-800">{m.subject}</span>
+                      <span className="font-mono tabular-nums">
+                        {m.score}/{m.maxScore} · Grade {m.grade}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {currentModule === 'overview' && roleView !== 'student_parent' && (
+            <div className="space-y-6">
+              <div className="border-b border-slate-200 pb-4">
+                <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
+                  {props.settings.schoolName} Operations Overview
+                </h1>
+                <p className="mt-1 text-sm text-slate-600">
+                  Active DB: <span className="font-mono text-xs">{props.settings.dbProvider}</span> · Object storage: Cloudflare R2 · Tenant: <span className="font-mono text-xs">{props.settings.schoolId}</span>
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Students Enrolled</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">{props.students.length}</p>
+                  <p className="mt-1 text-xs text-slate-500">{props.classes.length} active classes</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Present Today (NFC)</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-700">{todayPresent}</p>
+                  <p className="mt-1 text-xs text-slate-500">Cut-off {props.settings.cutoffTime}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Collected Billing</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">₹{totalCollected.toLocaleString('en-IN')}</p>
+                  <p className="mt-1 text-xs text-slate-500">Fees + Books + Uniforms</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <p className="text-xs text-slate-500">Pending Dues</p>
+                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-amber-700">₹{pendingDues.toLocaleString('en-IN')}</p>
+                  <p className="mt-1 text-xs text-slate-500">{props.admissions.filter((a) => a.status === 'pending').length} new enquiries</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <h2 className="text-sm font-semibold text-[#0F2942]">Quick Actions</h2>
+                  <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+                    <button type="button" onClick={() => setActiveKey('attendance')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">Open NFC Scanner</p>
+                      <p className="mt-0.5 text-slate-500">Tap student/teacher cards</p>
+                    </button>
+                    <button type="button" onClick={() => setActiveKey('billing')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">Billing Counter</p>
+                      <p className="mt-0.5 text-slate-500">Issue fees & book receipts</p>
+                    </button>
+                    <button type="button" onClick={() => setActiveKey('cms')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">Edit Website CMS</p>
+                      <p className="mt-0.5 text-slate-500">Update banners & notices</p>
+                    </button>
+                    <button type="button" onClick={() => setActiveKey('settings')} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
+                      <p className="font-semibold text-[#0F2942]">AWS & R2 Config</p>
+                      <p className="mt-0.5 text-slate-500">Choose DB & storage target</p>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                  <h2 className="text-sm font-semibold text-[#0F2942]">Recent Audit Activity</h2>
+                  <div className="mt-3 divide-y divide-slate-100 text-xs">
+                    {props.auditLogs.slice(0, 4).map((log) => (
+                      <div key={log.id} className="py-2.5 flex justify-between gap-3">
+                        <div>
+                          <p className="font-medium text-slate-900">{log.action} · {log.entityId}</p>
+                          <p className="text-slate-500">{log.reason}</p>
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">{log.actorName}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {currentModule === 'cms' && (
+            <CmsManagerModule
+              items={props.content}
+              schoolId={props.settings.schoolId}
+              onUpdateItems={props.onUpdateContent}
+              onAddAudit={props.onAddAudit}
+            />
+          )}
+
+          {currentModule === 'people' && (
+            <PeopleClassesModule
+              classes={props.classes}
+              students={props.students}
+              staff={props.staff}
+              admissions={props.admissions}
+              onAddClass={props.onAddClass}
+              onAddStudents={props.onAddStudents}
+              onUpdateStudentConsent={props.onUpdateStudentConsent}
+              onConvertAdmission={props.onConvertAdmission}
+              onUpdateAdmissionStatus={props.onUpdateAdmissionStatus}
+              onAddAudit={props.onAddAudit}
+            />
+          )}
+
+          {currentModule === 'attendance' && (
+            <NfcAttendanceModule
+              students={props.students}
+              staff={props.staff}
+              readers={props.readers}
+              events={props.attendanceEvents}
+              cutoffTime={props.settings.cutoffTime}
+              onToggleReaderApproval={props.onToggleReaderApproval}
+              onRecordEvent={props.onRecordAttendance}
+              onAddAudit={props.onAddAudit}
+            />
+          )}
+
+          {currentModule === 'billing' && (
+            <BillingCounterModule
+              students={props.students}
+              inventory={props.inventory}
+              bills={props.bills}
+              onCreateBill={props.onCreateBill}
+              onReturnBill={props.onReturnBill}
+              onAddAudit={props.onAddAudit}
+            />
+          )}
+
+          {(currentModule === 'academics' || currentModule === 'notices' || currentModule === 'operations' || currentModule === 'audit') && (
+            <OperationsModule
+              section={currentModule}
+              academics={props.academics}
+              notices={props.notices}
+              inventory={props.inventory}
+              holidays={props.holidays}
+              staff={props.staff}
+              students={props.students}
+              auditLogs={props.auditLogs}
+              onAddAcademic={props.onAddAcademic}
+              onAddNotice={props.onAddNotice}
+              onAddAudit={props.onAddAudit}
+            />
+          )}
+
+          {currentModule === 'studio' && <LayeredSvgStudio schoolId={props.settings.schoolId} />}
+
+          {currentModule === 'settings' && (
+            <CloudStorageSettings
+              settings={props.settings}
+              isAdminSignedIn={Boolean(props.user && props.isAdminEmail)}
+              onUpdateSettings={props.onUpdateSettings}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+};
