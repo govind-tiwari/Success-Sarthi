@@ -2,6 +2,12 @@
 
 import { getPublicEnvironment } from '@/lib/config/environment';
 import { getAwsPublicConfig } from './config';
+import {
+  getFirebaseCurrentUser,
+  onFirebaseAuthChange,
+  signInWithFirebaseGoogle,
+  signOutFromFirebase,
+} from '../firebase/auth';
 import type {
   AllocatedStudentId,
   AppUser,
@@ -45,10 +51,14 @@ import { formatStudentId } from '@/lib/erpHelpers';
  */
 export class AwsBackendAdapter implements BackendAdapter {
   readonly kind = 'aws' as const;
-  readonly displayName = 'AWS Amplify Gen 2 (Cognito + AppSync/DynamoDB + S3 — Production)';
+  readonly displayName = 'AWS Amplify Data (AppSync/DynamoDB + Firebase Auth — Production)';
 
   private get schoolId() {
     return getPublicEnvironment().schoolId;
+  }
+
+  private get useFirebaseAuth() {
+    return getPublicEnvironment().authProvider === 'firebase';
   }
 
   private assertConfigured() {
@@ -62,20 +72,32 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async getCurrentUser(): Promise<AppUser | null> {
+    if (this.useFirebaseAuth) {
+      return getFirebaseCurrentUser();
+    }
     return null;
   }
 
   onAuthChange(callback: (user: AppUser | null) => void): () => void {
+    if (this.useFirebaseAuth) {
+      return onFirebaseAuthChange(callback);
+    }
     callback(null);
     return () => {};
   }
 
   async signIn(): Promise<AppUser | null> {
+    if (this.useFirebaseAuth) {
+      return signInWithFirebaseGoogle();
+    }
     this.assertConfigured();
     throw new Error('Connect Amazon Cognito Hosted UI or Amplify Auth after AWS account activation completes.');
   }
 
   async signOut(): Promise<void> {
+    if (this.useFirebaseAuth) {
+      return signOutFromFirebase();
+    }
     // No-op until Cognito session is active.
   }
 

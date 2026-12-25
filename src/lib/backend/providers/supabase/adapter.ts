@@ -2,6 +2,7 @@
 
 import { getPublicEnvironment } from '@/lib/config/environment';
 import {
+  getFirebaseAuthHeaders,
   getFirebaseCurrentUser,
   onFirebaseAuthChange,
   signInWithFirebaseGoogle,
@@ -66,7 +67,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   private get useFirebaseAuth() {
     const env = getPublicEnvironment();
-    return env.appEnv !== 'production' && env.authProvider === 'firebase';
+    return env.appEnv !== 'production' && env.authProvider !== 'supabase';
   }
 
   async getCurrentUser(): Promise<AppUser | null> {
@@ -173,6 +174,21 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async loadSchoolSettings(): Promise<SchoolSettings> {
+    if (this.useFirebaseAuth) {
+      try {
+        const res = await fetch(
+          `/api/uat/erp?collection=settings&schoolId=${encodeURIComponent(this.schoolId)}`,
+          { cache: 'no-store' }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { settings?: SchoolSettings };
+          if (data.settings) return data.settings;
+        }
+      } catch {
+        // fall through to browser client or default seed
+      }
+      return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
+    }
     const supabase = getSupabaseBrowserClient();
     const { data, error } = await supabase
       .from('school_settings')
@@ -199,6 +215,34 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async loadAllErpData(): Promise<ErpSnapshot> {
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch(
+        `/api/uat/erp?schoolId=${encodeURIComponent(this.schoolId)}`,
+        { headers, cache: 'no-store' }
+      );
+      if (res.ok) {
+        return (await res.json()) as ErpSnapshot;
+      }
+      return {
+        settings: { ...INITIAL_SETTINGS, schoolId: this.schoolId },
+        content: INITIAL_CONTENT,
+        classes: INITIAL_CLASSES,
+        students: INITIAL_STUDENTS,
+        staff: INITIAL_STAFF,
+        admissions: INITIAL_ADMISSIONS,
+        readers: INITIAL_READERS,
+        attendance: INITIAL_ATTENDANCE,
+        inventory: INITIAL_INVENTORY,
+        bills: INITIAL_BILLS,
+        notices: INITIAL_NOTICES,
+        academics: INITIAL_ACADEMICS,
+        holidays: INITIAL_HOLIDAYS,
+        audit_logs: INITIAL_AUDIT,
+        users: [],
+      };
+    }
+
     const supabase = getSupabaseBrowserClient();
     const settings = await this.loadSchoolSettings();
     const { data: rows, error } = await supabase
@@ -242,6 +286,15 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async loadVisiblePublicContent(): Promise<PublicContentItem[]> {
+    if (this.useFirebaseAuth) {
+      const res = await fetch(
+        `/api/uat/erp?collection=content&schoolId=${encodeURIComponent(this.schoolId)}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) return [];
+      const data = (await res.json().catch(() => null)) as { items?: PublicContentItem[] } | null;
+      return Array.isArray(data?.items) ? data.items : [];
+    }
     const supabase = getSupabaseBrowserClient();
     const { data, error } = await supabase
       .from('school_content')
@@ -271,6 +324,20 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   async saveAdmissionEnquiry(
     enquiry: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>
   ): Promise<SaveAdmissionResult> {
+    if (this.useFirebaseAuth) {
+      const res = await fetch('/api/uat/erp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submitAdmission',
+          schoolId: this.schoolId,
+          enquiry,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { id?: string; storedIn?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || 'Failed to submit admission enquiry to Supabase.');
+      return { id: String(data.id), storedIn: data.storedIn || 'Supabase PostgreSQL (UAT)' };
+    }
     const supabase = getSupabaseBrowserClient();
     const id = `adm_${Date.now()}`;
     const createdAt = new Date().toISOString().slice(0, 10);
@@ -313,6 +380,23 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          schoolId: this.schoolId,
+          collection: 'settings',
+          settings,
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Failed to save settings to Supabase.');
+      }
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     const { error } = await supabase.from('school_settings').upsert({
       school_id: settings.schoolId,
@@ -331,6 +415,23 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async appendAuditLog(entry: AuditLogInput): Promise<void> {
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'appendAudit',
+          schoolId: this.schoolId,
+          audit: entry,
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Failed to append audit log to Supabase.');
+      }
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     const id = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const { error } = await supabase.from('audit_logs').insert({
@@ -431,6 +532,19 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     records: T[]
   ): Promise<void> {
     if (!records.length) return;
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ schoolId: this.schoolId, collection, records }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || `Failed to save ${collection} to Supabase.`);
+      }
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     const now = new Date().toISOString();
     const payloadRows = records.map((rec) => ({
@@ -487,6 +601,18 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch(
+        `/api/uat/erp?schoolId=${encodeURIComponent(this.schoolId)}&collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
+        { method: 'DELETE', headers }
+      );
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || `Failed to delete ${collection} record from Supabase.`);
+      }
+      return;
+    }
     const supabase = getSupabaseBrowserClient();
     const { error } = await supabase
       .from('erp_records')
@@ -514,6 +640,23 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+    if (this.useFirebaseAuth) {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'allocateStudentId',
+          schoolId: this.schoolId,
+          currentSettings,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { studentId?: string; nextSeq?: number; error?: string };
+      if (res.ok && data.studentId) {
+        return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
+      }
+      throw new Error(data.error || 'Failed to allocate next student ID from Supabase.');
+    }
     const supabase = getSupabaseBrowserClient();
     // Try atomic PostgreSQL RPC first
     const { data, error } = await supabase.rpc('next_student_id', {

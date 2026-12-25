@@ -91,12 +91,24 @@ test('Storage resolution blocks supabase-storage in Production', () => {
   }
 });
 
-test('Auth resolution allows Firebase in UAT but blocks it in Production', () => {
+test('Auth resolution uses Firebase by default in UAT and Production while blocking cross-env providers', () => {
   const prev = process.env.NEXT_PUBLIC_AUTH_PROVIDER;
   try {
+    delete process.env.NEXT_PUBLIC_AUTH_PROVIDER;
+    assert.equal(resolveAuthProvider('uat', 'supabase'), 'firebase');
+    assert.equal(resolveAuthProvider('production', 'aws'), 'firebase');
+
     process.env.NEXT_PUBLIC_AUTH_PROVIDER = 'firebase';
     assert.equal(resolveAuthProvider('uat', 'supabase'), 'firebase');
-    assert.throws(() => resolveAuthProvider('production', 'aws'), /cannot use auth provider "firebase"/i);
+    assert.equal(resolveAuthProvider('production', 'aws'), 'firebase');
+
+    process.env.NEXT_PUBLIC_AUTH_PROVIDER = 'cognito';
+    assert.equal(resolveAuthProvider('production', 'aws'), 'cognito');
+    assert.throws(() => resolveAuthProvider('uat', 'supabase'), /cannot use auth provider "cognito"/i);
+
+    process.env.NEXT_PUBLIC_AUTH_PROVIDER = 'supabase';
+    assert.equal(resolveAuthProvider('uat', 'supabase'), 'supabase');
+    assert.throws(() => resolveAuthProvider('production', 'aws'), /cannot use auth provider "supabase"/i);
   } finally {
     if (prev === undefined) delete process.env.NEXT_PUBLIC_AUTH_PROVIDER;
     else process.env.NEXT_PUBLIC_AUTH_PROVIDER = prev;

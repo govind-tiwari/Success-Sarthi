@@ -178,9 +178,36 @@ export default function App() {
       });
   };
 
-  // Hydrate full ERP state from the active backend adapter once on mount
+  // Hydrate full ERP state from the active backend adapter on mount and after sign-in
   useEffect(() => {
     let active = true;
+    const hydrateSnapshot = () => {
+      loadAllErpData()
+        .then((snap) => {
+          if (!active) return;
+          setSettings(snap.settings);
+          setContent(snap.content);
+          setClasses(snap.classes);
+          setStudents(snap.students);
+          setStaff(snap.staff);
+          setAdmissions(snap.admissions);
+          setReaders(snap.readers);
+          setAttendanceEvents(snap.attendance);
+          setInventory(snap.inventory);
+          setBills(snap.bills);
+          setNotices(snap.notices);
+          setAcademics(snap.academics);
+          setHolidays(snap.holidays);
+          setAuditLogs(snap.audit_logs);
+          setUsers(snap.users ?? []);
+          setHydrated(true);
+        })
+        .catch((err) => {
+          console.warn('Hydration warning, falling back to seed state:', err);
+          if (active) setHydrated(true);
+        });
+    };
+
     let unsubscribe = () => {};
     try {
       unsubscribe = adapter.onAuthChange((currentUser) => {
@@ -193,36 +220,14 @@ export default function App() {
         if (syncedUserRef.current !== currentUser.id) {
           syncedUserRef.current = currentUser.id;
           syncSignedInUser(currentUser, true);
+          hydrateSnapshot();
         }
       });
     } catch (error) {
       console.warn('Backend auth listener unavailable in current setup:', error);
     }
 
-    loadAllErpData()
-      .then((snap) => {
-        if (!active) return;
-        setSettings(snap.settings);
-        setContent(snap.content);
-        setClasses(snap.classes);
-        setStudents(snap.students);
-        setStaff(snap.staff);
-        setAdmissions(snap.admissions);
-        setReaders(snap.readers);
-        setAttendanceEvents(snap.attendance);
-        setInventory(snap.inventory);
-        setBills(snap.bills);
-        setNotices(snap.notices);
-        setAcademics(snap.academics);
-        setHolidays(snap.holidays);
-        setAuditLogs(snap.audit_logs);
-        setUsers(snap.users ?? []);
-        setHydrated(true);
-      })
-      .catch((err) => {
-        console.warn('Hydration warning, falling back to seed state:', err);
-        if (active) setHydrated(true);
-      });
+    hydrateSnapshot();
 
     return () => {
       active = false;

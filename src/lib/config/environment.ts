@@ -128,20 +128,30 @@ export function assertEnvironmentIsolation(env: NodeJS.ProcessEnv = process.env)
   return { appEnv, backendProvider: resolveBackendProvider(appEnv), warnings };
 }
 
-export function resolveAuthProvider(appEnv: AppEnvironment, backendProvider: BackendProviderKind): AuthProviderKind {
+export function resolveAuthProvider(appEnv: AppEnvironment, _backendProvider: BackendProviderKind): AuthProviderKind {
   const explicit = (process.env.NEXT_PUBLIC_AUTH_PROVIDER ?? process.env.AUTH_PROVIDER ?? '').trim().toLowerCase();
   if (appEnv === 'production') {
-    if (explicit === 'firebase' || explicit === 'supabase' || explicit === 'local') {
+    if (explicit === 'supabase' || explicit === 'local') {
       throw new Error(
-        `[Environment Isolation Error] Production cannot use auth provider "${explicit}". Production must use "cognito".`
+        `[Environment Isolation Error] Production cannot use auth provider "${explicit}". Production must use "firebase" or "cognito".`
       );
     }
-    return 'cognito';
+    if (explicit === 'cognito') return 'cognito';
+    return 'firebase';
   }
-  if (explicit === 'firebase' || explicit === 'supabase' || explicit === 'local') {
+  if (appEnv === 'uat') {
+    if (explicit === 'cognito' || explicit === 'local') {
+      throw new Error(
+        `[Environment Isolation Error] UAT cannot use auth provider "${explicit}". UAT must use "firebase" or "supabase".`
+      );
+    }
+    if (explicit === 'supabase') return 'supabase';
+    return 'firebase';
+  }
+  if (explicit === 'firebase' || explicit === 'supabase' || explicit === 'cognito' || explicit === 'local') {
     return explicit;
   }
-  return backendProvider === 'supabase' ? 'supabase' : backendProvider === 'aws' ? 'cognito' : 'local';
+  return 'firebase';
 }
 
 export function getPublicEnvironment(): PublicEnvironmentConfig {

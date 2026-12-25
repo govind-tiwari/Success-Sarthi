@@ -92,6 +92,22 @@ export async function signInWithFirebaseGoogle(): Promise<AppUser | null> {
   }
 }
 
+export async function getFirebaseIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return null;
+  }
+}
+
+export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getFirebaseIdToken();
+  return token
+    ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+    : { 'Content-Type': 'application/json' };
+}
+
 export async function signOutFromFirebase(): Promise<void> {
   await signOut(auth);
 }

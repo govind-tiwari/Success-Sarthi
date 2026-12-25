@@ -15,6 +15,7 @@ const ALLOWED_COLLECTIONS = new Set([
   'academics',
   'holidays',
   'audit_logs',
+  'users',
   'settings',
 ]);
 

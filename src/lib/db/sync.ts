@@ -1,6 +1,7 @@
 'use client';
 
 import type { AppUser, UserActivityInput } from '@/lib/backend/types';
+import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
 
 /**
  * Mirrors authenticated user profiles and activity events to the active main DB
@@ -13,9 +14,10 @@ export async function mirrorUserProfileToServer(
   isSignIn: boolean
 ): Promise<string[]> {
   try {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/sync/user-event', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         kind: 'profile',
         schoolId,
@@ -43,9 +45,10 @@ export async function mirrorActivityToServer(
   activity: UserActivityInput
 ): Promise<string[]> {
   try {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/sync/user-event', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         kind: 'activity',
         schoolId,
