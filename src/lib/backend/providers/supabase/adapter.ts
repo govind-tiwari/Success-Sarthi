@@ -42,12 +42,17 @@ import {
 import { formatStudentId } from '@/lib/erpHelpers';
 import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
-function mapSupabaseRole(raw?: string): AppUser['role'] {
+const BOOTSTRAPPED_ADMIN_EMAIL = 'Govindtiwari1998@gmail.com';
+
+function mapSupabaseRole(raw?: string, email?: string | null, emailVerified?: boolean): AppUser['role'] {
   const value = (raw ?? '').toLowerCase();
   if (value === 'admin') return 'admin';
   if (value === 'office_staff') return 'office_staff';
   if (value === 'teacher') return 'teacher';
   if (value === 'student_parent') return 'student_parent';
+  if (email && emailVerified && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    return 'admin';
+  }
   return 'visitor';
 }
 
@@ -77,7 +82,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       email: u.email ?? null,
       displayName: (u.user_metadata?.full_name as string) || u.email || 'UAT User',
       emailVerified: Boolean(u.email_confirmed_at),
-      role: mapSupabaseRole((u.app_metadata?.role as string) || (u.user_metadata?.role as string)),
+      role: mapSupabaseRole(
+        (u.app_metadata?.role as string) || (u.user_metadata?.role as string),
+        u.email ?? null,
+        Boolean(u.email_confirmed_at)
+      ),
       provider: 'supabase',
     };
   }
@@ -98,7 +107,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
         email: u.email ?? null,
         displayName: (u.user_metadata?.full_name as string) || u.email || 'UAT User',
         emailVerified: Boolean(u.email_confirmed_at),
-        role: mapSupabaseRole((u.app_metadata?.role as string) || (u.user_metadata?.role as string)),
+        role: mapSupabaseRole(
+          (u.app_metadata?.role as string) || (u.user_metadata?.role as string),
+          u.email ?? null,
+          Boolean(u.email_confirmed_at)
+        ),
         provider: 'supabase',
       });
     });
@@ -119,7 +132,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
         email: u.email ?? null,
         displayName: (u.user_metadata?.full_name as string) || u.email || 'UAT User',
         emailVerified: Boolean(u.email_confirmed_at),
-        role: mapSupabaseRole((u.app_metadata?.role as string) || (u.user_metadata?.role as string)),
+        role: mapSupabaseRole(
+          (u.app_metadata?.role as string) || (u.user_metadata?.role as string),
+          u.email ?? null,
+          Boolean(u.email_confirmed_at)
+        ),
         provider: 'supabase',
       };
     }
@@ -363,7 +380,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     const supabase = getSupabaseBrowserClient();
     const { error } = await supabase.rpc('upsert_user_profile', {
       p_school_id: this.schoolId,
-      p_id: user.id,
+      p_user_id: user.id,
       p_email: user.email,
       p_display_name: user.displayName || user.email || 'UAT User',
       p_email_verified: Boolean(user.emailVerified),

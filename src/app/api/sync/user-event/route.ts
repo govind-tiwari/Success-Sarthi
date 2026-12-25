@@ -114,7 +114,7 @@ export async function POST(request: Request) {
       };
 
       // Always mirror into unified erp_records as well (if table exists)
-      await supabase
+      const erpRes = await supabase
         .from('erp_records')
         .upsert(
           {
@@ -125,8 +125,14 @@ export async function POST(request: Request) {
             updated_at: now,
           },
           { onConflict: 'school_id,collection,id' }
-        )
-        .then(() => {});
+        );
+
+      if (rpcRes.error && erpRes.error) {
+        return NextResponse.json(
+          { ok: false, syncedTo: [], error: rpcRes.error.message },
+          { status: 500 }
+        );
+      }
 
       return NextResponse.json({
         ok: true,
