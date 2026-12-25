@@ -135,16 +135,16 @@ interface Props {
 }
 
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }>; roles: UserRole[] }[] = [
-  { key: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'office_staff', 'teacher', 'student_parent'] },
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard, roles: ['admin', 'staff', 'office_staff', 'teacher', 'student_parent'] },
   { key: 'cms', label: 'Website CMS', icon: FileText, roles: ['admin'] },
-  { key: 'people', label: 'People & Admissions', icon: Users, roles: ['admin', 'office_staff'] },
-  { key: 'attendance', label: 'NFC Attendance', icon: Nfc, roles: ['admin', 'office_staff', 'teacher'] },
-  { key: 'billing', label: 'Billing Counter', icon: Receipt, roles: ['admin', 'office_staff'] },
-  { key: 'academics', label: 'Academics', icon: BookOpen, roles: ['admin', 'teacher', 'student_parent'] },
-  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell, roles: ['admin', 'teacher', 'student_parent'] },
-  { key: 'operations', label: 'Library & Inventory', icon: BookOpen, roles: ['admin', 'office_staff'] },
+  { key: 'people', label: 'People & Admissions', icon: Users, roles: ['admin', 'staff', 'office_staff'] },
+  { key: 'attendance', label: 'NFC Attendance', icon: Nfc, roles: ['admin', 'staff', 'office_staff', 'teacher'] },
+  { key: 'billing', label: 'Billing Counter', icon: Receipt, roles: ['admin', 'staff', 'office_staff'] },
+  { key: 'academics', label: 'Academics', icon: BookOpen, roles: ['admin', 'staff', 'teacher', 'student_parent'] },
+  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell, roles: ['admin', 'staff', 'teacher', 'student_parent'] },
+  { key: 'operations', label: 'Library & Inventory', icon: BookOpen, roles: ['admin', 'staff', 'office_staff'] },
   { key: 'studio', label: 'SVG Brand Studio', icon: Layers, roles: ['admin'] },
-  { key: 'audit', label: 'Audit Log', icon: ShieldCheck, roles: ['admin'] },
+  { key: 'audit', label: 'Users, Audit & Alerts', icon: ShieldCheck, roles: ['admin'] },
   { key: 'settings', label: 'DB, ID & R2 Config', icon: Cloud, roles: ['admin'] },
 ];
 
@@ -234,6 +234,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             >
               <option value="admin">Admin (Full ERP)</option>
+              <option value="staff">Staff (Default Role)</option>
               <option value="office_staff">Office Staff</option>
               <option value="teacher">Teacher</option>
               <option value="student_parent">Student / Parent</option>
@@ -529,6 +530,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           {(currentModule === 'academics' || currentModule === 'notices' || currentModule === 'operations' || currentModule === 'audit') && (
             <OperationsModule
               section={currentModule}
+              schoolId={props.settings.schoolId}
+              currentUserRole={props.user?.role ?? null}
               academics={props.academics}
               notices={props.notices}
               inventory={props.inventory}

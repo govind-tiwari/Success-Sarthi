@@ -13,7 +13,8 @@ export interface AppUser {
   email: string | null;
   displayName: string | null;
   emailVerified: boolean;
-  role: 'admin' | 'office_staff' | 'teacher' | 'student_parent' | 'visitor';
+  role: 'admin' | 'staff' | 'office_staff' | 'teacher' | 'student_parent' | 'visitor';
+  approvalStatus?: 'pending_review' | 'approved' | 'suspended';
   provider: AuthProviderKind | BackendProviderKind;
 }
 

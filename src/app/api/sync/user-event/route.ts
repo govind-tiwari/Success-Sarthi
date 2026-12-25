@@ -1,25 +1,23 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import {
+  getAdminNotificationPolicy,
+  getServerSupabaseForUat,
+  recordAccountAudit,
+  resolveAuthorizedUser,
+  verifyFirebaseBearerToken,
+} from '@/lib/server/auth';
+import { enqueueAndSendAdminNotification } from '@/lib/server/notifications';
 
 interface SyncPayload {
   kind: 'profile' | 'activity';
   schoolId?: string;
   user?: {
-    id: string;
-    email?: string | null;
+    id?: string;
     displayName?: string | null;
-    emailVerified?: boolean;
-    role?: string;
-    provider?: string;
     isSignIn?: boolean;
   };
   activity?: {
-    actorUid: string;
-    actorEmail?: string | null;
-    actorName: string;
-    actorRole?: string;
-    authProvider?: string;
     eventType: string;
     moduleKey?: string;
     action: string;
@@ -28,9 +26,6 @@ interface SyncPayload {
     reason?: string;
   };
 }
-
-const VALID_ROLES = new Set(['admin', 'office_staff', 'teacher', 'student_parent', 'visitor']);
-const VALID_AUTH_PROVIDERS = new Set(['firebase', 'supabase', 'cognito', 'local']);
 
 export async function POST(request: Request) {
   const appEnv = resolveAppEnvironment();
@@ -57,75 +52,102 @@ export async function POST(request: Request) {
     );
   }
 
-  // UAT / Development: mirror authenticated profile + events to Supabase if configured
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    return NextResponse.json({
-      ok: true,
-      syncedTo: ['local'],
-      message: 'Supabase server credentials not set in this environment; saved in active local DB.',
-    });
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) {
+    // In local dev without Supabase service role configured, return honest local-only status
+    if (appEnv === 'development' && !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      return NextResponse.json({
+        ok: true,
+        syncedTo: ['local'],
+        message: 'Supabase server credentials not set in this environment; saved in active local DB.',
+      });
+    }
+    return errorResponse!;
   }
 
-  const supabase = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  // Strictly verify identity from Bearer token — NEVER trust client-submitted user_id or role
+  const verified = await verifyFirebaseBearerToken(request);
+  if (!verified) {
+    return NextResponse.json(
+      { ok: false, syncedTo: [], error: 'Valid Firebase ID token required for user sync.' },
+      { status: 401 }
+    );
+  }
 
+  const authorized = await resolveAuthorizedUser(supabase, verified, schoolId);
   const now = new Date().toISOString();
 
   try {
     if (body.kind === 'profile') {
-      const u = body.user;
-      if (!u?.id) {
-        return NextResponse.json({ error: 'Missing user.id for profile sync.' }, { status: 400 });
-      }
-      const safeRole = VALID_ROLES.has(String(u.role || '').toLowerCase())
-        ? String(u.role).toLowerCase()
-        : 'student_parent';
-      const safeProvider = VALID_AUTH_PROVIDERS.has(String(u.provider || '').toLowerCase())
-        ? String(u.provider).toLowerCase()
-        : 'firebase';
-      const isSignIn = Boolean(u.isSignIn ?? true);
+      const isSignIn = Boolean(body.user?.isSignIn ?? true);
+      const displayName = (body.user?.displayName || verified.displayName || verified.email || 'User').slice(0, 120);
 
-      // Prefer atomic RPC from migration 0003; fallback cleanly if only 0002 is applied
+      // Check whether profile already existed before upsert
+      const existingCheck = await supabase
+        .from('user_profiles')
+        .select('user_id, role, login_count')
+        .eq('school_id', schoolId)
+        .eq('user_id', authorized.internalUserId)
+        .maybeSingle();
+
+      const isFirstRegistration = !existingCheck.data;
+
       const rpcRes = await supabase.rpc('upsert_user_profile', {
         p_school_id: schoolId,
-        p_user_id: u.id.slice(0, 128),
-        p_email: u.email ? u.email.slice(0, 160) : null,
-        p_display_name: (u.displayName || u.email || 'User').slice(0, 120),
-        p_email_verified: Boolean(u.emailVerified),
-        p_role: safeRole,
-        p_auth_provider: safeProvider,
+        p_user_id: authorized.internalUserId,
+        p_email: verified.email ? verified.email.slice(0, 160) : null,
+        p_display_name: displayName,
+        p_email_verified: verified.emailVerified,
+        p_role: authorized.role,
+        p_auth_provider: authorized.provider,
         p_is_sign_in: isSignIn,
       });
 
+      // Mirror verified identity into multi-provider linking table (prevents duplicate accounts)
+      await supabase
+        .from('user_auth_identities')
+        .upsert(
+          {
+            school_id: schoolId,
+            user_id: authorized.internalUserId,
+            provider: authorized.provider,
+            provider_subject: verified.uid,
+            email: verified.email ? verified.email.slice(0, 160) : null,
+            email_verified: verified.emailVerified,
+            last_used_at: now,
+          },
+          { onConflict: 'school_id,provider,provider_subject' }
+        )
+        .then(() => {});
+
       const profileRecord = {
-        id: u.id.slice(0, 128),
+        id: authorized.internalUserId,
         schoolId,
-        email: u.email ? u.email.slice(0, 160) : null,
-        displayName: (u.displayName || u.email || 'User').slice(0, 120),
-        emailVerified: Boolean(u.emailVerified),
-        role: safeRole,
-        authProvider: safeProvider,
+        email: verified.email,
+        displayName,
+        emailVerified: verified.emailVerified,
+        role: String((rpcRes.data as { role?: string } | null)?.role || authorized.role),
+        approvalStatus: String(
+          (rpcRes.data as { approval_status?: string } | null)?.approval_status || authorized.approvalStatus
+        ),
+        isProtectedAdmin: Boolean(
+          (rpcRes.data as { is_protected_admin?: boolean } | null)?.is_protected_admin ?? authorized.isProtectedAdmin
+        ),
+        authProvider: authorized.provider,
         loginCount: Number((rpcRes.data as { login_count?: number } | null)?.login_count ?? 1),
         lastLoginAt: now,
       };
 
-      // Always mirror into unified erp_records as well (if table exists)
-      const erpRes = await supabase
-        .from('erp_records')
-        .upsert(
-          {
-            school_id: schoolId,
-            collection: 'users',
-            id: profileRecord.id,
-            data: profileRecord,
-            updated_at: now,
-          },
-          { onConflict: 'school_id,collection,id' }
-        );
+      const erpRes = await supabase.from('erp_records').upsert(
+        {
+          school_id: schoolId,
+          collection: 'users',
+          id: profileRecord.id,
+          data: profileRecord,
+          updated_at: now,
+        },
+        { onConflict: 'school_id,collection,id' }
+      );
 
       if (rpcRes.error && erpRes.error) {
         return NextResponse.json(
@@ -134,56 +156,87 @@ export async function POST(request: Request) {
         );
       }
 
+      // Record immutable account audit event (never stores tokens or passwords)
+      await recordAccountAudit(supabase, {
+        schoolId,
+        actorUid: authorized.internalUserId,
+        actorEmail: verified.email,
+        targetUid: authorized.internalUserId,
+        targetEmail: verified.email,
+        action: isFirstRegistration ? 'user_created' : isSignIn ? 'login_succeeded' : 'identity_linked',
+        newValue: {
+          role: profileRecord.role,
+          approvalStatus: profileRecord.approvalStatus,
+          authProvider: authorized.provider,
+        },
+      });
+
+      // Dispatch admin notification safely (NEVER breaks or rolls back sign-in!)
+      let notifications: unknown[] = [];
+      const policy = getAdminNotificationPolicy();
+      const shouldNotify =
+        isSignIn && (isFirstRegistration || policy === 'every_login') && !authorized.isProtectedAdmin;
+
+      if (shouldNotify) {
+        const origin = new URL(request.url).origin;
+        notifications = await enqueueAndSendAdminNotification(supabase, {
+          schoolId,
+          targetUid: authorized.internalUserId,
+          eventType: isFirstRegistration ? 'first_authenticated' : 'login_succeeded',
+          userName: displayName,
+          userEmail: verified.email || 'Unavailable',
+          authProvider: authorized.provider,
+          role: profileRecord.role,
+          timestampIso: now,
+          adminPortalUrl: `${origin}/?module=audit`,
+          bucket: isFirstRegistration ? 'first' : now.slice(0, 13),
+        }).catch(() => []);
+      }
+
       return NextResponse.json({
         ok: true,
         syncedTo: ['supabase'],
         profile: profileRecord,
+        notifications,
       });
     }
 
-    // Activity / click / audit event sync
+    // Activity / click / audit event sync — actor derived strictly from verified token
     const act = body.activity;
-    if (!act?.action || !act.actorUid) {
-      return NextResponse.json({ error: 'Missing activity actorUid/action.' }, { status: 400 });
+    if (!act?.action) {
+      return NextResponse.json({ error: 'Missing activity action.' }, { status: 400 });
     }
     const id = `act_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    const safeRole = VALID_ROLES.has(String(act.actorRole || '').toLowerCase())
-      ? String(act.actorRole).toLowerCase()
-      : 'visitor';
-    const safeProvider = VALID_AUTH_PROVIDERS.has(String(act.authProvider || '').toLowerCase())
-      ? String(act.authProvider).toLowerCase()
-      : 'firebase';
 
     const { error: actErr } = await supabase.from('user_activity_logs').insert({
       id,
       school_id: schoolId,
-      actor_uid: act.actorUid.slice(0, 128),
-      actor_email: act.actorEmail ? act.actorEmail.slice(0, 160) : null,
-      actor_name: (act.actorName || 'User').slice(0, 120),
-      actor_role: safeRole,
-      auth_provider: safeProvider,
-      event_type: act.eventType.slice(0, 60),
-      module_key: (act.moduleKey || '').slice(0, 60),
-      action: act.action.slice(0, 80),
-      entity_type: (act.entityType || 'app').slice(0, 60),
-      entity_id: (act.entityId || '').slice(0, 80),
-      reason: (act.reason || '').slice(0, 300),
+      actor_uid: authorized.internalUserId,
+      actor_email: verified.email ? verified.email.slice(0, 160) : null,
+      actor_name: (verified.displayName || verified.email || 'User').slice(0, 120),
+      actor_role: authorized.role,
+      auth_provider: authorized.provider,
+      event_type: String(act.eventType || 'action').slice(0, 60),
+      module_key: String(act.moduleKey || '').slice(0, 60),
+      action: String(act.action).slice(0, 80),
+      entity_type: String(act.entityType || 'app').slice(0, 60),
+      entity_id: String(act.entityId || '').slice(0, 80),
+      reason: String(act.reason || '').slice(0, 300),
     });
 
-    // Also mirror meaningful audit actions into public.audit_logs
     if (act.eventType !== 'navigation') {
       await supabase
         .from('audit_logs')
         .insert({
           id: `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
           school_id: schoolId,
-          actor_uid: act.actorUid.slice(0, 128),
-          actor_name: (act.actorName || 'User').slice(0, 120),
-          actor_role: safeRole,
-          action: act.action.slice(0, 80),
-          entity_type: (act.entityType || 'app').slice(0, 60),
-          entity_id: (act.entityId || '').slice(0, 80),
-          reason: (act.reason || '').slice(0, 300),
+          actor_uid: authorized.internalUserId,
+          actor_name: (verified.displayName || verified.email || 'User').slice(0, 120),
+          actor_role: authorized.role,
+          action: String(act.action).slice(0, 80),
+          entity_type: String(act.entityType || 'app').slice(0, 60),
+          entity_id: String(act.entityId || '').slice(0, 80),
+          reason: String(act.reason || '').slice(0, 300),
         })
         .then(() => {});
     }

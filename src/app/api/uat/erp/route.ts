@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-import firebaseConfig from '../../../../../firebase-applet-config.json';
-import { resolveAppEnvironment } from '@/lib/config/environment';
 import { formatStudentId } from '@/lib/erpHelpers';
+import {
+  getServerSupabaseForUat,
+  requireAdmin,
+  requireStaffOrAdmin,
+  resolveAuthorizedUser,
+  verifyFirebaseBearerToken,
+} from '@/lib/server/auth';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -36,78 +40,9 @@ const ALLOWED_COLLECTIONS = new Set<string>([
   'academics',
   'holidays',
   'audit_logs',
-  'users',
 ]);
 
-interface VerifiedFirebaseUser {
-  uid: string;
-  email: string | null;
-  emailVerified: boolean;
-}
-
-async function verifyFirebaseBearerToken(request: Request): Promise<VerifiedFirebaseUser | null> {
-  const authHeader = request.headers.get('authorization') || '';
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken || !firebaseConfig?.apiKey) return null;
-
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-        cache: 'no-store',
-      }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as {
-      users?: { localId?: string; email?: string; emailVerified?: boolean }[];
-    } | null;
-    const u = data?.users?.[0];
-    if (!u?.localId) return null;
-    return {
-      uid: u.localId,
-      email: u.email ?? null,
-      emailVerified: Boolean(u.emailVerified),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function getUatSupabaseClient() {
-  const appEnv = resolveAppEnvironment();
-  if (appEnv === 'production') {
-    return {
-      errorResponse: NextResponse.json(
-        { error: 'Supabase UAT ERP route is strictly disabled in Production.' },
-        { status: 403 }
-      ),
-    };
-  }
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) {
-    return {
-      errorResponse: NextResponse.json(
-        {
-          error:
-            'Supabase server credentials (NEXT_PUBLIC_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) are not configured on this server.',
-        },
-        { status: 503 }
-      ),
-    };
-  }
-
-  return {
-    supabase: createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }),
-  };
-}
+const ADMIN_ONLY_WRITE_COLLECTIONS = new Set<string>(['settings', 'content', 'staff', 'classes', 'readers']);
 
 function mapSettingsRow(schoolId: string, data: Record<string, unknown> | null): SchoolSettings {
   if (!data) return { ...INITIAL_SETTINGS, schoolId };
@@ -127,14 +62,13 @@ function mapSettingsRow(schoolId: string, data: Record<string, unknown> | null):
 }
 
 export async function GET(request: Request) {
-  const { supabase, errorResponse } = getUatSupabaseClient();
+  const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
   const { searchParams } = new URL(request.url);
   const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
   const collection = searchParams.get('collection');
 
-  // Public visible content does not require auth
   if (collection === 'content') {
     const { data, error } = await supabase
       .from('school_content')
@@ -161,7 +95,6 @@ export async function GET(request: Request) {
     return NextResponse.json({ items });
   }
 
-  // Full ERP snapshot / settings read
   const { data: settingsRow } = await supabase
     .from('school_settings')
     .select('*')
@@ -174,7 +107,9 @@ export async function GET(request: Request) {
     return NextResponse.json({ settings });
   }
 
-  const verifiedUser = await verifyFirebaseBearerToken(request);
+  const verified = await verifyFirebaseBearerToken(request);
+  const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
+
   const { data: rows, error } = await supabase
     .from('erp_records')
     .select('collection, id, data')
@@ -187,8 +122,8 @@ export async function GET(request: Request) {
   const grouped: Record<string, unknown[]> = {};
   for (const r of rows ?? []) {
     const key = String(r.collection);
-    // Without a verified Firebase ID token, only expose public campus content
-    if (!verifiedUser && key !== 'content') continue;
+    if (!authorized && key !== 'content') continue;
+    if (key === 'users' && authorized?.role !== 'admin') continue;
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(r.data);
   }
@@ -199,36 +134,29 @@ export async function GET(request: Request) {
   };
 
   return NextResponse.json({
-    authenticated: Boolean(verifiedUser),
+    authenticated: Boolean(authorized),
+    role: authorized?.role ?? 'visitor',
     settings,
     content: pick('content', INITIAL_CONTENT),
-    classes: verifiedUser ? pick('classes', INITIAL_CLASSES) : INITIAL_CLASSES,
-    students: verifiedUser ? pick('students', INITIAL_STUDENTS) : INITIAL_STUDENTS,
-    staff: verifiedUser ? pick('staff', INITIAL_STAFF) : INITIAL_STAFF,
-    admissions: verifiedUser ? pick('admissions', INITIAL_ADMISSIONS) : INITIAL_ADMISSIONS,
-    readers: verifiedUser ? pick('readers', INITIAL_READERS) : INITIAL_READERS,
-    attendance: verifiedUser ? pick('attendance', INITIAL_ATTENDANCE) : INITIAL_ATTENDANCE,
-    inventory: verifiedUser ? pick('inventory', INITIAL_INVENTORY) : INITIAL_INVENTORY,
-    bills: verifiedUser ? pick('bills', INITIAL_BILLS) : INITIAL_BILLS,
-    notices: verifiedUser ? pick('notices', INITIAL_NOTICES) : INITIAL_NOTICES,
-    academics: verifiedUser ? pick('academics', INITIAL_ACADEMICS) : INITIAL_ACADEMICS,
-    holidays: verifiedUser ? pick('holidays', INITIAL_HOLIDAYS) : INITIAL_HOLIDAYS,
-    audit_logs: verifiedUser ? pick('audit_logs', INITIAL_AUDIT) : INITIAL_AUDIT,
-    users: verifiedUser ? pick('users', []) : [],
+    classes: authorized ? pick('classes', INITIAL_CLASSES) : INITIAL_CLASSES,
+    students: authorized ? pick('students', INITIAL_STUDENTS) : INITIAL_STUDENTS,
+    staff: authorized ? pick('staff', INITIAL_STAFF) : INITIAL_STAFF,
+    admissions: authorized ? pick('admissions', INITIAL_ADMISSIONS) : INITIAL_ADMISSIONS,
+    readers: authorized ? pick('readers', INITIAL_READERS) : INITIAL_READERS,
+    attendance: authorized ? pick('attendance', INITIAL_ATTENDANCE) : INITIAL_ATTENDANCE,
+    inventory: authorized ? pick('inventory', INITIAL_INVENTORY) : INITIAL_INVENTORY,
+    bills: authorized ? pick('bills', INITIAL_BILLS) : INITIAL_BILLS,
+    notices: authorized ? pick('notices', INITIAL_NOTICES) : INITIAL_NOTICES,
+    academics: authorized ? pick('academics', INITIAL_ACADEMICS) : INITIAL_ACADEMICS,
+    holidays: authorized ? pick('holidays', INITIAL_HOLIDAYS) : INITIAL_HOLIDAYS,
+    audit_logs: authorized?.role === 'admin' ? pick('audit_logs', INITIAL_AUDIT) : [],
+    users: authorized?.role === 'admin' ? pick('users', []) : [],
   });
 }
 
 export async function PUT(request: Request) {
-  const { supabase, errorResponse } = getUatSupabaseClient();
+  const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
-
-  const verifiedUser = await verifyFirebaseBearerToken(request);
-  if (!verifiedUser) {
-    return NextResponse.json(
-      { error: 'Please sign in with Firebase Google Auth to save changes to Supabase.' },
-      { status: 401 }
-    );
-  }
 
   const body = (await request.json().catch(() => null)) as {
     schoolId?: string;
@@ -239,7 +167,18 @@ export async function PUT(request: Request) {
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
+  // User roles & profiles may ONLY be mutated via /api/admin/users
+  if (body?.collection === 'users') {
+    return NextResponse.json(
+      { error: 'User profiles and roles can only be modified through /api/admin/users.' },
+      { status: 403 }
+    );
+  }
+
   if (body?.collection === 'settings' && body.settings) {
+    const authCheck = await requireAdmin(supabase, request, schoolId);
+    if (authCheck.errorResponse) return authCheck.errorResponse;
+
     const s = body.settings;
     const { error } = await supabase.from('school_settings').upsert({
       school_id: schoolId,
@@ -261,6 +200,12 @@ export async function PUT(request: Request) {
   if (!body?.collection || !ALLOWED_COLLECTIONS.has(body.collection) || !Array.isArray(body.records)) {
     return NextResponse.json({ error: 'Invalid ERP upsert payload.' }, { status: 400 });
   }
+
+  const authCheck = ADMIN_ONLY_WRITE_COLLECTIONS.has(body.collection)
+    ? await requireAdmin(supabase, request, schoolId)
+    : await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse) return authCheck.errorResponse;
+
   if (!body.records.length) {
     return NextResponse.json({ ok: true, count: 0 });
   }
@@ -315,7 +260,7 @@ export async function PUT(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const { supabase, errorResponse } = getUatSupabaseClient();
+  const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
   const body = (await request.json().catch(() => null)) as {
@@ -323,9 +268,7 @@ export async function POST(request: Request) {
     schoolId?: string;
     enquiry?: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>;
     audit?: {
-      actorUid?: string;
       actorName?: string;
-      actorRole?: string;
       action?: string;
       entityType?: string;
       entityId?: string;
@@ -336,7 +279,6 @@ export async function POST(request: Request) {
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
-  // Public admission enquiry submission (mirrors public_insert_admission RLS policy)
   if (body?.action === 'submitAdmission' && body.enquiry) {
     const e = body.enquiry;
     const id = `adm_${Date.now()}`;
@@ -368,13 +310,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, id, storedIn: 'Supabase PostgreSQL (UAT)' });
   }
 
-  const verifiedUser = await verifyFirebaseBearerToken(request);
-  if (!verifiedUser) {
-    return NextResponse.json(
-      { error: 'Please sign in with Firebase Google Auth to perform this operation.' },
-      { status: 401 }
-    );
-  }
+  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
   if (body?.action === 'appendAudit' && body.audit) {
     const a = body.audit;
@@ -383,9 +320,9 @@ export async function POST(request: Request) {
     const { error } = await supabase.from('audit_logs').insert({
       id,
       school_id: schoolId,
-      actor_uid: verifiedUser.uid,
-      actor_name: String(a.actorName || verifiedUser.email || 'Admin').slice(0, 120),
-      actor_role: String(a.actorRole || 'staff').slice(0, 40),
+      actor_uid: authCheck.user.internalUserId,
+      actor_name: String(authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff').slice(0, 120),
+      actor_role: authCheck.user.role,
       action: String(a.action || 'ACTION').slice(0, 80),
       entity_type: String(a.entityType || 'app').slice(0, 60),
       entity_id: String(a.entityId || '').slice(0, 80),
@@ -400,8 +337,8 @@ export async function POST(request: Request) {
         id,
         data: {
           id,
-          actorName: a.actorName || verifiedUser.email || 'Admin',
-          actorRole: a.actorRole || 'staff',
+          actorName: authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff',
+          actorRole: authCheck.user.role,
           action: a.action || 'ACTION',
           entityType: a.entityType || 'app',
           entityId: a.entityId || '',
@@ -448,24 +385,25 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const { supabase, errorResponse } = getUatSupabaseClient();
+  const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
-
-  const verifiedUser = await verifyFirebaseBearerToken(request);
-  if (!verifiedUser) {
-    return NextResponse.json(
-      { error: 'Please sign in with Firebase Google Auth to delete records.' },
-      { status: 401 }
-    );
-  }
 
   const { searchParams } = new URL(request.url);
   const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
   const collection = searchParams.get('collection');
   const id = searchParams.get('id');
+
   if (!collection || !ALLOWED_COLLECTIONS.has(collection) || !id) {
     return NextResponse.json({ error: 'Missing or invalid collection/id.' }, { status: 400 });
   }
+  if (collection === 'audit_logs') {
+    return NextResponse.json({ error: 'Audit logs are immutable and cannot be deleted.' }, { status: 403 });
+  }
+
+  const authCheck = ADMIN_ONLY_WRITE_COLLECTIONS.has(collection)
+    ? await requireAdmin(supabase, request, schoolId)
+    : await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse) return authCheck.errorResponse;
 
   const { error } = await supabase
     .from('erp_records')

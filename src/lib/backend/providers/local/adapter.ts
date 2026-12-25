@@ -234,6 +234,7 @@ export class LocalPreviewAdapter implements BackendAdapter {
       displayName: user.displayName || user.email || 'Signed-in User',
       emailVerified: Boolean(user.emailVerified),
       role: user.role,
+      approvalStatus: user.approvalStatus ?? 'approved',
       authProvider: user.provider,
       loginCount: (existing?.loginCount ?? 0) + (isSignIn ? 1 : 0),
       lastLoginAt: isSignIn ? nowIso : (existing?.lastLoginAt ?? nowIso),

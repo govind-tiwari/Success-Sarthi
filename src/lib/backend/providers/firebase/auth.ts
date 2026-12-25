@@ -20,7 +20,7 @@ function mapFirebaseUser(user: User): AppUser {
     email: user.email ?? null,
     displayName: user.displayName || user.email || 'Google User',
     emailVerified: user.emailVerified,
-    role: isBootstrappedAdmin ? 'admin' : 'student_parent',
+    role: isBootstrappedAdmin ? 'admin' : 'staff',
     provider: 'firebase',
   };
 }

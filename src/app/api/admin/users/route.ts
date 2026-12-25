@@ -1,0 +1,201 @@
+import { NextResponse } from 'next/server';
+import {
+  getServerSupabaseForUat,
+  isProtectedAdminEmail,
+  recordAccountAudit,
+  requireAdmin,
+} from '@/lib/server/auth';
+import type { ApprovalStatus } from '@/types/erp';
+
+const ASSIGNABLE_ROLES = new Set(['admin', 'staff']);
+const VALID_APPROVAL_STATUSES = new Set<ApprovalStatus>(['pending_review', 'approved', 'suspended']);
+
+export async function GET(request: Request) {
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const { searchParams } = new URL(request.url);
+  const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
+
+  const authCheck = await requireAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse) return authCheck.errorResponse;
+
+  const [usersRes, auditRes, notifRes] = await Promise.all([
+    supabase
+      .from('user_profiles')
+      .select('user_id, school_id, email, display_name, email_verified, role, approval_status, is_protected_admin, auth_provider, auth_methods, login_count, first_login_at, last_login_at')
+      .eq('school_id', schoolId)
+      .order('last_login_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('account_audit_logs')
+      .select('id, actor_uid, actor_email, target_uid, target_email, action, previous_value, new_value, created_at')
+      .eq('school_id', schoolId)
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('notification_outbox')
+      .select('id, school_id, channel, event_type, recipient, subject, status, attempts, last_error, created_at, sent_at')
+      .eq('school_id', schoolId)
+      .order('created_at', { ascending: false })
+      .limit(100),
+  ]);
+
+  const users = (usersRes.data ?? []).map((u) => ({
+    id: String(u.user_id),
+    schoolId: String(u.school_id),
+    email: (u.email as string | null) ?? null,
+    displayName: String(u.display_name || u.email || 'User'),
+    emailVerified: Boolean(u.email_verified),
+    role: String(u.role || 'staff'),
+    approvalStatus: String(u.approval_status || 'approved'),
+    isProtectedAdmin: Boolean(u.is_protected_admin),
+    authProvider: String(u.auth_provider || 'firebase'),
+    authMethods: Array.isArray(u.auth_methods) ? u.auth_methods : [String(u.auth_provider || 'firebase')],
+    loginCount: Number(u.login_count ?? 1),
+    firstLoginAt: String(u.first_login_at || u.last_login_at || ''),
+    lastLoginAt: String(u.last_login_at || ''),
+  }));
+
+  const accountAudit = (auditRes.data ?? []).map((a) => ({
+    id: String(a.id),
+    actorUid: String(a.actor_uid),
+    actorEmail: (a.actor_email as string | null) ?? null,
+    targetUid: String(a.target_uid),
+    targetEmail: (a.target_email as string | null) ?? null,
+    action: String(a.action),
+    previousValue: (a.previous_value as Record<string, unknown>) ?? {},
+    newValue: (a.new_value as Record<string, unknown>) ?? {},
+    createdAt: String(a.created_at),
+  }));
+
+  const notifications = (notifRes.data ?? []).map((n) => ({
+    id: String(n.id),
+    schoolId: String(n.school_id),
+    channel: String(n.channel),
+    eventType: String(n.event_type),
+    recipient: String(n.recipient),
+    subject: String(n.subject),
+    status: String(n.status),
+    attempts: Number(n.attempts ?? 0),
+    lastError: (n.last_error as string | null) ?? null,
+    createdAt: String(n.created_at),
+    sentAt: (n.sent_at as string | null) ?? null,
+  }));
+
+  return NextResponse.json({
+    users,
+    accountAudit,
+    notifications,
+    warnings: [
+      usersRes.error?.message,
+      auditRes.error?.message,
+      notifRes.error?.message,
+    ].filter(Boolean),
+  });
+}
+
+export async function PATCH(request: Request) {
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const body = (await request.json().catch(() => null)) as {
+    schoolId?: string;
+    targetUserId?: string;
+    role?: string;
+    approvalStatus?: ApprovalStatus;
+  } | null;
+
+  const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
+
+  const authCheck = await requireAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+  const targetUserId = String(body?.targetUserId || '').trim();
+  if (!targetUserId) {
+    return NextResponse.json({ error: 'targetUserId is required.' }, { status: 400 });
+  }
+
+  if (body?.role !== undefined && !ASSIGNABLE_ROLES.has(body.role)) {
+    return NextResponse.json({ error: 'Only "admin" or "staff" roles may be assigned.' }, { status: 400 });
+  }
+  if (body?.approvalStatus !== undefined && !VALID_APPROVAL_STATUSES.has(body.approvalStatus)) {
+    return NextResponse.json({ error: 'Invalid approvalStatus.' }, { status: 400 });
+  }
+
+  const { data: target, error: fetchErr } = await supabase
+    .from('user_profiles')
+    .select('user_id, email, role, approval_status, is_protected_admin, email_verified')
+    .eq('school_id', schoolId)
+    .eq('user_id', targetUserId)
+    .maybeSingle();
+
+  if (fetchErr || !target) {
+    return NextResponse.json({ error: 'User profile not found.' }, { status: 404 });
+  }
+
+  const targetIsProtected =
+    Boolean(target.is_protected_admin) ||
+    isProtectedAdminEmail(target.email as string | null, Boolean(target.email_verified));
+
+  if (targetIsProtected) {
+    if (body?.role && body.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'The authorized primary admin account is protected and cannot be demoted.' },
+        { status: 403 }
+      );
+    }
+    if (body?.approvalStatus && body.approvalStatus !== 'approved') {
+      return NextResponse.json(
+        { error: 'The authorized primary admin account is protected and cannot be suspended.' },
+        { status: 403 }
+      );
+    }
+  }
+
+  const nextRole = body?.role ?? String(target.role);
+  const nextStatus = body?.approvalStatus ?? String(target.approval_status || 'approved');
+
+  const { data: updated, error: updErr } = await supabase
+    .from('user_profiles')
+    .update({
+      role: nextRole,
+      approval_status: nextStatus,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('school_id', schoolId)
+    .eq('user_id', targetUserId)
+    .select('*')
+    .single();
+
+  if (updErr) {
+    return NextResponse.json({ error: updErr.message }, { status: 500 });
+  }
+
+  if (nextRole !== target.role) {
+    await recordAccountAudit(supabase, {
+      schoolId,
+      actorUid: authCheck.user.internalUserId,
+      actorEmail: authCheck.user.email,
+      targetUid: targetUserId,
+      targetEmail: target.email as string | null,
+      action: 'role_changed',
+      previousValue: { role: target.role },
+      newValue: { role: nextRole },
+    });
+  }
+  if (nextStatus !== target.approval_status) {
+    await recordAccountAudit(supabase, {
+      schoolId,
+      actorUid: authCheck.user.internalUserId,
+      actorEmail: authCheck.user.email,
+      targetUid: targetUserId,
+      targetEmail: target.email as string | null,
+      action: 'access_status_changed',
+      previousValue: { approvalStatus: target.approval_status },
+      newValue: { approvalStatus: nextStatus },
+    });
+  }
+
+  return NextResponse.json({ ok: true, user: updated });
+}

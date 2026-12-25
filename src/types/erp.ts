@@ -1,4 +1,6 @@
-export type UserRole = 'visitor' | 'student_parent' | 'teacher' | 'office_staff' | 'admin';
+export type UserRole = 'visitor' | 'student_parent' | 'teacher' | 'office_staff' | 'staff' | 'admin';
+
+export type ApprovalStatus = 'pending_review' | 'approved' | 'suspended';
 
 export type DbProviderId = 'firebase' | 'aws-amplify' | 'postgres-rest';
 
@@ -204,16 +206,46 @@ export interface SchoolSettings {
 }
 
 export interface UserProfileRecord {
-  id: string; // matches user.id
+  id: string; // matches internal user_id
   schoolId: string;
   email: string | null;
   displayName: string;
   emailVerified: boolean;
   role: UserRole;
-  authProvider: 'firebase' | 'supabase' | 'cognito' | 'aws' | 'local';
+  approvalStatus?: ApprovalStatus;
+  isProtectedAdmin?: boolean;
+  authProvider: 'firebase' | 'supabase' | 'cognito' | 'aws' | 'email_password' | 'local';
+  authMethods?: string[];
   loginCount: number;
+  firstLoginAt?: string;
   lastLoginAt: string;
   syncedTo?: string[];
+}
+
+export interface NotificationOutboxRecord {
+  id: string;
+  schoolId: string;
+  channel: 'email_resend' | 'push_fcm';
+  eventType: string;
+  recipient: string;
+  subject: string;
+  status: 'pending' | 'sent' | 'failed' | 'skipped_unconfigured';
+  attempts: number;
+  lastError?: string | null;
+  createdAt: string;
+  sentAt?: string | null;
+}
+
+export interface AccountAuditRecord {
+  id: string;
+  actorUid: string;
+  actorEmail?: string | null;
+  targetUid: string;
+  targetEmail?: string | null;
+  action: string;
+  previousValue?: Record<string, unknown>;
+  newValue?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export type ErpCollectionKey =

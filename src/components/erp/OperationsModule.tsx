@@ -1,20 +1,27 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { Bell, BookOpen, Calendar, Edit3, Plus, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import type {
   AcademicItem,
+  AccountAuditRecord,
+  ApprovalStatus,
   AuditEntry,
   HolidayEvent,
   InventoryItem,
   NoticeRecord,
+  NotificationOutboxRecord,
   StaffRecord,
   StudentRecord,
   UserProfileRecord,
+  UserRole,
 } from '../../types/erp';
 
 interface Props {
   section: 'academics' | 'notices' | 'operations' | 'audit';
+  schoolId?: string;
+  currentUserRole?: UserRole | null;
   academics: AcademicItem[];
   notices: NoticeRecord[];
   inventory: InventoryItem[];
@@ -40,6 +47,8 @@ interface Props {
 
 export const OperationsModule: React.FC<Props> = ({
   section,
+  schoolId = 'success-sarthi',
+  currentUserRole = null,
   academics,
   notices,
   inventory,
@@ -102,8 +111,98 @@ export const OperationsModule: React.FC<Props> = ({
   const [holKind, setHolKind] = useState<HolidayEvent['kind']>('holiday');
   const [editingHolId, setEditingHolId] = useState<string | null>(null);
 
-  // Audit search
+  // Audit search + Admin User Management state
   const [auditSearch, setAuditSearch] = useState('');
+  const [remoteUsers, setRemoteUsers] = useState<UserProfileRecord[] | null>(null);
+  const [accountAudit, setAccountAudit] = useState<AccountAuditRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationOutboxRecord[]>([]);
+  const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+
+  const isAdmin = currentUserRole === 'admin';
+  const displayedUsers = remoteUsers && remoteUsers.length > 0 ? remoteUsers : users;
+
+  const refreshAdminUsers = async () => {
+    if (!isAdmin) return;
+    setAdminLoading(true);
+    setAdminStatusMsg(null);
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch(`/api/admin/users?schoolId=${encodeURIComponent(schoolId)}`, {
+        headers,
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => null)) as {
+        users?: UserProfileRecord[];
+        accountAudit?: AccountAuditRecord[];
+        notifications?: NotificationOutboxRecord[];
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        setAdminStatusMsg(data?.error || 'Could not load remote admin user records.');
+        return;
+      }
+      setRemoteUsers(data?.users ?? []);
+      setAccountAudit(data?.accountAudit ?? []);
+      setNotifications(data?.notifications ?? []);
+    } catch {
+      setAdminStatusMsg('Admin user sync unavailable right now.');
+    } finally {
+      setAdminLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section === 'audit' && isAdmin) {
+      void refreshAdminUsers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, isAdmin, schoolId]);
+
+  const handleUpdateUserAccess = async (
+    targetUserId: string,
+    patch: { role?: 'admin' | 'staff'; approvalStatus?: ApprovalStatus }
+  ) => {
+    setAdminStatusMsg(null);
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/admin/users', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ schoolId, targetUserId, ...patch }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setAdminStatusMsg(data.error || 'Role update rejected by server.');
+        return;
+      }
+      setAdminStatusMsg('User access updated and recorded in account audit history.');
+      await refreshAdminUsers();
+    } catch {
+      setAdminStatusMsg('Network error updating user access.');
+    }
+  };
+
+  const handleRetryNotification = async (notificationId: string) => {
+    setAdminStatusMsg(null);
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/admin/notifications/retry', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ schoolId, notificationId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+      setAdminStatusMsg(
+        res.ok
+          ? 'Notification retried successfully.'
+          : data.error || `Retry result: ${data.status || 'failed'}`
+      );
+      await refreshAdminUsers();
+    } catch {
+      setAdminStatusMsg('Network error retrying notification.');
+    }
+  };
 
   const filteredAcademics = useMemo(
     () => academics.filter((a) => acKindFilter === 'all' || a.kind === acKindFilter),
@@ -762,14 +861,34 @@ export const OperationsModule: React.FC<Props> = ({
         </div>
       </div>
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-[#0F2942]">
-            Authenticated Users &amp; Synced Profiles ({users.length})
-          </h3>
-          <span className="text-[11px] text-slate-500">Mirrored from Auth Provider → Active DB</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-semibold text-[#0F2942]">
+              User Management &amp; Synced Profiles ({displayedUsers.length})
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Default role for new users is Staff. Only the authorized admin can assign roles or change approval status.
+            </p>
+          </div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => void refreshAdminUsers()}
+              disabled={adminLoading}
+              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3 w-3 ${adminLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          )}
         </div>
+        {adminStatusMsg && (
+          <div className="border-b border-slate-200 bg-slate-50 px-5 py-2 text-[11px] text-[#0F2942]">
+            {adminStatusMsg}
+          </div>
+        )}
         <div className="overflow-x-auto">
-          {users.length === 0 ? (
+          {displayedUsers.length === 0 ? (
             <p className="px-5 py-4 text-xs text-slate-500">
               No signed-in user profiles recorded yet. Sign in with Google OAuth to sync your profile across active databases.
             </p>
@@ -779,35 +898,141 @@ export const OperationsModule: React.FC<Props> = ({
                 <tr>
                   <th className="px-4 py-2.5 font-medium">User</th>
                   <th className="px-4 py-2.5 font-medium">Role</th>
-                  <th className="px-4 py-2.5 font-medium">Auth Provider</th>
+                  <th className="px-4 py-2.5 font-medium">Approval</th>
+                  <th className="px-4 py-2.5 font-medium">Auth Method(s)</th>
                   <th className="px-4 py-2.5 font-medium text-right">Logins</th>
                   <th className="px-4 py-2.5 font-medium">Last Login</th>
-                  <th className="px-4 py-2.5 font-medium">Synced DBs</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td className="px-4 py-2.5">
-                      <p className="font-medium text-slate-900">{u.displayName}</p>
-                      <p className="text-[11px] text-slate-500">{u.email || u.id}</p>
-                    </td>
-                    <td className="px-4 py-2.5 capitalize text-slate-700">{u.role.replace('_', ' ')}</td>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">{u.authProvider}</td>
-                    <td className="px-4 py-2.5 text-right font-mono tabular-nums">{u.loginCount}</td>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                      {u.lastLoginAt.slice(0, 16).replace('T', ' ')}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-[11px] text-emerald-700">
-                      {(u.syncedTo || []).join(', ') || 'local'}
-                    </td>
-                  </tr>
-                ))}
+                {displayedUsers.map((u) => {
+                  const locked = Boolean(u.isProtectedAdmin);
+                  return (
+                    <tr key={u.id}>
+                      <td className="px-4 py-2.5">
+                        <p className="font-medium text-slate-900 flex items-center gap-1.5">
+                          {u.displayName}
+                          {locked && <Lock className="h-3 w-3 text-emerald-700" aria-label="Protected primary admin" />}
+                        </p>
+                        <p className="text-[11px] text-slate-500">{u.email || u.id}</p>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {isAdmin && !locked && remoteUsers ? (
+                          <select
+                            value={u.role === 'admin' ? 'admin' : 'staff'}
+                            onChange={(e) =>
+                              void handleUpdateUserAccess(u.id, { role: e.target.value as 'admin' | 'staff' })
+                            }
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                          >
+                            <option value="staff">Staff</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                        ) : (
+                          <span className="capitalize text-slate-700">{u.role.replace('_', ' ')}</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        {isAdmin && !locked && remoteUsers ? (
+                          <select
+                            value={u.approvalStatus || 'approved'}
+                            onChange={(e) =>
+                              void handleUpdateUserAccess(u.id, {
+                                approvalStatus: e.target.value as ApprovalStatus,
+                              })
+                            }
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                          >
+                            <option value="approved">Approved</option>
+                            <option value="pending_review">Pending Review</option>
+                            <option value="suspended">Suspended</option>
+                          </select>
+                        ) : (
+                          <span className="capitalize text-[11px] text-emerald-700">
+                            {(u.approvalStatus || 'approved').replace('_', ' ')}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">
+                        {(u.authMethods && u.authMethods.length > 0 ? u.authMethods : [u.authProvider]).join(', ')}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">{u.loginCount}</td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {(u.lastLoginAt || '').slice(0, 16).replace('T', ' ')}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
         </div>
       </div>
+
+      {isAdmin && (notifications.length > 0 || accountAudit.length > 0) && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">
+              <MailCheck className="h-4 w-4 text-[#0F2942]" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">
+                Admin Notification Outbox ({notifications.length})
+              </h3>
+            </div>
+            <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
+              {notifications.length === 0 ? (
+                <p className="p-4 text-slate-500">No notification events queued yet.</p>
+              ) : (
+                notifications.map((n) => (
+                  <div key={n.id} className="flex items-start justify-between gap-2 p-3">
+                    <div className="min-w-0">
+                      <p className="font-medium text-slate-900 truncate">{n.subject || n.eventType}</p>
+                      <p className="font-mono text-[10px] text-slate-500">
+                        {n.channel} · {n.status} · attempts: {n.attempts}
+                      </p>
+                      {n.lastError && <p className="text-[10px] text-amber-700 mt-0.5">{n.lastError}</p>}
+                    </div>
+                    {n.channel === 'email_resend' && n.status !== 'sent' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryNotification(n.id)}
+                        className="rounded border border-slate-300 px-2 py-0.5 text-[10px] text-[#0F2942] hover:bg-slate-50 cursor-pointer shrink-0"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">
+              <ShieldCheck className="h-4 w-4 text-[#0F2942]" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">
+                Account &amp; Role Audit ({accountAudit.length})
+              </h3>
+            </div>
+            <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
+              {accountAudit.length === 0 ? (
+                <p className="p-4 text-slate-500">No account or role changes recorded yet.</p>
+              ) : (
+                accountAudit.map((a) => (
+                  <div key={a.id} className="p-3">
+                    <p className="font-mono text-[11px] font-medium text-[#0F2942]">{a.action}</p>
+                    <p className="text-[11px] text-slate-600">
+                      Target: {a.targetEmail || a.targetUid} · By: {a.actorEmail || a.actorUid}
+                    </p>
+                    <p className="font-mono text-[10px] text-slate-400">
+                      {(a.createdAt || '').slice(0, 16).replace('T', ' ')}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="overflow-x-auto">
