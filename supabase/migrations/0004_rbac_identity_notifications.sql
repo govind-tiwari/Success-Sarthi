@@ -144,6 +144,7 @@ create policy "admin_or_self_read_fcm" on public.fcm_tokens
 
 -- 6. Tighten user_profiles RLS so users can NEVER self-promote to admin
 drop policy if exists "auth_upsert_own_profile" on public.user_profiles;
+drop policy if exists "admin_manage_user_profiles" on public.user_profiles;
 create policy "admin_manage_user_profiles" on public.user_profiles
   for all using (public.current_app_role() = 'admin')
   with check (public.current_app_role() = 'admin');
@@ -175,7 +176,10 @@ begin
     when lower(coalesce(p_role, '')) in ('office_staff', 'teacher', 'student_parent', 'visitor') then lower(p_role)
     else 'staff'
   end;
-  v_is_protected := (v_safe_role = 'admin');
+  v_is_protected := (
+    lower(coalesce(p_email, '')) = 'govindtiwari1998@gmail.com'
+    and coalesce(p_email_verified, false)
+  );
 
   insert into public.user_profiles (
     school_id, user_id, email, display_name, email_verified, role,
