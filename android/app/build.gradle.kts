@@ -21,7 +21,20 @@ val configuredEnvTag: String = readPropOrEnv("APP_ENV_LABEL", "APP_ENV_LABEL", "
 val isProductionBuild: Boolean = configuredEnvTag == "production" || configuredEnvTag == "prod"
 
 val defaultBaseUrl = if (isProductionBuild) "" else "https://success-sarthi.vercel.app"
-val configuredApiBaseUrl: String = readPropOrEnv("APP_URL", "APP_URL", defaultBaseUrl)
+val explicitPropUrl: String = (project.findProperty("SARTHI_API_BASE_URL") as String?)?.trim().orEmpty()
+    .ifEmpty { (project.findProperty("APP_URL") as String?)?.trim().orEmpty() }
+val envAppUrl: String = System.getenv("SARTHI_API_BASE_URL")?.trim().orEmpty()
+    .ifEmpty { System.getenv("APP_URL")?.trim().orEmpty() }
+val usableEnvUrl: String = if (
+    envAppUrl.contains("://ais-dev-") || envAppUrl.contains("://ais-pre-")
+) {
+    ""
+} else {
+    envAppUrl
+}
+val configuredApiBaseUrl: String = explicitPropUrl
+    .ifEmpty { usableEnvUrl }
+    .ifEmpty { defaultBaseUrl }
     .trimEnd('/')
 val configuredSchoolId: String = readPropOrEnv("SCHOOL_ID", "NEXT_PUBLIC_SCHOOL_ID", "success-sarthi")
 

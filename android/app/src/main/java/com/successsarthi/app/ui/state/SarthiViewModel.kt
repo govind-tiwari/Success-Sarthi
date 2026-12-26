@@ -437,6 +437,8 @@ class SarthiViewModel(
                 if (approved) {
                     refreshStaffWorkspace(session.idToken)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(

@@ -1,19 +1,30 @@
 package com.successsarthi.app.data.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.util.Log
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.successsarthi.app.config.AppEnvironmentConfig
 import com.successsarthi.app.data.network.ApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext?.findActivity()
+    else -> null
+}
 
 data class FirebaseAuthResult(
     val idToken: String,
@@ -57,7 +68,12 @@ class GoogleFirebaseAuthClient(
             )
         }
 
-        val credentialManager = CredentialManager.create(activityContext)
+        val credentialContext = activityContext.findActivity() ?: activityContext
+        if (credentialContext !is Activity) {
+            Log.w("Auth", "Credential Manager called without an Activity context; dialog context may fail on some devices.")
+        }
+
+        val credentialManager = CredentialManager.create(credentialContext)
         val googleOption = GetSignInWithGoogleOption.Builder(envConfig.googleWebClientId)
             .build()
         val request = GetCredentialRequest.Builder()
@@ -67,13 +83,23 @@ class GoogleFirebaseAuthClient(
         val result = try {
             credentialManager.getCredential(
                 request = request,
-                context = activityContext,
+                context = credentialContext,
             )
-        } catch (_: GetCredentialCancellationException) {
-            throw IllegalStateException("Google Sign-In was cancelled.")
-        } catch (_: NoCredentialException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Google Sign-In cancelled (${e.type}): ${e.message}")
+            throw IllegalStateException("Google Sign-In was cancelled. Please select an account to continue.")
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credential available (${e.type}): ${e.message}")
             throw IllegalStateException(
                 "No Google account available on this device, or this APK's SHA-1 fingerprint is not registered in Firebase project ${envConfig.firebaseProjectId}."
+            )
+        } catch (e: GetCredentialException) {
+            Log.w("Auth", "Credential Manager error (${e.type}): ${e.message}")
+            throw IllegalStateException(
+                e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Google Sign-In failed (${e.type})."
             )
         }
 
