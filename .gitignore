@@ -13,6 +13,20 @@ next-env.d.ts
 # Deployment / Local state
 .vercel/
 
+# Android / Gradle local build outputs & AI Studio root artifacts
+# (CRITICAL: keeping root /app/ out of Git prevents Next.js from ignoring src/app/)
+/app/
+/.gradle/
+/.kotlin/
+/build/
+/.build-outputs/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/debug.keystore
+/debug.keystore.base64
+
 # Environment variables & secrets (keep template only)
 .env*
 !.env.example
