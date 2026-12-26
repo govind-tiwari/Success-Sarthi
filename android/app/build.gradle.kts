@@ -81,6 +81,15 @@ android {
     }
 
     signingConfigs {
+        val workspaceDebugKeystore = rootProject.file("debug.keystore")
+        if (workspaceDebugKeystore.exists()) {
+            create("debugConfig") {
+                storeFile = workspaceDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
         val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
         val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
@@ -98,6 +107,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = if (isProductionBuild) "" else ".uat"
+            signingConfig = signingConfigs.findByName("debugConfig") ?: signingConfigs.getByName("debug")
             resValue("string", "app_name", if (isProductionBuild) "Sarthi" else "Sarthi UAT")
         }
         release {
@@ -107,7 +117,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: signingConfigs.findByName("debugConfig")
+                ?: signingConfigs.getByName("debug")
             resValue("string", "app_name", if (isProductionBuild) "Sarthi" else "Sarthi UAT")
         }
     }
