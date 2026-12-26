@@ -74,7 +74,9 @@ import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.ui.components.BrandCrest
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.TopperShowcaseBanner
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
@@ -160,7 +162,19 @@ fun PublicHomeScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BrandCrest(sizeDp = 36)
+                        val branding = state.publicSettings
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)),
+                        ) {
+                            SmartSchoolImage(
+                                url = branding.schoolLogoUrl,
+                                contentDescription = stringResource(R.string.cd_school_crest),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                BrandCrest(sizeDp = 36)
+                            }
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -168,7 +182,7 @@ fun PublicHomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = stringResource(R.string.school_display_name),
+                                    text = branding.schoolName.ifBlank { stringResource(R.string.school_display_name) },
                                     style = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp),
                                     color = SarthiColors.Navy,
                                     maxLines = 1,
@@ -177,7 +191,7 @@ fun PublicHomeScreen(
                                 EnvironmentBadge(isProduction = state.envConfig.isProduction)
                             }
                             Text(
-                                text = "Portal & Campus App",
+                                text = "Session ${branding.academicSession ?: "2026–27"} · Portal & Campus",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SarthiColors.InkSubtle,
                                 maxLines = 1,
@@ -281,8 +295,21 @@ fun PublicHomeScreen(
                     }
                 }
 
+                // Topper Showcase Banner (Overall & Class Toppers with 3:4 Passport Photos)
+                if (state.publicSettings.showTopperBanner != false &&
+                    (state.publicToppers.overall != null || state.publicToppers.byClass.isNotEmpty())
+                ) {
+                    item {
+                        TopperShowcaseBanner(
+                            toppers = state.publicToppers,
+                            academicSession = state.publicSettings.academicSession ?: "2026–27",
+                        )
+                    }
+                }
+
                 // Hero Card with Campus Photography & Gradient Overlay
                 item {
+                    val branding = state.publicSettings
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         shadowElevation = 2.dp,
@@ -328,24 +355,24 @@ fun PublicHomeScreen(
                                     .padding(20.dp),
                             ) {
                                 StatusPill(
-                                    text = heroItem?.category?.ifBlank { "Admissions 2027–28" }
+                                    text = heroItem?.category?.ifBlank { null }
+                                        ?: branding.heroBadgeText?.ifBlank { null }
                                         ?: "Admissions 2027–28",
                                     containerColor = SarthiColors.Gold,
                                     contentColor = Color.White,
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = heroItem?.title?.ifBlank {
-                                        stringResource(R.string.school_tagline)
-                                    } ?: stringResource(R.string.school_tagline),
+                                    text = heroItem?.title?.ifBlank { null }
+                                        ?: branding.schoolTagline?.ifBlank { null }
+                                        ?: stringResource(R.string.school_tagline),
                                     style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 30.sp),
                                     color = Color.White,
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = heroItem?.subtitle?.ifBlank {
-                                        "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend."
-                                    } ?: "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend.",
+                                    text = heroItem?.subtitle?.ifBlank { null }
+                                        ?: "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.88f),
                                     maxLines = 3,
@@ -624,9 +651,10 @@ fun PublicHomeScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SarthiColors.Navy,
                             )
-                            ContactLine(Icons.Outlined.LocationOn, stringResource(R.string.school_address))
-                            ContactLine(Icons.Outlined.Phone, stringResource(R.string.school_contact_phone))
-                            ContactLine(Icons.Outlined.MailOutline, stringResource(R.string.school_contact_email))
+                            val branding = state.publicSettings
+                            ContactLine(Icons.Outlined.LocationOn, branding.schoolAddress?.ifBlank { null } ?: stringResource(R.string.school_address))
+                            ContactLine(Icons.Outlined.Phone, branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone))
+                            ContactLine(Icons.Outlined.MailOutline, branding.schoolEmail?.ifBlank { null } ?: stringResource(R.string.school_contact_email))
                             HorizontalDivider(
                                 modifier = Modifier.padding(vertical = 4.dp),
                                 color = SarthiColors.Border,

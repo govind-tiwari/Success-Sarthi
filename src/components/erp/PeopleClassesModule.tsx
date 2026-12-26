@@ -2,26 +2,36 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Camera,
   Check,
   Edit3,
   Hash,
+  Nfc,
   Plus,
   Printer,
   Search,
   Trash2,
   Upload,
+  User,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import type {
   AdmissionRecord,
+  AttendanceEvent,
   SchoolClass,
   SchoolSettings,
   StaffRecord,
   StudentRecord,
 } from '../../types/erp';
-import { calculateGrade, formatStudentId } from '../../lib/erpHelpers';
+import {
+  DEFAULT_SUBJECTS,
+  calculateGrade,
+  compressPassportPhotoToDataUrl,
+  formatStudentId,
+} from '../../lib/erpHelpers';
 
 interface Props {
   settings: SchoolSettings;
@@ -46,6 +56,7 @@ interface Props {
   onUpdateStaff: (st: StaffRecord) => void;
   onDeleteStaff: (id: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
+  attendanceEvents?: AttendanceEvent[];
 }
 
 const OFFICE_MODULES = ['billing', 'admissions', 'attendance', 'academics', 'notices', 'inventory', 'library', 'cms'];
@@ -73,6 +84,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   onUpdateStaff,
   onDeleteStaff,
   onAddAudit,
+  attendanceEvents = [],
 }) => {
   const [subTab, setSubTab] = useState<'students' | 'admissions' | 'classes' | 'staff'>('students');
   const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
@@ -134,14 +146,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuClass, setStuClass] = useState(classes[0]?.name || 'Grade 5');
   const [stuSection, setStuSection] = useState(classes[0]?.section || 'A');
   const [stuCard, setStuCard] = useState('');
+  const [stuCardUid, setStuCardUid] = useState('');
+  const [stuCardStatus, setStuCardStatus] = useState<'active' | 'unassigned' | 'revoked'>('active');
+  const [stuPhotoUrl, setStuPhotoUrl] = useState<string>('');
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
   const [stuFeedback, setStuFeedback] = useState<string | null>(null);
+  const [nfcScanningFor, setNfcScanningFor] = useState<'add' | 'edit' | null>(null);
+  const [nfcStatusMsg, setNfcStatusMsg] = useState<string | null>(null);
 
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
   const [newAchievement, setNewAchievement] = useState('');
   const [newMarkSubject, setNewMarkSubject] = useState('');
+  const [newMarkExam, setNewMarkExam] = useState('Unit Test 1');
   const [newMarkScore, setNewMarkScore] = useState('');
   const [newMarkMax, setNewMarkMax] = useState('100');
 
@@ -174,15 +192,144 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stRole, setStRole] = useState<'teacher' | 'office_staff'>('teacher');
   const [stDept, setStDept] = useState('');
   const [stCard, setStCard] = useState('');
+  const [stCardUid, setStCardUid] = useState('');
+  const [stEmail, setStEmail] = useState('');
   const [stPhone, setStPhone] = useState('');
   const [stSalary, setStSalary] = useState('35000');
   const [stLeaveBal, setStLeaveBal] = useState('12');
   const [stClasses, setStClasses] = useState<string[]>([]);
+  const [stSubjects, setStSubjects] = useState<string[]>([]);
+  const [stCustomSubject, setStCustomSubject] = useState('');
   const [stModules, setStModules] = useState<string[]>(['attendance', 'academics', 'notices']);
   const [payslipStaff, setPayslipStaff] = useState<StaffRecord | null>(null);
   const [leaveDate, setLeaveDate] = useState('');
   const [leaveReason, setLeaveReason] = useState('');
   const [leaveTargetStaffId, setLeaveTargetStaffId] = useState<string | null>(null);
+
+  const classNameOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...classes.map((c) => c.name),
+          'Grade 1',
+          'Grade 2',
+          'Grade 3',
+          'Grade 4',
+          'Grade 5',
+          'Grade 6',
+          'Grade 7',
+          'Grade 8',
+          'Grade 9',
+          'Grade 10',
+        ])
+      ),
+    [classes]
+  );
+
+  const getSectionOptionsForClass = (clsName: string) =>
+    Array.from(
+      new Set([
+        ...classes.filter((c) => c.name === clsName).map((c) => c.section),
+        'A',
+        'B',
+        'C',
+        'D',
+      ])
+    );
+
+  const findDuplicateCardOwner = (codeOrUid: string, excludeStudentId?: string): string | null => {
+    const clean = codeOrUid.trim().toUpperCase();
+    if (!clean) return null;
+    const stuHit = students.find(
+      (s) =>
+        s.id !== excludeStudentId &&
+        (s.cardCode?.trim().toUpperCase() === clean || s.cardUid?.trim().toUpperCase() === clean)
+    );
+    if (stuHit) return `${stuHit.name} (${stuHit.loginId})`;
+    const stfHit = staff.find(
+      (st) =>
+        st.cardCode?.trim().toUpperCase() === clean || st.cardUid?.trim().toUpperCase() === clean
+    );
+    if (stfHit) return `${stfHit.name} (Staff ${stfHit.loginId})`;
+    return null;
+  };
+
+  const applyScannedNfc = (target: 'add' | 'edit', serialHex: string, cardLabel?: string) => {
+    const normalizedUid = serialHex.trim().toUpperCase();
+    const normalizedCode = (cardLabel || normalizedUid).trim().toUpperCase();
+    if (target === 'add') {
+      setStuCardUid(normalizedUid);
+      setStuCard(normalizedCode);
+      setStuCardStatus('active');
+    } else if (editingStudent) {
+      setEditingStudent({
+        ...editingStudent,
+        cardUid: normalizedUid,
+        cardCode: normalizedCode,
+        cardStatus: 'active',
+      });
+    }
+    const dup = findDuplicateCardOwner(normalizedUid, target === 'edit' ? editingStudent?.id : undefined);
+    setNfcStatusMsg(
+      dup
+        ? `Scanned UID ${normalizedUid} — WARNING: already mapped to ${dup}`
+        : `Mapped NFC UID ${normalizedUid}`
+    );
+  };
+
+  const handleScanWebNfc = async (target: 'add' | 'edit') => {
+    setNfcStatusMsg(null);
+    const w = typeof window !== 'undefined' ? (window as unknown as { NDEFReader?: new () => { scan: () => Promise<void>; onreading: ((e: { serialNumber?: string }) => void) | null } }) : null;
+    if (!w?.NDEFReader) {
+      setNfcStatusMsg('Web NFC needs Chrome on Android. Use the Android app, "Use Last Scanned", or enter the UUID manually.');
+      return;
+    }
+    try {
+      setNfcScanningFor(target);
+      setNfcStatusMsg('Hold NFC card near the back of your phone...');
+      const reader = new w.NDEFReader();
+      await reader.scan();
+      reader.onreading = (event) => {
+        const serial = (event.serialNumber || '').replace(/:/g, '').toUpperCase();
+        if (serial) {
+          applyScannedNfc(target, serial, `NTAG-${serial.slice(-8)}`);
+        } else {
+          setNfcStatusMsg('Card tapped, but no serial UID returned.');
+        }
+        setNfcScanningFor(null);
+      };
+    } catch (err) {
+      setNfcScanningFor(null);
+      setNfcStatusMsg(err instanceof Error ? err.message : 'Unable to start NFC scan.');
+    }
+  };
+
+  const handleUseLastScanned = (target: 'add' | 'edit') => {
+    const latest = attendanceEvents.find((e) => Boolean(e.cardCode?.trim()));
+    if (!latest) {
+      setNfcStatusMsg('No recent NFC card scans found in attendance logs yet.');
+      return;
+    }
+    applyScannedNfc(target, latest.cardCode, latest.cardCode);
+  };
+
+  const handlePassportPhotoSelected = async (
+    file: File | undefined,
+    target: 'add' | 'edit'
+  ) => {
+    if (!file) return;
+    try {
+      const dataUrl = await compressPassportPhotoToDataUrl(file, 240, 320);
+      if (target === 'add') {
+        setStuPhotoUrl(dataUrl);
+      } else if (editingStudent) {
+        setEditingStudent({ ...editingStudent, photoUrl: dataUrl });
+      }
+      setNfcStatusMsg('Passport photo cropped (3:4) and ready to save.');
+    } catch (err) {
+      setNfcStatusMsg(err instanceof Error ? err.message : 'Could not process image.');
+    }
+  };
 
   // Computed class student counts dynamically from real students list
   const getClassStudentCount = (cls: SchoolClass) =>
@@ -221,9 +368,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!stuName.trim() || !stuGuardian.trim()) return;
+    const dupCheck =
+      findDuplicateCardOwner(stuCardUid) || findDuplicateCardOwner(stuCard);
+    if (dupCheck) {
+      setStuFeedback(`Cannot assign duplicate NFC card: already mapped to ${dupCheck}.`);
+      return;
+    }
     const loginId = stuLoginOverride.trim() || (await onAllocateStudentId());
     const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
     const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
+    const resolvedCard =
+      stuCard.trim().toUpperCase() ||
+      (stuCardUid.trim() ? `NTAG-${stuCardUid.trim().toUpperCase().slice(-8)}` : `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`);
     const rec: StudentRecord = {
       id: `stu-${Date.now()}`,
       schoolId: settings.schoolId,
@@ -232,8 +388,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
       className: stuClass,
       section: stuSection,
       rollNo: String(classCount + 1).padStart(2, '0'),
-      cardCode:
-        stuCard.trim().toUpperCase() || `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`,
+      cardCode: resolvedCard,
+      cardUid: stuCardUid.trim().toUpperCase() || undefined,
+      cardStatus: stuCardUid.trim() || stuCard.trim() ? stuCardStatus : 'unassigned',
+      photoUrl: stuPhotoUrl || undefined,
       guardianName: stuGuardian.trim(),
       guardianPhone: stuPhone.trim() || '+91 98000 00000',
       parentalConsent: false,
@@ -249,13 +407,22 @@ export const PeopleClassesModule: React.FC<Props> = ({
       mustChangePassword: true,
     };
     onAddStudents([rec]);
-    onAddAudit('ADD_STUDENT', 'student', rec.loginId, `Enrolled ${rec.name} in ${rec.className}-${rec.section} (default password set; forced reset on first login)`);
+    onAddAudit(
+      'ADD_STUDENT',
+      'student',
+      rec.loginId,
+      `Enrolled ${rec.name} in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
+    );
     setStuFeedback(`Enrolled ${rec.name} · Login ID: ${rec.loginId} · Default Password: password (must change on first login)`);
     setStuName('');
     setStuLoginOverride('');
     setStuCard('');
+    setStuCardUid('');
+    setStuCardStatus('active');
+    setStuPhotoUrl('');
     setStuGuardian('');
     setStuPhone('');
+    setNfcStatusMsg(null);
   };
 
   const handleCsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -377,10 +544,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStRole('teacher');
     setStDept('');
     setStCard('');
+    setStCardUid('');
+    setStEmail('');
     setStPhone('');
     setStSalary('35000');
     setStLeaveBal('12');
     setStClasses([]);
+    setStSubjects([]);
+    setStCustomSubject('');
     setStModules(['attendance', 'academics', 'notices']);
   };
 
@@ -391,10 +562,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStRole(st.role);
     setStDept(st.department);
     setStCard(st.cardCode);
+    setStCardUid(st.cardUid || '');
+    setStEmail(st.email || '');
     setStPhone(st.phone);
     setStSalary(String(st.salary));
     setStLeaveBal(String(st.leaveBalance));
     setStClasses(st.assignedClasses || []);
+    setStSubjects(st.assignedSubjects || []);
+    setStCustomSubject('');
     setStModules(st.modules || []);
   };
 
@@ -408,22 +583,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
       schoolId: settings.schoolId,
       loginId: stLoginId.trim() || `${prefix}-2026-${String(staff.length + 1).padStart(2, '0')}`,
       name: stName.trim(),
+      email: stEmail.trim() || undefined,
       role: stRole,
       department: stDept.trim() || (stRole === 'teacher' ? 'Academics' : 'Administration'),
       cardCode: stCard.trim().toUpperCase() || `NTAG-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`,
+      cardUid: stCardUid.trim().toUpperCase() || undefined,
       phone: stPhone.trim() || '+91 98220 00000',
       salary: Number(stSalary || 0),
       leaveBalance: Number(stLeaveBal || 0),
       assignedClasses: stClasses,
+      assignedSubjects: stSubjects,
       modules: stModules,
       leaveRequests: existing?.leaveRequests || [],
     };
     if (editingStaffId) {
       onUpdateStaff(record);
-      onAddAudit('UPDATE_STAFF', 'staff', record.loginId, `Updated ${record.name} (${record.role})`);
+      onAddAudit('UPDATE_STAFF', 'staff', record.loginId, `Updated ${record.name} (${record.role}, Subjects: ${record.assignedSubjects?.join(', ') || 'None'})`);
     } else {
       onAddStaff(record);
-      onAddAudit('ADD_STAFF', 'staff', record.loginId, `Added ${record.name} (${record.role})`);
+      onAddAudit('ADD_STAFF', 'staff', record.loginId, `Added ${record.name} (${record.role}, Subjects: ${record.assignedSubjects?.join(', ') || 'None'})`);
     }
     resetStaffForm();
   };
@@ -460,7 +638,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
     const grade = calculateGrade(score, maxScore);
     setEditingStudent({
       ...editingStudent,
-      marks: [...editingStudent.marks, { subject: newMarkSubject.trim(), score, maxScore, grade }],
+      marks: [
+        ...editingStudent.marks,
+        {
+          subject: newMarkSubject.trim(),
+          examName: newMarkExam.trim() || undefined,
+          score,
+          maxScore,
+          grade,
+          updatedAt: new Date().toISOString().slice(0, 10),
+        },
+      ],
     });
     setNewMarkSubject('');
     setNewMarkScore('');
@@ -583,49 +771,139 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     <input type="file" accept=".csv,.txt" className="sr-only" onChange={handleCsvImport} />
                   </label>
                 </div>
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <input
-                    required
-                    value={stuName}
-                    onChange={(e) => setStuName(e.target.value)}
-                    placeholder="Student Name *"
-                    className="col-span-2 sm:col-span-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                  <select
-                    value={stuClass}
-                    onChange={(e) => setStuClass(e.target.value)}
-                    className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                  >
-                    {Array.from(new Set([...classes.map((c) => c.name), 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10'])).map((name) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </select>
-                  <input
-                    value={stuSection}
-                    onChange={(e) => setStuSection(e.target.value)}
-                    placeholder="Section A"
-                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                  <input
-                    required
-                    value={stuGuardian}
-                    onChange={(e) => setStuGuardian(e.target.value)}
-                    placeholder="Parent / Guardian *"
-                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                  <input
-                    value={stuPhone}
-                    onChange={(e) => setStuPhone(e.target.value)}
-                    placeholder="Mobile"
-                    className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
-                  />
-                  <input
-                    value={stuCard}
-                    onChange={(e) => setStuCard(e.target.value)}
-                    placeholder="NFC Card (optional)"
-                    className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
-                  />
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  {/* Passport photo upload (3:4) */}
+                  <div className="flex flex-col items-center gap-1.5 shrink-0">
+                    <div className="h-[88px] w-[66px] overflow-hidden rounded-md border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center">
+                      {stuPhotoUrl ? (
+                        <img src={stuPhotoUrl} alt="Student preview" className="h-full w-full object-cover" />
+                      ) : (
+                        <div className="text-center text-slate-400">
+                          <User className="mx-auto h-5 w-5" />
+                          <span className="text-[9px]">3:4 Photo</span>
+                        </div>
+                      )}
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:border-[#0F2942]">
+                      <Camera className="h-3 w-3" />
+                      {stuPhotoUrl ? 'Change' : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        onChange={(e) => {
+                          void handlePassportPhotoSelected(e.target.files?.[0], 'add');
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex-1 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <input
+                      required
+                      value={stuName}
+                      onChange={(e) => setStuName(e.target.value)}
+                      placeholder="Student Name *"
+                      className="col-span-2 sm:col-span-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                    />
+                    <select
+                      value={stuClass}
+                      onChange={(e) => {
+                        const nextClass = e.target.value;
+                        setStuClass(nextClass);
+                        const secs = getSectionOptionsForClass(nextClass);
+                        if (!secs.includes(stuSection)) setStuSection(secs[0] || 'A');
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    >
+                      {classNameOptions.map((name) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={stuSection}
+                      onChange={(e) => setStuSection(e.target.value)}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    >
+                      {getSectionOptionsForClass(stuClass).map((sec) => (
+                        <option key={sec} value={sec}>Section {sec}</option>
+                      ))}
+                    </select>
+                    <input
+                      required
+                      value={stuGuardian}
+                      onChange={(e) => setStuGuardian(e.target.value)}
+                      placeholder="Parent / Guardian *"
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      value={stuPhone}
+                      onChange={(e) => setStuPhone(e.target.value)}
+                      placeholder="Mobile"
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                    />
+                    <select
+                      value={stuCardStatus}
+                      onChange={(e) => setStuCardStatus(e.target.value as 'active' | 'unassigned' | 'revoked')}
+                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    >
+                      <option value="active">Card Active</option>
+                      <option value="unassigned">Card Unassigned</option>
+                      <option value="revoked">Card Revoked</option>
+                    </select>
+                  </div>
                 </div>
+
+                {/* NFC Registration Strip */}
+                <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0F2942]">
+                      <Nfc className="h-3.5 w-3.5" />
+                      Register NFC Card / Tap UUID
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleScanWebNfc('add')}
+                        className="inline-flex items-center gap-1 rounded border border-[#0F2942] bg-[#0F2942] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                      >
+                        <Nfc className="h-3 w-3" />
+                        {nfcScanningFor === 'add' ? 'Tap card now…' : 'Tap NFC Card'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUseLastScanned('add')}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Use Last Scanned
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      value={stuCard}
+                      onChange={(e) => setStuCard(e.target.value)}
+                      placeholder="Card Label / Code (e.g. NTAG-001)"
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <input
+                      value={stuCardUid}
+                      onChange={(e) => setStuCardUid(e.target.value)}
+                      placeholder="Hardware NFC UUID (auto-filled on tap)"
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  </div>
+                  {(findDuplicateCardOwner(stuCardUid) || findDuplicateCardOwner(stuCard)) && (
+                    <p className="flex items-center gap-1.5 text-[11px] text-rose-700">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      Duplicate card detected: already mapped to{' '}
+                      <strong>{findDuplicateCardOwner(stuCardUid) || findDuplicateCardOwner(stuCard)}</strong>
+                    </p>
+                  )}
+                  {nfcStatusMsg && <p className="text-[11px] text-[#0F2942]">{nfcStatusMsg}</p>}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <input
                     value={stuLoginOverride}
@@ -697,10 +975,24 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         return (
                           <tr key={s.id} className="hover:bg-slate-50">
                             <td className="px-4 py-2.5">
-                              <p className="font-semibold text-slate-900">{s.name}</p>
-                              <p className="font-mono text-[11px] text-slate-500">
-                                {s.loginId} · {s.cardCode}
-                              </p>
+                              <div className="flex items-center gap-2.5">
+                                <div className="h-10 w-[30px] shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-100 flex items-center justify-center">
+                                  {s.photoUrl ? (
+                                    <img src={s.photoUrl} alt={s.name} className="h-full w-full object-cover" />
+                                  ) : (
+                                    <User className="h-4 w-4 text-slate-400" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-900 truncate">{s.name}</p>
+                                  <p className="font-mono text-[11px] text-slate-500">
+                                    {s.loginId} · {s.cardCode}
+                                  </p>
+                                  {s.cardUid && (
+                                    <p className="font-mono text-[10px] text-emerald-700">UID: {s.cardUid}</p>
+                                  )}
+                                </div>
+                              </div>
                             </td>
                             <td className="px-4 py-2.5">
                               <p>{s.className}-{s.section}</p>
@@ -841,19 +1133,35 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     </div>
 
                     {docType === 'id' ? (
-                      <div className="mt-4 space-y-1.5">
-                        <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
-                        <p>
-                          Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll:{' '}
-                          {selectedStudent.rollNo}
-                        </p>
-                        <p>
-                          Guardian: {selectedStudent.guardianName} ({selectedStudent.guardianPhone})
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-600">NFC Card: {selectedStudent.cardCode}</p>
-                        <p className="text-[11px] text-slate-600">
-                          Attendance: {selectedStudent.attendancePct}% · Fee Due: ₹{selectedStudent.feeDue.toLocaleString('en-IN')}
-                        </p>
+                      <div className="mt-4 flex items-start gap-4">
+                        <div className="h-[96px] w-[72px] shrink-0 overflow-hidden rounded border border-slate-300 bg-slate-50 flex items-center justify-center">
+                          {selectedStudent.photoUrl ? (
+                            <img
+                              src={selectedStudent.photoUrl}
+                              alt={selectedStudent.name}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <User className="h-7 w-7 text-slate-300" />
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
+                          <p>
+                            Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll:{' '}
+                            {selectedStudent.rollNo}
+                          </p>
+                          <p>
+                            Guardian: {selectedStudent.guardianName} ({selectedStudent.guardianPhone})
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-600">
+                            NFC: {selectedStudent.cardCode}
+                            {selectedStudent.cardUid ? ` · UID ${selectedStudent.cardUid}` : ''}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            Attendance: {selectedStudent.attendancePct}% · Fee Due: ₹{selectedStudent.feeDue.toLocaleString('en-IN')}
+                          </p>
+                        </div>
                       </div>
                     ) : (
                       <p className="mt-4 leading-relaxed text-slate-700">
@@ -918,6 +1226,92 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Passport photo & NFC mapping inside Edit modal */}
+            <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center text-xs">
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="h-[80px] w-[60px] overflow-hidden rounded border border-slate-300 bg-white flex items-center justify-center">
+                  {editingStudent.photoUrl ? (
+                    <img src={editingStudent.photoUrl} alt={editingStudent.name} className="h-full w-full object-cover" />
+                  ) : (
+                    <User className="h-6 w-6 text-slate-300" />
+                  )}
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:border-[#0F2942]">
+                    <Camera className="h-3 w-3" />
+                    {editingStudent.photoUrl ? 'Replace Photo' : 'Upload 3:4 Photo'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={(e) => {
+                        void handlePassportPhotoSelected(e.target.files?.[0], 'edit');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {editingStudent.photoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingStudent({ ...editingStudent, photoUrl: undefined })}
+                      className="text-left text-[10px] text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Remove Photo
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex-1 space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleScanWebNfc('edit')}
+                    className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                  >
+                    <Nfc className="h-3 w-3" />
+                    {nfcScanningFor === 'edit' ? 'Tap card now…' : 'Tap NFC to Map'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUseLastScanned('edit')}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] cursor-pointer"
+                  >
+                    Use Last Scanned
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    value={editingStudent.cardUid || ''}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, cardUid: e.target.value.toUpperCase() })}
+                    placeholder="NFC Hardware UUID"
+                    className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                  />
+                  <select
+                    value={editingStudent.cardStatus || 'active'}
+                    onChange={(e) =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        cardStatus: e.target.value as StudentRecord['cardStatus'],
+                      })
+                    }
+                    className="rounded border border-slate-300 bg-white px-2 py-1"
+                  >
+                    <option value="active">Card Active</option>
+                    <option value="unassigned">Card Unassigned</option>
+                    <option value="revoked">Card Revoked</option>
+                  </select>
+                </div>
+                {(findDuplicateCardOwner(editingStudent.cardUid || '', editingStudent.id) ||
+                  findDuplicateCardOwner(editingStudent.cardCode || '', editingStudent.id)) && (
+                  <p className="text-[11px] text-rose-700">
+                    Warning: NFC card already mapped to{' '}
+                    {findDuplicateCardOwner(editingStudent.cardUid || '', editingStudent.id) ||
+                      findDuplicateCardOwner(editingStudent.cardCode || '', editingStudent.id)}
+                  </p>
+                )}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-600">Full Name</label>
@@ -945,19 +1339,27 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-600">Class</label>
-                <input
+                <select
                   value={editingStudent.className}
                   onChange={(e) => setEditingStudent({ ...editingStudent, className: e.target.value })}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
-                />
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  {Array.from(new Set([...classNameOptions, editingStudent.className])).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-600">Section</label>
-                <input
+                <select
                   value={editingStudent.section}
                   onChange={(e) => setEditingStudent({ ...editingStudent, section: e.target.value })}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
-                />
+                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  {Array.from(new Set([...getSectionOptionsForClass(editingStudent.className), editingStudent.section])).map((sec) => (
+                    <option key={sec} value={sec}>{sec}</option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-600">Roll No</label>
@@ -1137,11 +1539,23 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div className="flex flex-wrap gap-2">
                 <input
+                  value={newMarkExam}
+                  onChange={(e) => setNewMarkExam(e.target.value)}
+                  placeholder="Exam (e.g. Unit Test 1)"
+                  className="w-32 rounded border border-slate-300 px-2.5 py-1.5"
+                />
+                <input
                   value={newMarkSubject}
                   onChange={(e) => setNewMarkSubject(e.target.value)}
                   placeholder="Subject"
+                  list="subject-suggestions"
                   className="flex-1 min-w-[120px] rounded border border-slate-300 px-2.5 py-1.5"
                 />
+                <datalist id="subject-suggestions">
+                  {DEFAULT_SUBJECTS.map((sub) => (
+                    <option key={sub} value={sub} />
+                  ))}
+                </datalist>
                 <input
                   type="number"
                   value={newMarkScore}
@@ -1388,7 +1802,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
               <input value={editingAdm.applicantName} onChange={(e) => setEditingAdm({ ...editingAdm, applicantName: e.target.value })} placeholder="Applicant" className="rounded border border-slate-300 px-3 py-1.5" />
-              <input value={editingAdm.targetClass} onChange={(e) => setEditingAdm({ ...editingAdm, targetClass: e.target.value })} placeholder="Class" className="rounded border border-slate-300 px-3 py-1.5" />
+              <select
+                value={editingAdm.targetClass}
+                onChange={(e) => setEditingAdm({ ...editingAdm, targetClass: e.target.value })}
+                className="rounded border border-slate-300 bg-white px-3 py-1.5"
+              >
+                {Array.from(new Set([...classNameOptions, editingAdm.targetClass])).map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
               <input value={editingAdm.guardianName} onChange={(e) => setEditingAdm({ ...editingAdm, guardianName: e.target.value })} placeholder="Guardian" className="rounded border border-slate-300 px-3 py-1.5" />
               <input value={editingAdm.phone} onChange={(e) => setEditingAdm({ ...editingAdm, phone: e.target.value })} placeholder="Phone" className="rounded border border-slate-300 px-3 py-1.5" />
               <input value={editingAdm.email} onChange={(e) => setEditingAdm({ ...editingAdm, email: e.target.value })} placeholder="Email" className="rounded border border-slate-300 px-3 py-1.5" />
@@ -1593,12 +2015,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <td className="px-4 py-2.5">
                             <p className="font-semibold text-slate-900">{st.name}</p>
                             <p className="font-mono text-[11px] text-slate-500">{st.loginId} · {st.cardCode}</p>
+                            {st.email && <p className="text-[10px] text-slate-500 truncate max-w-[180px]">{st.email}</p>}
                           </td>
                           <td className="px-4 py-2.5">
                             <p className="capitalize">{st.role.replace('_', ' ')} · {st.department}</p>
                             <p className="text-[11px] text-slate-500">
                               Classes: {st.assignedClasses.length ? st.assignedClasses.join(', ') : 'None'}
                             </p>
+                            {st.assignedSubjects && st.assignedSubjects.length > 0 && (
+                              <p className="text-[11px] text-[#0F2942] font-medium">
+                                Subjects: {st.assignedSubjects.join(', ')}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-2.5 text-slate-600 text-[11px]">{st.modules.join(', ')}</td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">
@@ -1777,11 +2205,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </select>
               <input value={stLoginId} onChange={(e) => setStLoginId(e.target.value)} placeholder="ID (auto)" className="rounded border border-slate-300 px-2 py-2 font-mono" />
             </div>
+            <input value={stEmail} onChange={(e) => setStEmail(e.target.value)} type="email" placeholder="Google Email (links teacher login)" className="w-full rounded border border-slate-300 px-3 py-2" />
             <input value={stDept} onChange={(e) => setStDept(e.target.value)} placeholder="Department" className="w-full rounded border border-slate-300 px-3 py-2" />
             <div className="grid grid-cols-2 gap-2">
               <input value={stPhone} onChange={(e) => setStPhone(e.target.value)} placeholder="Phone" className="rounded border border-slate-300 px-2 py-2" />
-              <input value={stCard} onChange={(e) => setStCard(e.target.value)} placeholder="NFC Card" className="rounded border border-slate-300 px-2 py-2 font-mono" />
+              <input value={stCard} onChange={(e) => setStCard(e.target.value)} placeholder="NFC Card Code" className="rounded border border-slate-300 px-2 py-2 font-mono" />
             </div>
+            <input value={stCardUid} onChange={(e) => setStCardUid(e.target.value)} placeholder="NFC Hardware UUID (optional)" className="w-full rounded border border-slate-300 px-3 py-2 font-mono" />
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-slate-600">Salary (₹)</label>
@@ -1793,7 +2223,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Managed Classes</label>
+              <label className="block font-medium text-slate-700 mb-1">Assigned Classes</label>
               <div className="flex flex-wrap gap-1.5">
                 {classes.map((c) => {
                   const tag = `${c.name}-${c.section}`;
@@ -1813,6 +2243,48 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Assigned Subjects (for Exam Marks)</label>
+              <div className="flex flex-wrap gap-1.5">
+                {Array.from(new Set([...DEFAULT_SUBJECTS, ...stSubjects])).map((subj) => {
+                  const active = stSubjects.includes(subj);
+                  return (
+                    <button
+                      key={subj}
+                      type="button"
+                      onClick={() =>
+                        setStSubjects((prev) => (active ? prev.filter((x) => x !== subj) : [...prev, subj]))
+                      }
+                      className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
+                        active ? 'border-amber-600 bg-amber-600 text-white' : 'border-slate-300 bg-white text-slate-600'
+                      }`}
+                    >
+                      {subj}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-1.5 flex gap-1.5">
+                <input
+                  value={stCustomSubject}
+                  onChange={(e) => setStCustomSubject(e.target.value)}
+                  placeholder="Add custom subject..."
+                  className="flex-1 rounded border border-slate-300 px-2 py-1 text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const s = stCustomSubject.trim();
+                    if (!s || stSubjects.includes(s)) return;
+                    setStSubjects((prev) => [...prev, s]);
+                    setStCustomSubject('');
+                  }}
+                  className="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50 cursor-pointer"
+                >
+                  Add
+                </button>
               </div>
             </div>
             <div>

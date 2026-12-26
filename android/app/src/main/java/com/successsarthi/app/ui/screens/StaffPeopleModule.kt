@@ -1,0 +1,976 @@
+package com.successsarthi.app.ui.screens
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.successsarthi.app.data.model.AdmissionRecord
+import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.SchoolClass
+import com.successsarthi.app.data.model.StaffRecord
+import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.nfc.reader.NfcHardwareStatus
+import com.successsarthi.app.nfc.reader.NfcReaderManager
+import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
+import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
+import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SmartSchoolImage
+import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.encodePassportPhotoDataUrl
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
+import com.successsarthi.app.ui.theme.SarthiColors
+import java.util.Locale
+
+@Composable
+fun PeopleAndAdmissionsModule(
+    snapshot: ErpSnapshot,
+    canWriteStudents: Boolean,
+    canWriteClasses: Boolean,
+    canWriteStaff: Boolean,
+    canResetPasswords: Boolean,
+    lastScannedNfcCode: String?,
+    readerManager: NfcReaderManager?,
+    onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
+    onAddStudent: (
+        name: String,
+        className: String,
+        section: String,
+        guardian: String,
+        phone: String,
+        cardCode: String,
+        cardUid: String,
+        cardStatus: String,
+        photoUrl: String?,
+        parentalConsent: Boolean,
+    ) -> Unit,
+    onUpdateStudent: (StudentRecord) -> Unit,
+    onSaveClass: (SchoolClass) -> Unit,
+    onSaveStaff: (StaffRecord) -> Unit,
+    onResetStudentPassword: (StudentRecord) -> Unit,
+) {
+    var subTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("Students (${snapshot.students.size})", "Admissions (${snapshot.admissions.size})", "Classes (${snapshot.classes.size})", "Staff (${snapshot.staff.size})")
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(tabs.indices.toList()) { idx ->
+                FilterChip(
+                    selected = subTab == idx,
+                    onClick = { subTab = idx },
+                    label = { Text(tabs[idx], maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SarthiColors.Navy,
+                        selectedLabelColor = Color.White,
+                    ),
+                )
+            }
+        }
+
+        when (subTab) {
+            0 -> StudentsSubSection(
+                snapshot = snapshot,
+                canWriteStudents = canWriteStudents,
+                canResetPasswords = canResetPasswords,
+                lastScannedNfcCode = lastScannedNfcCode,
+                readerManager = readerManager,
+                onAddStudent = onAddStudent,
+                onUpdateStudent = onUpdateStudent,
+                onResetStudentPassword = onResetStudentPassword,
+            )
+            1 -> AdmissionsSubSection(
+                snapshot = snapshot,
+                canWriteStudents = canWriteStudents,
+                onUpdateAdmissionStatus = onUpdateAdmissionStatus,
+            )
+            2 -> ClassesSubSection(
+                snapshot = snapshot,
+                canWriteClasses = canWriteClasses,
+                onSaveClass = onSaveClass,
+            )
+            3 -> StaffSubSection(
+                snapshot = snapshot,
+                canWriteStaff = canWriteStaff,
+                lastScannedNfcCode = lastScannedNfcCode,
+                readerManager = readerManager,
+                onSaveStaff = onSaveStaff,
+            )
+        }
+    }
+}
+
+@Composable
+private fun NfcRegisterStrip(
+    cardUid: String,
+    cardCode: String,
+    lastScannedNfcCode: String?,
+    readerManager: NfcReaderManager?,
+    duplicateOwner: String?,
+    onUidCaptured: (uid: String, code: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    var scanning by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(scanning, activity, readerManager) {
+        if (scanning && activity != null && readerManager != null) {
+            val status = readerManager.getHardwareStatus()
+            if (status != NfcHardwareStatus.AVAILABLE_ENABLED) {
+                statusMsg = if (status == NfcHardwareStatus.AVAILABLE_DISABLED) {
+                    "Enable NFC in phone settings first."
+                } else {
+                    "This device has no NFC hardware."
+                }
+                scanning = false
+            } else {
+                statusMsg = "Hold student NFC card against the back of this phone..."
+                val started = readerManager.startReaderMode(
+                    activity = activity,
+                    allowDevUidFallback = true,
+                ) { result ->
+                    val uid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
+                    val code = result.credential.ifBlank { uid }
+                    if (uid.isNotBlank()) {
+                        onUidCaptured(uid.uppercase(Locale.US), code)
+                        statusMsg = "Captured UID: ${uid.uppercase(Locale.US)}"
+                        scanning = false
+                    } else {
+                        statusMsg = result.errorMessage ?: "Could not read card UID."
+                    }
+                }
+                if (!started) {
+                    statusMsg = "Could not start NFC reader mode."
+                    scanning = false
+                }
+            }
+        }
+        onDispose {
+            if (activity != null && readerManager != null && scanning) {
+                readerManager.stopReaderMode(activity)
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(
+                onClick = { scanning = !scanning },
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (scanning) "Stop NFC Scan" else "Tap NFC to Register", maxLines = 1)
+            }
+            if (!lastScannedNfcCode.isNullOrBlank()) {
+                TextButton(
+                    onClick = {
+                        onUidCaptured(lastScannedNfcCode.uppercase(Locale.US), cardCode.ifBlank { lastScannedNfcCode })
+                        statusMsg = "Applied last scanned code."
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text("Use Last", maxLines = 1)
+                }
+            }
+        }
+        if (!statusMsg.isNullOrBlank()) {
+            InlineNoticeBanner(
+                message = statusMsg!!,
+                isSuccess = statusMsg!!.startsWith("Captured") || statusMsg!!.startsWith("Applied"),
+                isError = statusMsg!!.startsWith("Could not") || statusMsg!!.startsWith("Enable") || statusMsg!!.startsWith("This device"),
+            )
+        }
+        if (!duplicateOwner.isNullOrBlank()) {
+            InlineNoticeBanner(
+                message = "Duplicate card UID: already assigned to $duplicateOwner.",
+                isError = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudentsSubSection(
+    snapshot: ErpSnapshot,
+    canWriteStudents: Boolean,
+    canResetPasswords: Boolean,
+    lastScannedNfcCode: String?,
+    readerManager: NfcReaderManager?,
+    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean) -> Unit,
+    onUpdateStudent: (StudentRecord) -> Unit,
+    onResetStudentPassword: (StudentRecord) -> Unit,
+) {
+    val context = LocalContext.current
+    var search by remember { mutableStateOf("") }
+    var formOpen by remember { mutableStateOf(false) }
+    var editingStudent by remember { mutableStateOf<StudentRecord?>(null) }
+
+    var name by remember { mutableStateOf("") }
+    var className by remember { mutableStateOf("Grade 5") }
+    var section by remember { mutableStateOf("A") }
+    var guardian by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var cardCode by remember { mutableStateOf("") }
+    var cardUid by remember { mutableStateOf("") }
+    var cardStatus by remember { mutableStateOf("active") }
+    var photoUrl by remember { mutableStateOf<String?>(null) }
+    var parentalConsent by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = encodePassportPhotoDataUrl(context, uri, 240, 320)
+            if (encoded != null) photoUrl = encoded
+        }
+    }
+
+    val classOptions = remember(snapshot.classes, snapshot.students) {
+        val names = (snapshot.classes.map { it.name } + snapshot.students.map { it.className } + listOf("Nursery", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5", "Grade 6", "Grade 7", "Grade 8", "Grade 9", "Grade 10"))
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+        names.map { it to it }
+    }
+    val sectionOptions = remember(snapshot.classes, className) {
+        val secs = (snapshot.classes.filter { it.name == className }.map { it.section } + DEFAULT_SECTIONS)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+        secs.map { it to "Section $it" }
+    }
+
+    val duplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editingStudent) {
+        val normalized = cardUid.trim().uppercase(Locale.US)
+        if (normalized.isBlank()) null
+        else {
+            snapshot.students.firstOrNull {
+                it.id != editingStudent?.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+            }?.let { "${it.name} (${it.loginId})" }
+                ?: snapshot.staff.firstOrNull {
+                    it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                }?.let { "Staff: ${it.name}" }
+        }
+    }
+
+    fun resetForm() {
+        editingStudent = null
+        name = ""
+        className = snapshot.classes.firstOrNull()?.name ?: "Grade 5"
+        section = snapshot.classes.firstOrNull()?.section ?: "A"
+        guardian = ""
+        phone = ""
+        cardCode = ""
+        cardUid = ""
+        cardStatus = "active"
+        photoUrl = null
+        parentalConsent = false
+    }
+
+    val filteredStudents = remember(snapshot.students, search) {
+        if (search.isBlank()) snapshot.students
+        else snapshot.students.filter {
+            it.name.contains(search, ignoreCase = true) ||
+                it.loginId.contains(search, ignoreCase = true) ||
+                it.className.contains(search, ignoreCase = true) ||
+                it.cardUid?.contains(search, ignoreCase = true) == true
+        }
+    }
+
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Student Directory (${filteredStudents.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                if (canWriteStudents) {
+                    OutlinedButton(
+                        onClick = {
+                            if (formOpen) {
+                                formOpen = false
+                                resetForm()
+                            } else {
+                                resetForm()
+                                formOpen = true
+                            }
+                        },
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (formOpen) "Close" else "Add Student")
+                    }
+                }
+            }
+
+            if (formOpen) {
+                Surface(
+                    color = SarthiColors.SurfaceSubtle,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (editingStudent != null) "Edit Student · ${editingStudent!!.loginId}" else "Register New Student",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SarthiColors.Navy,
+                        )
+
+                        // 3:4 Passport Photo Row
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, SarthiColors.Border),
+                                color = SarthiColors.SurfaceWhite,
+                                modifier = Modifier
+                                    .width(60.dp)
+                                    .aspectRatio(3f / 4f),
+                            ) {
+                                SmartSchoolImage(
+                                    url = photoUrl,
+                                    contentDescription = "Student passport photo preview",
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle)
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Upload Passport Photo (3:4)")
+                                }
+                                Text(
+                                    text = "Auto-cropped & compressed for Topper banner and ID card",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Student Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SarthiDropdown(
+                                label = "Class",
+                                selectedValue = className,
+                                options = classOptions,
+                                onSelect = { className = it },
+                                modifier = Modifier.weight(1f),
+                            )
+                            SarthiDropdown(
+                                label = "Section",
+                                selectedValue = section,
+                                options = sectionOptions,
+                                onSelect = { section = it },
+                                modifier = Modifier.weight(0.8f),
+                            )
+                        }
+                        OutlinedTextField(value = guardian, onValueChange = { guardian = it }, label = { Text("Guardian Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = { phone = it },
+                            label = { Text("Guardian Phone") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        HorizontalDivider(color = SarthiColors.Border)
+                        Text("NFC Card Registration", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        NfcRegisterStrip(
+                            cardUid = cardUid,
+                            cardCode = cardCode,
+                            lastScannedNfcCode = lastScannedNfcCode,
+                            readerManager = readerManager,
+                            duplicateOwner = duplicateOwner,
+                            onUidCaptured = { uid, code ->
+                                cardUid = uid
+                                if (cardCode.isBlank()) cardCode = code
+                            },
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = cardCode,
+                                onValueChange = { cardCode = it },
+                                label = { Text("Card Code") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = cardUid,
+                                onValueChange = { cardUid = it.uppercase(Locale.US) },
+                                label = { Text("NFC UID (Hex)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        SarthiDropdown(
+                            label = "Card Status",
+                            selectedValue = cardStatus,
+                            options = listOf("active" to "Active", "inactive" to "Inactive", "lost" to "Lost / Blocked"),
+                            onSelect = { cardStatus = it },
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = parentalConsent, onCheckedChange = { parentalConsent = it })
+                            Text(
+                                text = "Parental consent to display name & photo on topper banner",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkMuted,
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val editing = editingStudent
+                                if (editing != null) {
+                                    onUpdateStudent(
+                                        editing.copy(
+                                            name = name.trim(),
+                                            className = className.trim(),
+                                            section = section.trim(),
+                                            guardianName = guardian.trim(),
+                                            guardianPhone = phone.trim(),
+                                            cardCode = cardCode.trim(),
+                                            cardUid = cardUid.trim().uppercase(Locale.US).ifBlank { null },
+                                            cardStatus = cardStatus,
+                                            photoUrl = photoUrl,
+                                            parentalConsent = parentalConsent,
+                                        )
+                                    )
+                                } else {
+                                    onAddStudent(name, className, section, guardian, phone, cardCode, cardUid, cardStatus, photoUrl, parentalConsent)
+                                }
+                                resetForm()
+                                formOpen = false
+                            },
+                            enabled = duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() && phone.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Text(if (editingStudent != null) "Save Student Changes" else "Allocate ID & Save Student")
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Search name, ID, class, or NFC UID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            filteredStudents.take(40).forEach { stu ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                        modifier = Modifier.width(36.dp).aspectRatio(3f / 4f),
+                    ) {
+                        SmartSchoolImage(url = stu.photoUrl, contentDescription = stu.name, modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${stu.loginId} · ${stu.className}-${stu.section} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                            color = SarthiColors.InkSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (canWriteStudents) {
+                        IconButton(
+                            onClick = {
+                                editingStudent = stu
+                                name = stu.name
+                                className = stu.className
+                                section = stu.section
+                                guardian = stu.guardianName
+                                phone = stu.guardianPhone
+                                cardCode = stu.cardCode
+                                cardUid = stu.cardUid.orEmpty()
+                                cardStatus = stu.cardStatus ?: "active"
+                                photoUrl = stu.photoUrl
+                                parentalConsent = stu.parentalConsent
+                                formOpen = true
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
+                        }
+                    }
+                    if (canResetPasswords) {
+                        OutlinedButton(onClick = { onResetStudentPassword(stu) }, modifier = Modifier.height(48.dp)) {
+                            Text("Reset PW")
+                        }
+                    }
+                }
+                HorizontalDivider(color = SarthiColors.Border)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdmissionsSubSection(
+    snapshot: ErpSnapshot,
+    canWriteStudents: Boolean,
+    onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
+) {
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Admission Enquiries (${snapshot.admissions.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+            if (snapshot.admissions.isEmpty()) {
+                Text("No admission enquiries yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+            } else {
+                snapshot.admissions.take(25).forEach { adm ->
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${adm.applicantName} (${adm.targetClass})", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                Text("${adm.guardianName} · ${adm.phone}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                            }
+                            StatusPill(
+                                adm.status.replaceFirstChar { it.uppercase() },
+                                if (adm.status == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
+                                if (adm.status == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
+                            )
+                        }
+                        if (canWriteStudents && adm.status == "pending") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "approved") }, modifier = Modifier.height(48.dp)) { Text("Approve") }
+                                OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "rejected") }, modifier = Modifier.height(48.dp)) { Text("Reject") }
+                            }
+                        }
+                        HorizontalDivider(color = SarthiColors.Border)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClassesSubSection(
+    snapshot: ErpSnapshot,
+    canWriteClasses: Boolean,
+    onSaveClass: (SchoolClass) -> Unit,
+) {
+    var editing by remember { mutableStateOf<SchoolClass?>(null) }
+    var formOpen by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var section by remember { mutableStateOf("A") }
+    var teacherId by remember { mutableStateOf("") }
+    var monthlyFee by remember { mutableStateOf("") }
+
+    val teacherOptions = remember(snapshot.staff) {
+        listOf("" to "Unassigned") + snapshot.staff.map { it.id to "${it.name} (${it.role})" }
+    }
+
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Classes & Class Teachers (${snapshot.classes.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                if (canWriteClasses) {
+                    OutlinedButton(
+                        onClick = {
+                            editing = null; name = ""; section = "A"; teacherId = ""; monthlyFee = ""
+                            formOpen = !formOpen
+                        },
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (formOpen) "Close" else "Add Class")
+                    }
+                }
+            }
+
+            if (formOpen && canWriteClasses) {
+                Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Class (e.g., Grade 5)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            SarthiDropdown(
+                                label = "Section",
+                                selectedValue = section,
+                                options = DEFAULT_SECTIONS.map { it to it },
+                                onSelect = { section = it },
+                                modifier = Modifier.weight(0.6f),
+                            )
+                        }
+                        SarthiDropdown(
+                            label = "Class Teacher",
+                            selectedValue = teacherId,
+                            options = teacherOptions,
+                            onSelect = { teacherId = it },
+                        )
+                        OutlinedTextField(
+                            value = monthlyFee,
+                            onValueChange = { monthlyFee = it },
+                            label = { Text("Monthly Fee (₹)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                val t = snapshot.staff.firstOrNull { it.id == teacherId }
+                                onSaveClass(
+                                    (editing ?: SchoolClass()).copy(
+                                        name = name.trim(),
+                                        section = section.trim(),
+                                        classTeacherId = t?.id,
+                                        teacherName = t?.name.orEmpty(),
+                                        monthlyFee = monthlyFee.toDoubleOrNull() ?: 0.0,
+                                    )
+                                )
+                                formOpen = false; editing = null
+                            },
+                            enabled = name.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) { Text(if (editing != null) "Save Class" else "Create Class") }
+                    }
+                }
+            }
+
+            snapshot.classes.forEach { cls ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${cls.name} – Section ${cls.section}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                        Text(
+                            "Class Teacher: ${cls.teacherName.ifBlank { "Unassigned" }} · Fee ₹${cls.monthlyFee.toInt()}/mo",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkSubtle,
+                        )
+                    }
+                    if (canWriteClasses) {
+                        IconButton(onClick = {
+                            editing = cls
+                            name = cls.name
+                            section = cls.section
+                            teacherId = cls.classTeacherId.orEmpty()
+                            monthlyFee = if (cls.monthlyFee > 0) cls.monthlyFee.toInt().toString() else ""
+                            formOpen = true
+                        }) {
+                            Icon(Icons.Outlined.Edit, contentDescription = "Edit class", tint = SarthiColors.Navy)
+                        }
+                    }
+                }
+                HorizontalDivider(color = SarthiColors.Border)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffSubSection(
+    snapshot: ErpSnapshot,
+    canWriteStaff: Boolean,
+    lastScannedNfcCode: String?,
+    readerManager: NfcReaderManager?,
+    onSaveStaff: (StaffRecord) -> Unit,
+) {
+    var formOpen by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<StaffRecord?>(null) }
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("teacher") }
+    var phone by remember { mutableStateOf("") }
+    var cardCode by remember { mutableStateOf("") }
+    var cardUid by remember { mutableStateOf("") }
+    var selectedClasses by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedSubjects by remember { mutableStateOf<List<String>>(emptyList()) }
+    var customSubject by remember { mutableStateOf("") }
+
+    val availableClassKeys = remember(snapshot.classes) {
+        snapshot.classes.map { "${it.name}-${it.section}" }.distinct().ifEmpty { listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") }
+    }
+
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Teachers & Staff (${snapshot.staff.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                if (canWriteStaff) {
+                    OutlinedButton(
+                        onClick = {
+                            editing = null; name = ""; email = ""; role = "teacher"; phone = ""; cardCode = ""; cardUid = ""
+                            selectedClasses = emptyList(); selectedSubjects = emptyList()
+                            formOpen = !formOpen
+                        },
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (formOpen) "Close" else "Add Staff")
+                    }
+                }
+            }
+
+            if (formOpen && canWriteStaff) {
+                Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it },
+                            label = { Text("Google Login Email (links teacher account)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SarthiDropdown(
+                                label = "Role",
+                                selectedValue = role,
+                                options = listOf("teacher" to "Teacher", "staff" to "Staff", "executive" to "Executive"),
+                                onSelect = { role = it },
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                label = { Text("Phone") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text("Assigned Classes", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(availableClassKeys) { clsKey ->
+                                val selected = selectedClasses.contains(clsKey)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedClasses = if (selected) selectedClasses - clsKey else selectedClasses + clsKey
+                                    },
+                                    label = { Text(clsKey) },
+                                )
+                            }
+                        }
+                        Text("Assigned Subjects", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val allSubs = (DEFAULT_SUBJECTS + selectedSubjects).distinct()
+                            items(allSubs) { sub ->
+                                val selected = selectedSubjects.contains(sub)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedSubjects = if (selected) selectedSubjects - sub else selectedSubjects + sub
+                                    },
+                                    label = { Text(sub) },
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(value = customSubject, onValueChange = { customSubject = it }, label = { Text("Add custom subject") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = {
+                                    val s = customSubject.trim()
+                                    if (s.isNotBlank() && !selectedSubjects.contains(s)) {
+                                        selectedSubjects = selectedSubjects + s
+                                    }
+                                    customSubject = ""
+                                },
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("Add") }
+                        }
+                        NfcRegisterStrip(
+                            cardUid = cardUid,
+                            cardCode = cardCode,
+                            lastScannedNfcCode = lastScannedNfcCode,
+                            readerManager = readerManager,
+                            duplicateOwner = null,
+                            onUidCaptured = { uid, code ->
+                                cardUid = uid
+                                if (cardCode.isBlank()) cardCode = code
+                            },
+                        )
+                        Button(
+                            onClick = {
+                                onSaveStaff(
+                                    (editing ?: StaffRecord()).copy(
+                                        name = name.trim(),
+                                        email = email.trim().ifBlank { null },
+                                        role = role,
+                                        phone = phone.trim(),
+                                        cardCode = cardCode.trim(),
+                                        cardUid = cardUid.trim().uppercase(Locale.US).ifBlank { null },
+                                        assignedClasses = selectedClasses,
+                                        assignedSubjects = selectedSubjects,
+                                    )
+                                )
+                                formOpen = false; editing = null
+                            },
+                            enabled = name.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) { Text(if (editing != null) "Save Staff Changes" else "Save Staff Member") }
+                    }
+                }
+            }
+
+            snapshot.staff.forEach { stf ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${stf.name} · ${stf.role.uppercase()}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                        if (!stf.email.isNullOrBlank()) {
+                            Text(stf.email!!, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                        }
+                        if (stf.assignedSubjects.isNotEmpty() || stf.assignedClasses.isNotEmpty()) {
+                            Text(
+                                text = listOfNotNull(
+                                    stf.assignedClasses.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                                    stf.assignedSubjects.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.GoldDark,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (canWriteStaff) {
+                        IconButton(onClick = {
+                            editing = stf
+                            name = stf.name
+                            email = stf.email.orEmpty()
+                            role = stf.role
+                            phone = stf.phone
+                            cardCode = stf.cardCode
+                            cardUid = stf.cardUid.orEmpty()
+                            selectedClasses = stf.assignedClasses
+                            selectedSubjects = stf.assignedSubjects
+                            formOpen = true
+                        }) {
+                            Icon(Icons.Outlined.Edit, contentDescription = "Edit staff", tint = SarthiColors.Navy)
+                        }
+                    }
+                }
+                HorizontalDivider(color = SarthiColors.Border)
+            }
+        }
+    }
+}

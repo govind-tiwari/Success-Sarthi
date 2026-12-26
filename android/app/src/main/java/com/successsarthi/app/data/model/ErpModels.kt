@@ -38,6 +38,11 @@ data class StudentMark(
     val score: Double = 0.0,
     val maxScore: Double = 100.0,
     val grade: String = "",
+    val examName: String? = null,
+    val enteredBy: String? = null,
+    val updatedAt: String? = null,
+    val notifiedStudent: Boolean? = null,
+    val notifiedClassTeacher: Boolean? = null,
 )
 
 @Serializable
@@ -50,6 +55,10 @@ data class StudentRecord(
     val section: String = "",
     val rollNo: String = "",
     val cardCode: String = "",
+    val cardUid: String? = null,
+    val cardStatus: String? = "active",
+    val photoUrl: String? = null,
+    val photoR2Key: String? = null,
     val guardianName: String = "",
     val guardianPhone: String = "",
     val parentalConsent: Boolean = false,
@@ -78,13 +87,16 @@ data class StaffRecord(
     val schoolId: String = "success-sarthi",
     val loginId: String = "",
     val name: String = "",
+    val email: String? = null,
     val role: String = "teacher",
     val department: String = "",
     val cardCode: String = "",
+    val cardUid: String? = null,
     val phone: String = "",
     val salary: Double = 0.0,
     val leaveBalance: Int = 0,
     val assignedClasses: List<String> = emptyList(),
+    val assignedSubjects: List<String> = emptyList(),
     val modules: List<String> = emptyList(),
     val leaveRequests: List<LeaveRequest> = emptyList(),
 )
@@ -195,6 +207,8 @@ data class NoticeRecord(
     val status: String = "sent",
     val recipientCount: Int = 0,
     val optInCount: Int = 0,
+    val senderName: String? = null,
+    val senderRole: String? = null,
 )
 
 @Serializable
@@ -234,6 +248,16 @@ data class AuditEntry(
 data class SchoolSettings(
     val schoolId: String = "success-sarthi",
     val schoolName: String = "Success Sarthi",
+    val schoolTagline: String? = null,
+    val academicSession: String? = "2026–27",
+    val heroBadgeText: String? = null,
+    val schoolAddress: String? = null,
+    val schoolPhone: String? = null,
+    val schoolEmail: String? = null,
+    val schoolLogoUrl: String? = null,
+    val showTopperBanner: Boolean? = true,
+    val featuredTopperStudentId: String? = "",
+    val libraryCountDisplay: String? = "6,400+",
     val dbProvider: String = "postgres-rest",
     val r2BucketName: String = "success-sarthi-media",
     val r2PublicBaseUrl: String = "",
@@ -415,4 +439,66 @@ data class SyncProfileResult(
 data class AllocatedStudentIdResult(
     val studentId: String,
     val nextSeq: Int,
+)
+
+@Serializable
+data class PublicTopper(
+    val studentId: String = "",
+    val name: String = "",
+    val className: String = "",
+    val section: String = "",
+    val percentage: Double = 0.0,
+    val grade: String = "-",
+    val totalScore: Double = 0.0,
+    val totalMax: Double = 0.0,
+    val photoUrl: String? = null,
+    val achievement: String? = null,
+    val consentVerified: Boolean = false,
+    val scope: String = "overall",
+)
+
+@Serializable
+data class PublicToppers(
+    val overall: PublicTopper? = null,
+    val byClass: List<PublicTopper> = emptyList(),
+)
+
+@Serializable
+data class PublicOverviewResponse(
+    val settings: SchoolSettings = SchoolSettings(),
+    val items: List<PublicContentItem> = emptyList(),
+    val toppers: PublicToppers = PublicToppers(),
+    val studentCount: Int = 0,
+    val classCount: Int = 0,
+)
+
+@Serializable
+data class SubmitMarksEntry(
+    val studentId: String,
+    val score: Double,
+    val maxScore: Double = 100.0,
+)
+
+@Serializable
+data class SubmitMarksRequest(
+    val schoolId: String,
+    val className: String,
+    val section: String,
+    val subject: String,
+    val examName: String,
+    val notifyStudent: Boolean = true,
+    val notifyClassTeacher: Boolean = true,
+    val entries: List<SubmitMarksEntry>,
+)
+
+@Serializable
+data class SubmitMarksResponse(
+    val ok: Boolean = false,
+    val error: String? = null,
+    val updatedCount: Int = 0,
+    val notifiedCount: Int = 0,
+    val classTeacherName: String? = null,
+    val updatedStudents: List<StudentRecord> = emptyList(),
+    val createdNotices: List<NoticeRecord> = emptyList(),
+    val auditEntry: AuditEntry? = null,
 )

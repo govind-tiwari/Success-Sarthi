@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
                     state.route == AppRoute.STAFF_PORTAL -> {
                         StaffErpScreen(
                             state = state,
+                            readerManager = appContainer.nfcReaderManager,
                             onRefresh = { viewModel.refreshStaffWorkspace() },
                             onBackHome = viewModel::navigateToHome,
                             onSignOut = viewModel::signOut,
@@ -109,10 +110,16 @@ class MainActivity : ComponentActivity() {
                             onRecordNfcTap = viewModel::recordNfcTap,
                             onUpdateAdmissionStatus = viewModel::updateAdmissionStatus,
                             onAddStudent = viewModel::addStudent,
+                            onUpdateStudent = viewModel::updateStudent,
+                            onSaveClass = viewModel::saveSchoolClass,
+                            onSaveStaff = viewModel::saveStaffMember,
                             onResetStudentPassword = viewModel::resetStudentPassword,
                             onCreateQuickBill = viewModel::createQuickBill,
                             onPublishNotice = viewModel::publishNotice,
                             onPublishAcademic = viewModel::publishAcademicItem,
+                            onSubmitExamMarks = viewModel::submitExamMarks,
+                            onUpsertContentItem = viewModel::upsertContentItem,
+                            onDeleteContentItem = viewModel::deleteContentItem,
                             onUpdateUserRole = viewModel::updateUserRole,
                             onSaveSettings = viewModel::saveSchoolSettings,
                             onPingHealth = viewModel::checkServerHealth,
@@ -133,7 +140,8 @@ class MainActivity : ComponentActivity() {
 
                 if (state.loginModalOpen) {
                     SignInDialog(
-                        schoolName = state.erpSnapshot?.settings?.schoolName ?: "Success Sarthi",
+                        schoolName = state.erpSnapshot?.settings?.schoolName?.ifBlank { null }
+                            ?: state.publicSettings.schoolName.ifBlank { "Success Sarthi" },
                         isProduction = state.envConfig.isProduction,
                         authLoading = state.authLoading,
                         authError = state.authError,

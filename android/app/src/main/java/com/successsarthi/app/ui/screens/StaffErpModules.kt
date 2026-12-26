@@ -1,5 +1,8 @@
 package com.successsarthi.app.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,205 +15,64 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Nfc
-import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.data.model.AdminConsoleData
-import com.successsarthi.app.data.model.AdmissionRecord
 import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.model.SubmitMarksEntry
+import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.ui.components.DEFAULT_EXAMS
+import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
+import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
 import com.successsarthi.app.ui.components.EmptyStateCard
+import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.calculateCbseGrade
+import com.successsarthi.app.ui.components.encodeLogoDataUrl
 import com.successsarthi.app.ui.components.formatInr
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
-
-@Composable
-fun PeopleAndAdmissionsModule(
-    snapshot: ErpSnapshot,
-    canWriteStudents: Boolean,
-    canResetPasswords: Boolean,
-    onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
-    onAddStudent: (name: String, className: String, section: String, guardian: String, phone: String) -> Unit,
-    onResetStudentPassword: (StudentRecord) -> Unit,
-) {
-    var search by remember { mutableStateOf("") }
-    var showAddForm by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
-    var newClass by remember { mutableStateOf("Grade 5") }
-    var newSection by remember { mutableStateOf("A") }
-    var newGuardian by remember { mutableStateOf("") }
-    var newPhone by remember { mutableStateOf("") }
-
-    val filteredStudents = remember(snapshot.students, search) {
-        if (search.isBlank()) snapshot.students
-        else snapshot.students.filter {
-            it.name.contains(search, ignoreCase = true) ||
-                it.loginId.contains(search, ignoreCase = true) ||
-                it.className.contains(search, ignoreCase = true)
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Admissions Review
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Admission Enquiries (${snapshot.admissions.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                if (snapshot.admissions.isEmpty()) {
-                    Text("No admission enquiries yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                } else {
-                    snapshot.admissions.take(10).forEach { adm ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${adm.applicantName} (${adm.targetClass})", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                    Text("${adm.guardianName} · ${adm.phone}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                                }
-                                StatusPill(
-                                    adm.status.replaceFirstChar { it.uppercase() },
-                                    if (adm.status == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
-                                    if (adm.status == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
-                                )
-                            }
-                            if (canWriteStudents && adm.status == "pending") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "approved") }) {
-                                        Text("Approve")
-                                    }
-                                    OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "rejected") }) {
-                                        Text("Reject")
-                                    }
-                                }
-                            }
-                            HorizontalDivider(color = SarthiColors.Border)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Student Directory + Quick Add
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Students (${filteredStudents.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    if (canWriteStudents) {
-                        OutlinedButton(onClick = { showAddForm = !showAddForm }) {
-                            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (showAddForm) "Close" else "Add")
-                        }
-                    }
-                }
-
-                if (showAddForm) {
-                    OutlinedTextField(value = newName, onValueChange = { newName = it }, label = { Text("Student Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = newClass, onValueChange = { newClass = it }, label = { Text("Class") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = newSection, onValueChange = { newSection = it }, label = { Text("Section") }, singleLine = true, modifier = Modifier.weight(0.6f))
-                    }
-                    OutlinedTextField(value = newGuardian, onValueChange = { newGuardian = it }, label = { Text("Guardian Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
-                        value = newPhone,
-                        onValueChange = { newPhone = it },
-                        label = { Text("Guardian Phone") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = {
-                            onAddStudent(newName, newClass, newSection, newGuardian, newPhone)
-                            newName = ""; newGuardian = ""; newPhone = ""; showAddForm = false
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) {
-                        Text("Allocate ID & Save Student")
-                    }
-                }
-
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    label = { Text("Search name, ID, or class") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                filteredStudents.take(25).forEach { stu ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            Text(
-                                "${stu.loginId} · ${stu.className}-${stu.section} · Card ${stu.cardCode}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = SarthiColors.InkSubtle,
-                            )
-                        }
-                        if (canResetPasswords) {
-                            OutlinedButton(onClick = { onResetStudentPassword(stu) }) {
-                                Text("Reset PW")
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = SarthiColors.Border)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun NfcAttendanceModule(
@@ -268,13 +130,11 @@ fun NfcAttendanceModule(
                     textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { onRecordTap(manualCode, "tap_in") },
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.weight(1f).height(48.dp),
-                    ) { Text("Submit Tap") }
-                }
+                Button(
+                    onClick = { onRecordTap(manualCode, "tap_in") },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Submit Tap") }
             }
         }
 
@@ -318,10 +178,17 @@ fun BillingModule(
     canWrite: Boolean,
     onCreateBill: (StudentRecord, label: String, amount: Double, mode: String) -> Unit,
 ) {
-    var selectedStudent by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()) }
+    var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
     var amountText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("upi") }
+
+    val studentOptions = remember(snapshot.students) {
+        snapshot.students.map { it.id to "${it.name} · ${it.className}-${it.section} (${it.loginId})" }
+    }
+    val selectedStudent = remember(snapshot.students, selectedStudentId) {
+        snapshot.students.firstOrNull { it.id == selectedStudentId } ?: snapshot.students.firstOrNull()
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (canWrite && selectedStudent != null) {
@@ -332,15 +199,12 @@ fun BillingModule(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Quick Fee Receipt", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(snapshot.students.take(10)) { stu ->
-                            FilterChip(
-                                selected = selectedStudent?.id == stu.id,
-                                onClick = { selectedStudent = stu },
-                                label = { Text(stu.name.substringBefore(' ')) },
-                            )
-                        }
-                    }
+                    SarthiDropdown(
+                        label = "Select Student",
+                        selectedValue = selectedStudent.id,
+                        options = studentOptions,
+                        onSelect = { selectedStudentId = it },
+                    )
                     OutlinedTextField(value = billLabel, onValueChange = { billLabel = it }, label = { Text("Item / Fee Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = amountText,
@@ -357,8 +221,7 @@ fun BillingModule(
                     }
                     Button(
                         onClick = {
-                            val stu = selectedStudent ?: return@Button
-                            onCreateBill(stu, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode)
+                            onCreateBill(selectedStudent, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode)
                             amountText = ""
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
@@ -401,62 +264,280 @@ fun BillingModule(
 @Composable
 fun AcademicsModule(
     snapshot: ErpSnapshot,
+    schoolId: String,
+    currentUserEmail: String?,
+    currentUserName: String?,
+    currentUserRole: String?,
     canWrite: Boolean,
     onPublish: (kind: String, className: String, section: String, subject: String, title: String, slot: String) -> Unit,
+    onSubmitMarks: (SubmitMarksRequest) -> Unit,
 ) {
+    var subTab by remember { mutableIntStateOf(if (canWrite) 0 else 1) }
+
+    val linkedTeacher = remember(snapshot.staff, currentUserEmail, currentUserName) {
+        snapshot.staff.firstOrNull { stf ->
+            (!currentUserEmail.isNullOrBlank() && stf.email.equals(currentUserEmail, ignoreCase = true)) ||
+                (!currentUserName.isNullOrBlank() && stf.name.equals(currentUserName, ignoreCase = true))
+        }
+    }
+    val isPrivileged = AssignableRole.normalize(currentUserRole) in setOf(AssignableRole.OWNER, AssignableRole.EXECUTIVE)
+
+    val allClassPairs = remember(snapshot.classes, snapshot.students) {
+        val fromClasses = snapshot.classes.map { "${it.name}-${it.section}" }
+        val fromStudents = snapshot.students.map { "${it.className}-${it.section}" }
+        (fromClasses + fromStudents).filter { it.length > 2 }.distinct().sorted()
+            .ifEmpty { listOf("Grade 5-A") }
+    }
+    val allowedClassPairs = remember(allClassPairs, linkedTeacher, isPrivileged) {
+        if (!isPrivileged && linkedTeacher != null && linkedTeacher.assignedClasses.isNotEmpty()) {
+            allClassPairs.filter { linkedTeacher.assignedClasses.contains(it) }.ifEmpty { allClassPairs }
+        } else {
+            allClassPairs
+        }
+    }
+    val allowedSubjects = remember(linkedTeacher, isPrivileged) {
+        if (!isPrivileged && linkedTeacher != null && linkedTeacher.assignedSubjects.isNotEmpty()) {
+            linkedTeacher.assignedSubjects
+        } else {
+            DEFAULT_SUBJECTS
+        }
+    }
+
+    // Publish item state
     var kind by remember { mutableStateOf("homework") }
-    var className by remember { mutableStateOf("Grade 5") }
-    var section by remember { mutableStateOf("A") }
-    var subject by remember { mutableStateOf("") }
+    var pubClassKey by remember(allowedClassPairs) { mutableStateOf(allowedClassPairs.first()) }
+    var pubSubject by remember(allowedSubjects) { mutableStateOf(allowedSubjects.firstOrNull() ?: "Mathematics") }
     var title by remember { mutableStateOf("") }
     var slot by remember { mutableStateOf("") }
 
+    // Exam marks entry state
+    var examName by remember { mutableStateOf(DEFAULT_EXAMS.first()) }
+    var marksClassKey by remember(allowedClassPairs) { mutableStateOf(allowedClassPairs.first()) }
+    var marksSubject by remember(allowedSubjects) { mutableStateOf(allowedSubjects.firstOrNull() ?: "Mathematics") }
+    var maxScoreText by remember { mutableStateOf("100") }
+    var notifyStudent by remember { mutableStateOf(true) }
+    var notifyClassTeacher by remember { mutableStateOf(true) }
+    val scoreDrafts = remember { mutableStateMapOf<String, String>() }
+
+    val selectedClassObj = remember(snapshot.classes, marksClassKey) {
+        snapshot.classes.firstOrNull { "${it.name}-${it.section}" == marksClassKey }
+    }
+    val marksClassName = marksClassKey.substringBeforeLast('-')
+    val marksSection = marksClassKey.substringAfterLast('-', "A")
+    val classStudents = remember(snapshot.students, marksClassName, marksSection) {
+        snapshot.students.filter {
+            it.className.equals(marksClassName, ignoreCase = true) &&
+                it.section.equals(marksSection, ignoreCase = true)
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (canWrite) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = subTab == 0,
+                    onClick = { subTab = 0 },
+                    label = { Text("Submit Exam Marks") },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White),
+                )
+                FilterChip(
+                    selected = subTab == 1,
+                    onClick = { subTab = 1 },
+                    label = { Text("Homework & Exams") },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White),
+                )
+            }
+        }
+
+        if (canWrite && subTab == 0) {
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Publish Academic Item", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("homework", "timetable", "exam")) { k ->
-                            FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replaceFirstChar { it.uppercase() }) })
+                    Text("Submit Subject Marks & Notify", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    if (linkedTeacher != null && !isPrivileged) {
+                        Text(
+                            text = "Teacher scope: ${linkedTeacher.name} · ${allowedSubjects.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.GoldDark,
+                        )
+                    }
+                    SarthiDropdown(
+                        label = "Exam",
+                        selectedValue = examName,
+                        options = DEFAULT_EXAMS.map { it to it },
+                        onSelect = { examName = it },
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SarthiDropdown(
+                            label = "Class & Section",
+                            selectedValue = marksClassKey,
+                            options = allowedClassPairs.map { pair ->
+                                val ct = snapshot.classes.firstOrNull { "${it.name}-${it.section}" == pair }?.teacherName
+                                pair to if (!ct.isNullOrBlank()) "$pair · $ct" else pair
+                            },
+                            onSelect = { marksClassKey = it },
+                            modifier = Modifier.weight(1.2f),
+                        )
+                        OutlinedTextField(
+                            value = maxScoreText,
+                            onValueChange = { maxScoreText = it },
+                            label = { Text("Max Marks") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.6f),
+                        )
+                    }
+                    SarthiDropdown(
+                        label = "Subject",
+                        selectedValue = marksSubject,
+                        options = allowedSubjects.map { it to it },
+                        onSelect = { marksSubject = it },
+                    )
+                    if (!selectedClassObj?.teacherName.isNullOrBlank()) {
+                        InlineNoticeBanner(
+                            message = "Class Teacher: ${selectedClassObj!!.teacherName} (receives CC summary when checked).",
+                        )
+                    }
+
+                    HorizontalDivider(color = SarthiColors.Border)
+                    if (classStudents.isEmpty()) {
+                        Text("No students enrolled in $marksClassKey yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                    } else {
+                        val maxScore = maxScoreText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 100.0
+                        classStudents.forEach { stu ->
+                            val existingScore = stu.marks.firstOrNull {
+                                it.subject.equals(marksSubject, ignoreCase = true) &&
+                                    (it.examName.isNullOrBlank() || it.examName.equals(examName, ignoreCase = true))
+                            }?.score
+                            val raw = scoreDrafts[stu.id] ?: existingScore?.toInt()?.toString().orEmpty()
+                            val parsed = raw.toDoubleOrNull()
+                            val grade = if (parsed != null) calculateCbseGrade(parsed, maxScore) else "-"
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(stu.loginId, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                                }
+                                OutlinedTextField(
+                                    value = raw,
+                                    onValueChange = { scoreDrafts[stu.id] = it },
+                                    label = { Text("Score") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.width(88.dp),
+                                )
+                                StatusPill(
+                                    text = grade,
+                                    containerColor = if (grade == "E") SarthiColors.DangerBg else SarthiColors.GoldSoft,
+                                    contentColor = if (grade == "E") SarthiColors.DangerText else SarthiColors.GoldDark,
+                                )
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = notifyStudent, onCheckedChange = { notifyStudent = it })
+                            Text("Publish marks notice directly to each student", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = notifyClassTeacher, onCheckedChange = { notifyClassTeacher = it })
+                            Text("Copy Class Teacher on submission summary", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                        }
+
+                        Button(
+                            onClick = {
+                                val maxScore = maxScoreText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 100.0
+                                val entries = classStudents.mapNotNull { stu ->
+                                    val txt = scoreDrafts[stu.id] ?: stu.marks.firstOrNull {
+                                        it.subject.equals(marksSubject, ignoreCase = true) &&
+                                            it.examName.equals(examName, ignoreCase = true)
+                                    }?.score?.toString()
+                                    val score = txt?.toDoubleOrNull()
+                                    if (score != null) SubmitMarksEntry(stu.id, score.coerceIn(0.0, maxScore), maxScore) else null
+                                }
+                                onSubmitMarks(
+                                    SubmitMarksRequest(
+                                        schoolId = schoolId,
+                                        className = marksClassName,
+                                        section = marksSection,
+                                        subject = marksSubject,
+                                        examName = examName,
+                                        notifyStudent = notifyStudent,
+                                        notifyClassTeacher = notifyClassTeacher,
+                                        entries = entries,
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Text("Submit Marks & Notify")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = className, onValueChange = { className = it }, label = { Text("Class") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = section, onValueChange = { section = it }, label = { Text("Sec") }, singleLine = true, modifier = Modifier.weight(0.6f))
-                    }
-                    OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Subject") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title / Homework Detail") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Button(
-                        onClick = {
-                            onPublish(kind, className, section, subject, title, slot)
-                            subject = ""; title = ""; slot = ""
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("Publish to Class") }
                 }
             }
-        }
-        snapshot.academics.take(25).forEach { ac ->
-            Surface(
-                color = SarthiColors.SurfaceWhite,
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.dp, SarthiColors.Border),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                        Text("${ac.className}-${ac.section}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+        } else {
+            if (canWrite) {
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Publish Academic Item", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(listOf("homework", "timetable", "exam")) { k ->
+                                FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replaceFirstChar { it.uppercase() }) })
+                            }
+                        }
+                        SarthiDropdown(
+                            label = "Class & Section",
+                            selectedValue = pubClassKey,
+                            options = allowedClassPairs.map { it to it },
+                            onSelect = { pubClassKey = it },
+                        )
+                        SarthiDropdown(
+                            label = "Subject",
+                            selectedValue = pubSubject,
+                            options = allowedSubjects.map { it to it },
+                            onSelect = { pubSubject = it },
+                        )
+                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title / Homework Detail") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Button(
+                            onClick = {
+                                val cls = pubClassKey.substringBeforeLast('-')
+                                val sec = pubClassKey.substringAfterLast('-', DEFAULT_SECTIONS.first())
+                                onPublish(kind, cls, sec, pubSubject, title, slot)
+                                title = ""; slot = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) { Text("Publish to Class") }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    Text("${ac.subject} · ${ac.dateOrSlot}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                }
+            }
+            snapshot.academics.take(25).forEach { ac ->
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                            Text("${ac.className}-${ac.section}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        Text("${ac.subject} · ${ac.dateOrSlot}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                    }
                 }
             }
         }
@@ -466,13 +547,46 @@ fun AcademicsModule(
 @Composable
 fun NoticesModule(
     snapshot: ErpSnapshot,
+    currentUserName: String?,
     canWrite: Boolean,
     onPublish: (title: String, body: String, audience: String, target: String) -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var audience by remember { mutableStateOf("everyone") }
-    var target by remember { mutableStateOf("") }
+    var targetValue by remember { mutableStateOf("") }
+    var studentFilterClass by remember { mutableStateOf("") }
+
+    val classOptions = remember(snapshot.classes, snapshot.students, currentUserName) {
+        val names = (snapshot.classes.map { it.name } + snapshot.students.map { it.className }).filter { it.isNotBlank() }.distinct().sorted()
+        names.map { name ->
+            val matching = snapshot.classes.firstOrNull { it.name == name }
+            val ct = matching?.teacherName.orEmpty()
+            val mine = !currentUserName.isNullOrBlank() && ct.equals(currentUserName, ignoreCase = true)
+            val label = buildString {
+                append(name)
+                if (ct.isNotBlank()) append(" · $ct")
+                if (mine) append(" (Your Class)")
+            }
+            name to label
+        }
+    }
+
+    val sectionOptions = remember(snapshot.classes, snapshot.students, currentUserName) {
+        val pairs = (snapshot.classes.map { "${it.name}-${it.section}" } + snapshot.students.map { "${it.className}-${it.section}" })
+            .filter { it.length > 2 }.distinct().sorted()
+        pairs.map { pair ->
+            val ct = snapshot.classes.firstOrNull { "${it.name}-${it.section}" == pair }?.teacherName.orEmpty()
+            val mine = !currentUserName.isNullOrBlank() && ct.equals(currentUserName, ignoreCase = true)
+            pair to (if (mine) "$pair (Your Class)" else if (ct.isNotBlank()) "$pair · $ct" else pair)
+        }
+    }
+
+    val studentOptions = remember(snapshot.students, studentFilterClass) {
+        val filtered = if (studentFilterClass.isBlank()) snapshot.students
+        else snapshot.students.filter { it.className == studentFilterClass }
+        filtered.map { it.loginId to "${it.name} · ${it.className}-${it.section} (${it.loginId})" }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (canWrite) {
@@ -482,22 +596,69 @@ fun NoticesModule(
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Send Notice / Circular", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text("Publish Notice / Circular", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notice Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Message") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("everyone", "class", "section", "student")) { a ->
-                            FilterChip(selected = audience == a, onClick = { audience = a }, label = { Text(a.replaceFirstChar { it.uppercase() }) })
+                        items(listOf("everyone" to "Whole School", "class" to "Class", "section" to "Section", "student" to "Specific Student")) { (key, label) ->
+                            FilterChip(
+                                selected = audience == key,
+                                onClick = {
+                                    audience = key
+                                    targetValue = when (key) {
+                                        "class" -> classOptions.firstOrNull()?.first.orEmpty()
+                                        "section" -> sectionOptions.firstOrNull()?.first.orEmpty()
+                                        "student" -> studentOptions.firstOrNull()?.first.orEmpty()
+                                        else -> ""
+                                    }
+                                },
+                                label = { Text(label) },
+                            )
                         }
                     }
-                    if (audience != "everyone") {
-                        OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("Target (e.g., Grade 5 or SS-2026-101)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                    when (audience) {
+                        "class" -> {
+                            SarthiDropdown(
+                                label = "Target Class",
+                                selectedValue = targetValue,
+                                options = classOptions,
+                                onSelect = { targetValue = it },
+                            )
+                        }
+                        "section" -> {
+                            SarthiDropdown(
+                                label = "Target Class & Section",
+                                selectedValue = targetValue,
+                                options = sectionOptions,
+                                onSelect = { targetValue = it },
+                            )
+                        }
+                        "student" -> {
+                            SarthiDropdown(
+                                label = "Filter by Class (optional)",
+                                selectedValue = studentFilterClass,
+                                options = listOf("" to "All Classes") + classOptions,
+                                onSelect = {
+                                    studentFilterClass = it
+                                    targetValue = ""
+                                },
+                            )
+                            SarthiDropdown(
+                                label = "Select Student",
+                                selectedValue = targetValue,
+                                options = studentOptions,
+                                onSelect = { targetValue = it },
+                            )
+                        }
                     }
+
                     Button(
                         onClick = {
-                            onPublish(title, body, audience, target)
-                            title = ""; body = ""; target = ""
+                            onPublish(title, body, audience, targetValue)
+                            title = ""; body = ""
                         },
+                        enabled = title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                     ) { Text("Publish Notice") }
@@ -515,7 +676,11 @@ fun NoticesModule(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(n.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text("Audience: ${n.audience} · ${n.scheduledAt}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                    Text(
+                        "Audience: ${n.audience}${if (n.targetValue.isNotBlank()) " (${n.targetValue})" else ""} · ${n.scheduledAt}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                        color = SarthiColors.InkSubtle,
+                    )
                 }
             }
         }
@@ -601,15 +766,137 @@ fun AdminUsersModule(
 fun CloudScopeSettingsModule(
     state: SarthiUiState,
     settings: SchoolSettings,
+    students: List<StudentRecord>,
     onSaveSettings: (SchoolSettings) -> Unit,
     onPingHealth: () -> Unit,
 ) {
+    val context = LocalContext.current
     var schoolName by remember(settings) { mutableStateOf(settings.schoolName) }
+    var academicSession by remember(settings) { mutableStateOf(settings.academicSession ?: "2026–27") }
+    var heroBadgeText by remember(settings) { mutableStateOf(settings.heroBadgeText.orEmpty()) }
+    var schoolTagline by remember(settings) { mutableStateOf(settings.schoolTagline.orEmpty()) }
+    var schoolAddress by remember(settings) { mutableStateOf(settings.schoolAddress.orEmpty()) }
+    var schoolPhone by remember(settings) { mutableStateOf(settings.schoolPhone.orEmpty()) }
+    var schoolEmail by remember(settings) { mutableStateOf(settings.schoolEmail.orEmpty()) }
+    var schoolLogoUrl by remember(settings) { mutableStateOf(settings.schoolLogoUrl.orEmpty()) }
+    var libraryCountDisplay by remember(settings) { mutableStateOf(settings.libraryCountDisplay ?: "6,400+") }
+    var showTopperBanner by remember(settings) { mutableStateOf(settings.showTopperBanner ?: true) }
+    var featuredTopperId by remember(settings) { mutableStateOf(settings.featuredTopperStudentId.orEmpty()) }
     var cutoffTime by remember(settings) { mutableStateOf(settings.cutoffTime) }
     var prefix by remember(settings) { mutableStateOf(settings.studentIdPrefix) }
     var bucket by remember(settings) { mutableStateOf(settings.r2BucketName) }
 
+    val logoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val encoded = encodeLogoDataUrl(context, uri, 256)
+            if (encoded != null) schoolLogoUrl = encoded
+        }
+    }
+
+    val topperOptions = remember(students) {
+        listOf("" to "Automatic (Highest %)") + students.map { it.id to "${it.name} · ${it.className}-${it.section}" }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // School Identity, Website Content & Topper Banner
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("School Identity, Website & Topper Banner", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
+                    ) {
+                        SmartSchoolImage(url = schoolLogoUrl, contentDescription = "School logo preview", modifier = Modifier.size(52.dp)) {
+                            androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                                Text("Logo", style = MaterialTheme.typography.labelSmall, color = SarthiColors.InkSubtle)
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Upload School Logo")
+                    }
+                }
+                OutlinedTextField(value = schoolName, onValueChange = { schoolName = it }, label = { Text("School Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = academicSession, onValueChange = { academicSession = it }, label = { Text("Session") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = libraryCountDisplay, onValueChange = { libraryCountDisplay = it }, label = { Text("Library Books") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = heroBadgeText, onValueChange = { heroBadgeText = it }, label = { Text("Hero Badge (e.g., Admissions 2027–28)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = schoolTagline, onValueChange = { schoolTagline = it }, label = { Text("School Tagline / Mission") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = schoolAddress, onValueChange = { schoolAddress = it }, label = { Text("Campus Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = schoolPhone, onValueChange = { schoolPhone = it }, label = { Text("Contact Phone") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = schoolEmail, onValueChange = { schoolEmail = it }, label = { Text("Contact Email") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                HorizontalDivider(color = SarthiColors.Border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Show Topper Banner on Website & App", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
+                    Switch(checked = showTopperBanner, onCheckedChange = { showTopperBanner = it })
+                }
+                SarthiDropdown(
+                    label = "Featured Overall Topper",
+                    selectedValue = featuredTopperId,
+                    options = topperOptions,
+                    onSelect = { featuredTopperId = it },
+                )
+            }
+        }
+
+        // ERP & Storage Settings
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Attendance, IDs & Storage", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                OutlinedTextField(value = cutoffTime, onValueChange = { cutoffTime = it }, label = { Text("Late Attendance Cutoff (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Student ID Prefix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloudflare R2 Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(
+                    onClick = {
+                        onSaveSettings(
+                            settings.copy(
+                                schoolName = schoolName.trim(),
+                                academicSession = academicSession.trim(),
+                                heroBadgeText = heroBadgeText.trim(),
+                                schoolTagline = schoolTagline.trim(),
+                                schoolAddress = schoolAddress.trim(),
+                                schoolPhone = schoolPhone.trim(),
+                                schoolEmail = schoolEmail.trim(),
+                                schoolLogoUrl = schoolLogoUrl.trim().ifBlank { null },
+                                libraryCountDisplay = libraryCountDisplay.trim(),
+                                showTopperBanner = showTopperBanner,
+                                featuredTopperStudentId = featuredTopperId,
+                                cutoffTime = cutoffTime.trim(),
+                                studentIdPrefix = prefix.trim(),
+                                r2BucketName = bucket.trim(),
+                            )
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text("Save School Branding & Settings", fontWeight = FontWeight.SemiBold) }
+            }
+        }
+
         // Environment & AWS Production Scope Card
         Surface(
             color = SarthiColors.SurfaceWhite,
@@ -620,14 +907,12 @@ fun CloudScopeSettingsModule(
                 Text("Dual-Environment Architecture", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                 Text("Active: ${state.providerLabel}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.GoldDark)
                 Text(
-                    text = "UAT build (-PAPP_ENV_LABEL=uat) connects to Vercel + Supabase (/api/uat/*).\n" +
-                        "Production build (-PAPP_ENV_LABEL=production -PAPP_URL=https://<your-app>.amplifyapp.com) " +
-                        "switches strictly to ProductionAwsRepository (/api/aws/*) in ${state.envConfig.awsRegion} with zero Supabase fallback.",
+                    text = "UAT build connects to Vercel + Supabase (/api/uat/*). Production build switches strictly to ProductionAwsRepository (/api/aws/*) in ${state.envConfig.awsRegion}.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SarthiColors.InkMuted,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedButton(onClick = onPingHealth) {
+                OutlinedButton(onClick = onPingHealth, modifier = Modifier.height(48.dp)) {
                     Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Check Server Health (/api/health)")
@@ -640,35 +925,6 @@ fun CloudScopeSettingsModule(
                         color = if (h.ok) SarthiColors.SuccessText else SarthiColors.DangerText,
                     )
                 }
-            }
-        }
-
-        // Editable School Settings
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("School Settings", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                OutlinedTextField(value = schoolName, onValueChange = { schoolName = it }, label = { Text("School Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = cutoffTime, onValueChange = { cutoffTime = it }, label = { Text("Late Attendance Cutoff (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Student ID Prefix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloudflare R2 Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(
-                    onClick = {
-                        onSaveSettings(
-                            settings.copy(
-                                schoolName = schoolName.trim(),
-                                cutoffTime = cutoffTime.trim(),
-                                studentIdPrefix = prefix.trim(),
-                                r2BucketName = bucket.trim(),
-                            )
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Save Settings", fontWeight = FontWeight.SemiBold) }
             }
         }
     }

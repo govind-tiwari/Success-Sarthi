@@ -13,10 +13,13 @@ import com.successsarthi.app.data.model.AllocatedStudentIdResult
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.PublicOverviewResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
 import com.successsarthi.app.data.model.StudentPortalData
+import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.data.model.SubmitMarksResponse
 import com.successsarthi.app.data.model.SyncProfileResult
 import com.successsarthi.app.data.network.ApiClient
 import com.successsarthi.app.data.network.ApiException
@@ -66,6 +69,10 @@ class ProductionAwsRepository(
     override suspend fun loadPublicContent(): List<PublicContentItem> {
         val raw = api.get("/api/aws/public-content?schoolId=${enc(schoolId)}")
         return api.json.decodeFromString(AwsPublicContentEnvelope.serializer(), raw).items
+    }
+
+    override suspend fun loadPublicOverview(): PublicOverviewResponse {
+        return PublicOverviewResponse(items = loadPublicContent())
     }
 
     override suspend fun submitAdmission(request: AdmissionSubmitRequest): AdmissionSubmitResult {
@@ -238,6 +245,16 @@ class ProductionAwsRepository(
         throw ApiException(
             503,
             "AWS Amplify student credential reset is pending Cognito/AppSync wiring."
+        )
+    }
+
+    override suspend fun submitExamMarks(
+        idToken: String,
+        request: SubmitMarksRequest,
+    ): SubmitMarksResponse {
+        throw ApiException(
+            503,
+            "AWS Amplify exam marks submission is pending AppSync wiring."
         )
     }
 

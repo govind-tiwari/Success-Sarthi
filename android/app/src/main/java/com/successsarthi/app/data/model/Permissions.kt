@@ -31,6 +31,7 @@ enum class PortalModuleKey(val label: String) {
     ACADEMICS("Academics"),
     NOTICES("Notices"),
     OPERATIONS("Inventory"),
+    CMS("Website"),
     AUDIT("Users"),
     SETTINGS("Cloud"),
 }
@@ -54,6 +55,7 @@ object Permissions {
             AssignableRole.TEACHER, AssignableRole.PARENT
         ),
         PortalModuleKey.OPERATIONS to setOf(AssignableRole.OWNER, AssignableRole.EXECUTIVE, AssignableRole.STAFF),
+        PortalModuleKey.CMS to setOf(AssignableRole.OWNER),
         PortalModuleKey.AUDIT to setOf(AssignableRole.OWNER, AssignableRole.EXECUTIVE),
         PortalModuleKey.SETTINGS to setOf(AssignableRole.OWNER),
     )

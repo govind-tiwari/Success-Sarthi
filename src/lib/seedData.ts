@@ -35,6 +35,16 @@ export const INITIAL_SETTINGS: SchoolSettings = {
   studentIdNextSeq: 105,
   studentIdPadding: 3,
   studentIdSuffix: '',
+  schoolTagline:
+    'Success Sarthi unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.',
+  academicSession: '2026–27',
+  heroBadgeText: 'Admissions 2027–28 · K–12 Day Campus',
+  schoolAddress: 'Sector 14 Institutional Area, Main Campus Road',
+  schoolPhone: '+91 98201 00440 (Mon–Sat, 8:00 AM – 3:30 PM)',
+  schoolEmail: 'admissions@successsarthi.edu.in',
+  showTopperBanner: true,
+  featuredTopperStudentId: '',
+  libraryCountDisplay: '6,400+',
 };
 
 export const INITIAL_CONTENT: PublicContentItem[] = [

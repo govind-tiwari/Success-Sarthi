@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { DEFAULT_EXAMS, DEFAULT_SUBJECTS, calculateGrade } from '../../lib/erpHelpers';
 import {
   ASSIGNABLE_ROLES,
   ROLE_LABELS,
@@ -20,6 +21,7 @@ import type {
   InventoryItem,
   NoticeRecord,
   NotificationOutboxRecord,
+  SchoolClass,
   StaffRecord,
   StudentRecord,
   UserProfileRecord,
@@ -30,6 +32,10 @@ interface Props {
   section: 'academics' | 'notices' | 'operations' | 'audit';
   schoolId?: string;
   currentUserRole?: UserRole | null;
+  currentUserEmail?: string;
+  currentUserName?: string;
+  backendKind?: 'local' | 'supabase' | 'aws';
+  classes?: SchoolClass[];
   academics: AcademicItem[];
   notices: NoticeRecord[];
   inventory: InventoryItem[];
@@ -51,12 +57,21 @@ interface Props {
   onUpdateHoliday: (h: HolidayEvent) => void;
   onDeleteHoliday: (id: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
+  onMarksSubmitted?: (payload: {
+    updatedStudents: StudentRecord[];
+    createdNotices: NoticeRecord[];
+    auditEntry?: AuditEntry;
+  }) => void;
 }
 
 export const OperationsModule: React.FC<Props> = ({
   section,
   schoolId = 'success-sarthi',
   currentUserRole = null,
+  currentUserEmail,
+  currentUserName,
+  backendKind = 'supabase',
+  classes = [],
   academics,
   notices,
   inventory,
@@ -78,25 +93,46 @@ export const OperationsModule: React.FC<Props> = ({
   onUpdateHoliday,
   onDeleteHoliday,
   onAddAudit,
+  onMarksSubmitted,
 }) => {
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Academics CRUD
+  // Academics & Exam Marks Entry
+  const [acSubTab, setAcSubTab] = useState<'schedule' | 'marks'>('schedule');
   const [acKindFilter, setAcKindFilter] = useState<'all' | AcademicItem['kind']>('all');
   const [acKind, setAcKind] = useState<AcademicItem['kind']>('homework');
-  const [acClass, setAcClass] = useState('Grade 5');
-  const [acSection, setAcSection] = useState('A');
+  const [acClass, setAcClass] = useState(classes[0]?.name || 'Grade 5');
+  const [acSection, setAcSection] = useState(classes[0]?.section || 'A');
   const [acSubject, setAcSubject] = useState('Mathematics');
   const [acTitle, setAcTitle] = useState('');
   const [acSlot, setAcSlot] = useState('Due next working day');
   const [acTeacher, setAcTeacher] = useState(staff[0]?.name || 'Teacher');
   const [editingAc, setEditingAc] = useState<AcademicItem | null>(null);
 
+  // Marks entry state
+  const [mkExam, setMkExam] = useState<string>(DEFAULT_EXAMS[0]);
+  const [mkCustomExam, setMkCustomExam] = useState('');
+  const [mkClassTag, setMkClassTag] = useState(
+    classes[0] ? `${classes[0].name}-${classes[0].section}` : 'Grade 5-A'
+  );
+  const [mkSubject, setMkSubject] = useState<string>(DEFAULT_SUBJECTS[0]);
+  const [mkMaxScore, setMkMaxScore] = useState('100');
+  const [mkScores, setMkScores] = useState<Record<string, string>>({});
+  const [mkNotifyStudent, setMkNotifyStudent] = useState(true);
+  const [mkNotifyClassTeacher, setMkNotifyClassTeacher] = useState(true);
+  const [mkSubmitting, setMkSubmitting] = useState(false);
+
   // Notices CRUD
   const [ntTitle, setNtTitle] = useState('');
   const [ntBody, setNtBody] = useState('');
   const [ntAudience, setNtAudience] = useState<NoticeRecord['audience']>('everyone');
+  const [ntTargetClass, setNtTargetClass] = useState(classes[0]?.name || 'Grade 5');
+  const [ntTargetSection, setNtTargetSection] = useState(
+    classes[0] ? `${classes[0].name}-${classes[0].section}` : 'Grade 5-A'
+  );
+  const [ntTargetStudentClassFilter, setNtTargetStudentClassFilter] = useState('all');
+  const [ntTargetStudentId, setNtTargetStudentId] = useState(students[0]?.id || '');
   const [ntChannel, setNtChannel] = useState<NoticeRecord['channel']>('both');
   const [ntStatus, setNtStatus] = useState<NoticeRecord['status']>('sent');
   const [editingNt, setEditingNt] = useState<NoticeRecord | null>(null);
@@ -128,8 +164,41 @@ export const OperationsModule: React.FC<Props> = ({
   const [adminLoading, setAdminLoading] = useState(false);
 
   const isOwner = isOwnerRole(currentUserRole);
-  const canViewAdminData = isOwner || normalizeRole(currentUserRole) === 'executive';
+  const isExecutive = normalizeRole(currentUserRole) === 'executive';
+  const canViewAdminData = isOwner || isExecutive;
   const displayedUsers = remoteUsers && remoteUsers.length > 0 ? remoteUsers : users;
+
+  const linkedStaff = useMemo(() => {
+    const email = currentUserEmail?.trim().toLowerCase();
+    const name = currentUserName?.trim().toLowerCase();
+    return (
+      staff.find((s) => (email && s.email?.trim().toLowerCase() === email)) ||
+      staff.find((s) => (name && s.name.trim().toLowerCase() === name)) ||
+      null
+    );
+  }, [staff, currentUserEmail, currentUserName]);
+
+  const classTagOptions = useMemo(() => {
+    const all = classes.map((c) => `${c.name}-${c.section}`);
+    const fallback = all.length > 0 ? all : Array.from(new Set(students.map((s) => `${s.className}-${s.section}`)));
+    if (!canViewAdminData && linkedStaff?.assignedClasses?.length) {
+      return fallback.filter((tag) => linkedStaff.assignedClasses.includes(tag));
+    }
+    return fallback;
+  }, [classes, students, canViewAdminData, linkedStaff]);
+
+  const uniqueClassNames = useMemo(() => {
+    const fromClasses = classes.map((c) => c.name);
+    const fromStudents = students.map((s) => s.className);
+    return Array.from(new Set([...fromClasses, ...fromStudents, 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10']));
+  }, [classes, students]);
+
+  const subjectOptions = useMemo(() => {
+    if (!canViewAdminData && linkedStaff?.assignedSubjects?.length) {
+      return linkedStaff.assignedSubjects;
+    }
+    return DEFAULT_SUBJECTS;
+  }, [canViewAdminData, linkedStaff]);
 
   const refreshAdminUsers = async () => {
     if (!canViewAdminData) return;
@@ -232,14 +301,357 @@ export const OperationsModule: React.FC<Props> = ({
   }, [auditLogs, auditSearch]);
 
   if (section === 'academics') {
+    const activeMkClassTag = classTagOptions.includes(mkClassTag) ? mkClassTag : (classTagOptions[0] || mkClassTag);
+    const activeMkSubject = subjectOptions.includes(mkSubject) ? mkSubject : (subjectOptions[0] || mkSubject);
+    const [mkClsName, mkClsSec] = activeMkClassTag.includes('-')
+      ? activeMkClassTag.split(/-(?=[^-]+$)/)
+      : [activeMkClassTag, 'A'];
+    const matchedClassObj = classes.find((c) => c.name === mkClsName && c.section === mkClsSec);
+    const classStudents = students.filter(
+      (s) => s.className === mkClsName && s.section === mkClsSec
+    );
+    const effectiveExamName = mkExam === '__custom__' ? mkCustomExam.trim() || 'Class Test' : mkExam;
+    const examOptions = Array.from(
+      new Set([
+        ...DEFAULT_EXAMS,
+        ...academics.filter((a) => a.kind === 'exam').map((a) => a.title),
+      ])
+    );
+
+    const handleSubmitMarks = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (classStudents.length === 0) {
+        setFeedback('No students found in the selected class-section.');
+        return;
+      }
+      const maxScoreNum = Math.max(1, Number(mkMaxScore) || 100);
+      const entries = classStudents
+        .map((stu) => {
+          const raw = mkScores[stu.id];
+          if (raw === undefined || raw.trim() === '') return null;
+          const score = Math.max(0, Math.min(maxScoreNum, Number(raw) || 0));
+          return { studentId: stu.id, score, maxScore: maxScoreNum };
+        })
+        .filter((x): x is { studentId: string; score: number; maxScore: number } => Boolean(x));
+
+      if (entries.length === 0) {
+        setFeedback('Enter at least one student score before publishing marks.');
+        return;
+      }
+
+      setMkSubmitting(true);
+      setFeedback(null);
+      try {
+        if (backendKind === 'supabase') {
+          const headers = await getFirebaseAuthHeaders();
+          const res = await fetch('/api/erp/marks/submit', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              schoolId,
+              className: mkClsName,
+              section: mkClsSec,
+              subject: activeMkSubject,
+              examName: effectiveExamName,
+              notifyStudent: mkNotifyStudent,
+              notifyClassTeacher: mkNotifyClassTeacher,
+              entries,
+            }),
+          });
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            error?: string;
+            updatedCount?: number;
+            notifiedCount?: number;
+            classTeacherName?: string;
+            updatedStudents?: StudentRecord[];
+            createdNotices?: NoticeRecord[];
+            auditEntry?: AuditEntry;
+          } | null;
+          if (!res.ok || !data?.ok) {
+            setFeedback(data?.error || 'Could not publish exam marks.');
+            return;
+          }
+          onMarksSubmitted?.({
+            updatedStudents: data.updatedStudents ?? [],
+            createdNotices: data.createdNotices ?? [],
+            auditEntry: data.auditEntry,
+          });
+          setMkScores({});
+          setFeedback(
+            `Published ${activeMkSubject} (${effectiveExamName}) for ${data.updatedCount ?? entries.length} student(s). Sent ${data.notifiedCount ?? 0} notice(s)${data.classTeacherName ? ` · CC Class Teacher: ${data.classTeacherName}` : ''}.`
+          );
+        } else {
+          // Local preview DB fallback
+          const nowDate = new Date().toISOString().slice(0, 10);
+          const updatedStudents: StudentRecord[] = [];
+          const createdNotices: NoticeRecord[] = [];
+          for (const entry of entries) {
+            const target = students.find((s) => s.id === entry.studentId);
+            if (!target) continue;
+            const grade = calculateGrade(entry.score, entry.maxScore);
+            const existingIdx = target.marks.findIndex(
+              (m) =>
+                m.subject.toLowerCase() === activeMkSubject.toLowerCase() &&
+                (m.examName || '').toLowerCase() === effectiveExamName.toLowerCase()
+            );
+            const nextMark = {
+              subject: activeMkSubject,
+              examName: effectiveExamName,
+              score: entry.score,
+              maxScore: entry.maxScore,
+              grade,
+              enteredBy: currentUserName || 'Teacher',
+              updatedAt: nowDate,
+              notifiedStudent: mkNotifyStudent,
+              notifiedClassTeacher: mkNotifyClassTeacher,
+            };
+            const nextMarks =
+              existingIdx >= 0
+                ? target.marks.map((m, i) => (i === existingIdx ? nextMark : m))
+                : [...target.marks, nextMark];
+            updatedStudents.push({ ...target, marks: nextMarks });
+            if (mkNotifyStudent) {
+              const nt: NoticeRecord = {
+                id: `nt-mk-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                schoolId,
+                title: `${effectiveExamName} Marks: ${activeMkSubject} (${entry.score}/${entry.maxScore})`,
+                body: `Dear ${target.name}, your ${activeMkSubject} score for ${effectiveExamName} is ${entry.score}/${entry.maxScore} (Grade ${grade}).${mkNotifyClassTeacher && matchedClassObj?.teacherName ? ` Copy shared with Class Teacher ${matchedClassObj.teacherName}.` : ''}`,
+                audience: 'student',
+                targetValue: target.loginId || target.id,
+                channel: 'portal_push',
+                templateName: 'exam_marks_v1',
+                scheduledAt: nowDate,
+                status: 'sent',
+                recipientCount: mkNotifyClassTeacher ? 2 : 1,
+                optInCount: mkNotifyClassTeacher ? 2 : 1,
+                senderName: currentUserName || 'Teacher',
+                senderRole: String(currentUserRole || 'teacher'),
+              };
+              createdNotices.push(nt);
+              onAddNotice(nt);
+            }
+          }
+          onMarksSubmitted?.({ updatedStudents, createdNotices });
+          onAddAudit(
+            'SUBMIT_EXAM_MARKS',
+            'marks',
+            `${mkClsName}-${mkClsSec}:${activeMkSubject}`,
+            `Published ${effectiveExamName} marks for ${updatedStudents.length} student(s)`
+          );
+          setMkScores({});
+          setFeedback(`Saved ${activeMkSubject} (${effectiveExamName}) marks locally for ${updatedStudents.length} student(s).`);
+        }
+      } catch (err) {
+        setFeedback(err instanceof Error ? err.message : 'Network error submitting marks.');
+      } finally {
+        setMkSubmitting(false);
+      }
+    };
+
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Academics, Timetable & Exams</h2>
-            <p className="mt-1 text-sm text-slate-600">Full CRUD for homework, class/teacher timetables, and exam schedules.</p>
+            <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Academics, Timetable & Exam Marks</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Publish homework/exams and send subject marks directly to students and their assigned class teacher.
+            </p>
           </div>
-          <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
+          <div className="flex flex-wrap gap-2">
+            <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setAcSubTab('schedule')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  acSubTab === 'schedule' ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                Homework & Exams
+              </button>
+              <button
+                type="button"
+                onClick={() => setAcSubTab('marks')}
+                className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  acSubTab === 'marks' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                <Award className="h-3.5 w-3.5" />
+                Exam Marks Entry
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {acSubTab === 'marks' ? (
+          <form onSubmit={(e) => void handleSubmitMarks(e)} className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F2942]">Send Subject Marks to Students & Class Teacher</h3>
+                <p className="text-xs text-slate-500">
+                  {canViewAdminData
+                    ? 'Owner/Executive access: all classes and subjects enabled.'
+                    : linkedStaff?.assignedSubjects?.length
+                      ? `Scoped to your assigned subjects (${linkedStaff.assignedSubjects.join(', ')})`
+                      : 'Tip: assign subjects & Google email in Staff tab to restrict teacher access.'}
+                </p>
+              </div>
+              {matchedClassObj && (
+                <span className="rounded-full bg-slate-100 border border-slate-200 px-3 py-1 text-xs text-slate-700">
+                  Class Teacher: <strong>{matchedClassObj.teacherName || 'Unassigned'}</strong>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Exam</label>
+                <select
+                  value={mkExam}
+                  onChange={(e) => setMkExam(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  {examOptions.map((ex) => (
+                    <option key={ex} value={ex}>{ex}</option>
+                  ))}
+                  <option value="__custom__">+ Custom Exam Name…</option>
+                </select>
+                {mkExam === '__custom__' && (
+                  <input
+                    value={mkCustomExam}
+                    onChange={(e) => setMkCustomExam(e.target.value)}
+                    placeholder="Enter exam title"
+                    className="mt-1.5 w-full rounded-md border border-slate-300 px-2.5 py-1.5"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Class & Section</label>
+                <select
+                  value={activeMkClassTag}
+                  onChange={(e) => setMkClassTag(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  {classTagOptions.map((tag) => (
+                    <option key={tag} value={tag}>{tag}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Subject</label>
+                <select
+                  value={activeMkSubject}
+                  onChange={(e) => setMkSubject(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  {subjectOptions.map((sub) => (
+                    <option key={sub} value={sub}>{sub}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Max Marks</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={mkMaxScore}
+                  onChange={(e) => setMkMaxScore(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">Student</th>
+                    <th className="px-4 py-2.5 font-medium">Existing Score</th>
+                    <th className="px-4 py-2.5 font-medium w-32">Score (/ {Number(mkMaxScore) || 100})</th>
+                    <th className="px-4 py-2.5 font-medium w-20 text-center">Grade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {classStudents.map((stu) => {
+                    const existing = stu.marks.find(
+                      (m) =>
+                        m.subject.toLowerCase() === activeMkSubject.toLowerCase() &&
+                        (m.examName || '').toLowerCase() === effectiveExamName.toLowerCase()
+                    );
+                    const draft = mkScores[stu.id] ?? '';
+                    const maxNum = Math.max(1, Number(mkMaxScore) || 100);
+                    const liveGrade = draft.trim() !== '' ? calculateGrade(Number(draft) || 0, maxNum) : existing?.grade || '—';
+                    return (
+                      <tr key={stu.id}>
+                        <td className="px-4 py-2.5">
+                          <p className="font-semibold text-slate-900">{stu.name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{stu.loginId} · Roll {stu.rollNo}</p>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-600">
+                          {existing ? `${existing.score}/${existing.maxScore} (${existing.grade})` : 'Not entered'}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={maxNum}
+                            value={draft}
+                            onChange={(e) => setMkScores((prev) => ({ ...prev, [stu.id]: e.target.value }))}
+                            placeholder={existing ? String(existing.score) : 'Enter score'}
+                            className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
+                          />
+                        </td>
+                        <td className="px-4 py-2.5 text-center font-mono font-semibold text-[#0F2942]">
+                          {liveGrade}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {classStudents.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                        No students enrolled in {activeMkClassTag} yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mkNotifyStudent}
+                    onChange={(e) => setMkNotifyStudent(e.target.checked)}
+                  />
+                  Send marks notice directly to student
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mkNotifyClassTeacher}
+                    onChange={(e) => setMkNotifyClassTeacher(e.target.checked)}
+                  />
+                  Copy assigned class teacher
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={mkSubmitting || classStudents.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {mkSubmitting ? 'Publishing…' : 'Publish & Notify Marks'}
+              </button>
+            </div>
+            {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
+          </form>
+        ) : (
+        <>
+          <div className="flex gap-1 rounded-lg bg-slate-100 p-1 w-fit">
             {(['all', 'homework', 'timetable', 'exam'] as const).map((k) => (
               <button
                 key={k}
@@ -253,54 +665,65 @@ export const OperationsModule: React.FC<Props> = ({
               </button>
             ))}
           </div>
-        </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!acTitle.trim()) return;
-            const item: AcademicItem = {
-              id: `ac-${Date.now()}`,
-              kind: acKind,
-              className: acClass,
-              section: acSection || 'A',
-              subject: acSubject.trim() || 'General',
-              title: acTitle.trim(),
-              dateOrSlot: acSlot.trim() || 'Scheduled',
-              teacherName: acTeacher || staff[0]?.name || 'Teacher',
-              published: true,
-            };
-            onAddAcademic(item);
-            onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${item.className}-${item.section})`);
-            setAcTitle('');
-            setFeedback(`Published ${item.kind} item.`);
-          }}
-          className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
-        >
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
-            <select value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
-              <option value="homework">Homework</option>
-              <option value="timetable">Timetable</option>
-              <option value="exam">Exam</option>
-            </select>
-            <input value={acClass} onChange={(e) => setAcClass(e.target.value)} placeholder="Grade 5" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
-            <input value={acSection} onChange={(e) => setAcSection(e.target.value)} placeholder="Sec A" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
-            <input value={acSubject} onChange={(e) => setAcSubject(e.target.value)} placeholder="Subject" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
-            <input value={acSlot} onChange={(e) => setAcSlot(e.target.value)} placeholder="Date / Time slot" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
-            <select value={acTeacher} onChange={(e) => setAcTeacher(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
-              {staff.map((st) => (
-                <option key={st.id} value={st.name}>{st.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input required value={acTitle} onChange={(e) => setAcTitle(e.target.value)} placeholder="Homework task, period title, or exam name..." className="flex-1 min-w-[220px] rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              <Plus className="h-3.5 w-3.5" /> Add Item
-            </button>
-          </div>
-          {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
-        </form>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!acTitle.trim()) return;
+              const item: AcademicItem = {
+                id: `ac-${Date.now()}`,
+                kind: acKind,
+                className: acClass,
+                section: acSection || 'A',
+                subject: acSubject.trim() || 'General',
+                title: acTitle.trim(),
+                dateOrSlot: acSlot.trim() || 'Scheduled',
+                teacherName: acTeacher || staff[0]?.name || 'Teacher',
+                published: true,
+              };
+              onAddAcademic(item);
+              onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${item.className}-${item.section})`);
+              setAcTitle('');
+              setFeedback(`Published ${item.kind} item.`);
+            }}
+            className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+              <select value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <option value="homework">Homework</option>
+                <option value="timetable">Timetable</option>
+                <option value="exam">Exam</option>
+              </select>
+              <select value={acClass} onChange={(e) => setAcClass(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {uniqueClassNames.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+              <select value={acSection} onChange={(e) => setAcSection(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {Array.from(new Set([...classes.filter((c) => c.name === acClass).map((c) => c.section), 'A', 'B', 'C', 'D'])).map((sec) => (
+                  <option key={sec} value={sec}>Sec {sec}</option>
+                ))}
+              </select>
+              <select value={acSubject} onChange={(e) => setAcSubject(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {subjectOptions.map((sub) => (
+                  <option key={sub} value={sub}>{sub}</option>
+                ))}
+              </select>
+              <input value={acSlot} onChange={(e) => setAcSlot(e.target.value)} placeholder="Date / Time slot" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+              <select value={acTeacher} onChange={(e) => setAcTeacher(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {staff.map((st) => (
+                  <option key={st.id} value={st.name}>{st.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input required value={acTitle} onChange={(e) => setAcTitle(e.target.value)} placeholder="Homework task, period title, or exam name..." className="flex-1 min-w-[220px] rounded-md border border-slate-300 px-3 py-2 text-xs" />
+              <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
+                <Plus className="h-3.5 w-3.5" /> Add Item
+              </button>
+            </div>
+            {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
+          </form>
 
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
           {filteredAcademics.map((ac) => {
@@ -389,27 +812,40 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
           </div>
         )}
+        </>
+        )}
       </div>
     );
   }
 
   if (section === 'notices') {
     const pendingStudents = students.filter((s) => s.feeDue > 0);
+    const filteredTargetStudents =
+      ntTargetStudentClassFilter === 'all'
+        ? students
+        : students.filter((s) => `${s.className}-${s.section}` === ntTargetStudentClassFilter || s.className === ntTargetStudentClassFilter);
+    const selectedTargetStudent =
+      filteredTargetStudents.find((s) => s.id === ntTargetStudentId) ||
+      filteredTargetStudents[0] ||
+      null;
+
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
             <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Notices, Reminders & WhatsApp</h2>
-            <p className="mt-1 text-sm text-slate-600">Create, edit, schedule/send, and delete targeted announcements.</p>
+            <p className="mt-1 text-sm text-slate-600">
+              Publish notices to everyone, a specific class/section, or directly to an individual student.
+            </p>
           </div>
           <button
             type="button"
             onClick={() => {
               onAddNotice({
                 id: `nt-${Date.now()}`,
-                schoolId: 'success-sarthi',
+                schoolId,
                 title: 'One-Click Pending Fee Reminder',
-                body: 'Friendly reminder: please clear pending school tuition dues via the Success Sarthi portal.',
+                body: 'Friendly reminder: please clear pending school tuition dues via the school portal.',
                 audience: 'student',
                 targetValue: `${pendingStudents.length} parents with dues`,
                 channel: 'both',
@@ -418,6 +854,8 @@ export const OperationsModule: React.FC<Props> = ({
                 status: 'sent',
                 recipientCount: pendingStudents.length,
                 optInCount: pendingStudents.length,
+                senderName: currentUserName || 'Admin',
+                senderRole: String(currentUserRole || 'owner'),
               });
               onAddAudit('SEND_FEE_REMINDERS', 'notice', 'fee_reminder_v2', `Sent to ${pendingStudents.length} parents with pending dues`);
               setFeedback(`Queued approved WhatsApp + portal fee reminders to ${pendingStudents.length} parent(s).`);
@@ -433,35 +871,53 @@ export const OperationsModule: React.FC<Props> = ({
           onSubmit={(e) => {
             e.preventDefault();
             if (!ntTitle.trim() || !ntBody.trim()) return;
+            let resolvedTarget = 'All Families';
+            let recipientCount = students.length;
+            if (ntAudience === 'class') {
+              resolvedTarget = ntTargetClass;
+              recipientCount = students.filter((s) => s.className === ntTargetClass).length;
+            } else if (ntAudience === 'section') {
+              resolvedTarget = ntTargetSection;
+              recipientCount = students.filter((s) => `${s.className}-${s.section}` === ntTargetSection).length;
+            } else if (ntAudience === 'student') {
+              if (!selectedTargetStudent) {
+                setFeedback('Select a student to send a student-specific notice.');
+                return;
+              }
+              resolvedTarget = selectedTargetStudent.loginId || selectedTargetStudent.id;
+              recipientCount = 1;
+            }
             const rec: NoticeRecord = {
               id: `nt-${Date.now()}`,
-              schoolId: 'success-sarthi',
+              schoolId,
               title: ntTitle.trim(),
               body: ntBody.trim(),
               audience: ntAudience,
-              targetValue: ntAudience === 'everyone' ? 'All Families' : 'Targeted Group',
+              targetValue: resolvedTarget,
               channel: ntChannel,
               templateName: 'school_notice_v1',
               scheduledAt: ntStatus === 'sent' ? 'Immediate' : new Date().toISOString().slice(0, 16).replace('T', ' '),
               status: ntStatus,
-              recipientCount: students.length,
-              optInCount: Math.max(1, students.length - 1),
+              recipientCount,
+              optInCount: recipientCount,
+              senderName: currentUserName || 'Staff',
+              senderRole: String(currentUserRole || 'teacher'),
             };
             onAddNotice(rec);
-            onAddAudit('ADD_NOTICE', 'notice', rec.id, `Created notice: ${rec.title}`);
+            onAddAudit('ADD_NOTICE', 'notice', rec.id, `Created notice "${rec.title}" for ${rec.audience}: ${rec.targetValue}`);
             setNtTitle('');
             setNtBody('');
-            setFeedback('Notice saved.');
+            setFeedback(`Notice published to ${resolvedTarget} (${recipientCount} recipient${recipientCount === 1 ? '' : 's'}).`);
           }}
           className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <input required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <select value={ntAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
-              <option value="everyone">Everyone</option>
+              <option value="everyone">Everyone (Whole School)</option>
               <option value="class">Specific Class</option>
-              <option value="section">Specific Section</option>
-              <option value="student">Single Student</option>
+              <option value="section">Specific Class-Section</option>
+              <option value="student">Single Student (Direct)</option>
             </select>
             <select value={ntChannel} onChange={(e) => setNtChannel(e.target.value as NoticeRecord['channel'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="both">Portal Push + WhatsApp</option>
@@ -473,6 +929,100 @@ export const OperationsModule: React.FC<Props> = ({
               <option value="scheduled">Schedule</option>
             </select>
           </div>
+
+          {ntAudience === 'class' && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Select Target Class</label>
+                <select
+                  value={ntTargetClass}
+                  onChange={(e) => setNtTargetClass(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  {uniqueClassNames.map((clsName) => {
+                    const matched = classes.find((c) => c.name === clsName);
+                    const isMine =
+                      linkedStaff &&
+                      (matched?.classTeacherId === linkedStaff.id ||
+                        matched?.teacherName === linkedStaff.name);
+                    return (
+                      <option key={clsName} value={clsName}>
+                        {clsName}
+                        {matched?.teacherName ? ` · Class Teacher: ${matched.teacherName}` : ''}
+                        {isMine ? ' (Your Class)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="flex items-end text-slate-600 pb-1">
+                Recipients: <strong className="ml-1">{students.filter((s) => s.className === ntTargetClass).length} student(s)</strong>
+              </div>
+            </div>
+          )}
+
+          {ntAudience === 'section' && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Select Target Class-Section</label>
+                <select
+                  value={ntTargetSection}
+                  onChange={(e) => setNtTargetSection(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  {classes.map((c) => {
+                    const tag = `${c.name}-${c.section}`;
+                    const isMine =
+                      linkedStaff &&
+                      (c.classTeacherId === linkedStaff.id || c.teacherName === linkedStaff.name);
+                    return (
+                      <option key={c.id} value={tag}>
+                        {tag} · {c.teacherName || 'No teacher'}{isMine ? ' (Your Class)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="flex items-end text-slate-600 pb-1">
+                Recipients: <strong className="ml-1">{students.filter((s) => `${s.className}-${s.section}` === ntTargetSection).length} student(s)</strong>
+              </div>
+            </div>
+          )}
+
+          {ntAudience === 'student' && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Filter by Class (optional)</label>
+                <select
+                  value={ntTargetStudentClassFilter}
+                  onChange={(e) => setNtTargetStudentClassFilter(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  <option value="all">All Classes</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={`${c.name}-${c.section}`}>
+                      {c.name}-{c.section}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Select Student</label>
+                <select
+                  value={selectedTargetStudent?.id || ''}
+                  onChange={(e) => setNtTargetStudentId(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                >
+                  {filteredTargetStudents.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} · {s.loginId} ({s.className}-{s.section})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
           <textarea rows={2} required value={ntBody} onChange={(e) => setNtBody(e.target.value)} placeholder="Notice body..." className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
           <div className="flex items-center justify-between">
             <span className="text-xs text-emerald-700">{feedback || 'Respects WhatsApp opt-in consent log.'}</span>

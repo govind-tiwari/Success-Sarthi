@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { formatStudentId } from '@/lib/erpHelpers';
+import { computeToppers, formatStudentId } from '@/lib/erpHelpers';
 import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
@@ -25,7 +25,7 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import type { AdmissionRecord, ErpCollectionKey, PublicContentItem, SchoolSettings } from '@/types/erp';
+import type { AdmissionRecord, ErpCollectionKey, PublicContentItem, SchoolSettings, StudentRecord } from '@/types/erp';
 
 const ALLOWED_COLLECTIONS = new Set<string>([
   'settings',
@@ -44,20 +44,38 @@ const ALLOWED_COLLECTIONS = new Set<string>([
   'audit_logs',
 ]);
 
-function mapSettingsRow(schoolId: string, data: Record<string, unknown> | null): SchoolSettings {
-  if (!data) return { ...INITIAL_SETTINGS, schoolId };
+function mapSettingsRow(
+  schoolId: string,
+  data: Record<string, unknown> | null,
+  brandingData?: Partial<SchoolSettings> | null
+): SchoolSettings {
+  const base: SchoolSettings = !data
+    ? { ...INITIAL_SETTINGS, schoolId }
+    : {
+        schoolId: String(data.school_id ?? schoolId),
+        schoolName: String(data.school_name ?? INITIAL_SETTINGS.schoolName),
+        dbProvider: (data.db_provider as SchoolSettings['dbProvider']) || 'postgres-rest',
+        r2BucketName: String(data.storage_bucket ?? INITIAL_SETTINGS.r2BucketName),
+        r2PublicBaseUrl: String(data.storage_public_base_url ?? INITIAL_SETTINGS.r2PublicBaseUrl),
+        cutoffTime: String(data.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
+        schoolGstin: String(data.school_gstin ?? INITIAL_SETTINGS.schoolGstin),
+        studentIdPrefix: String(data.student_id_prefix ?? INITIAL_SETTINGS.studentIdPrefix),
+        studentIdNextSeq: Number(data.student_id_next_seq ?? INITIAL_SETTINGS.studentIdNextSeq),
+        studentIdPadding: Number(data.student_id_padding ?? INITIAL_SETTINGS.studentIdPadding),
+        studentIdSuffix: String(data.student_id_suffix ?? INITIAL_SETTINGS.studentIdSuffix),
+      };
   return {
-    schoolId: String(data.school_id ?? schoolId),
-    schoolName: String(data.school_name ?? INITIAL_SETTINGS.schoolName),
-    dbProvider: (data.db_provider as SchoolSettings['dbProvider']) || 'postgres-rest',
-    r2BucketName: String(data.storage_bucket ?? INITIAL_SETTINGS.r2BucketName),
-    r2PublicBaseUrl: String(data.storage_public_base_url ?? INITIAL_SETTINGS.r2PublicBaseUrl),
-    cutoffTime: String(data.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
-    schoolGstin: String(data.school_gstin ?? INITIAL_SETTINGS.schoolGstin),
-    studentIdPrefix: String(data.student_id_prefix ?? INITIAL_SETTINGS.studentIdPrefix),
-    studentIdNextSeq: Number(data.student_id_next_seq ?? INITIAL_SETTINGS.studentIdNextSeq),
-    studentIdPadding: Number(data.student_id_padding ?? INITIAL_SETTINGS.studentIdPadding),
-    studentIdSuffix: String(data.student_id_suffix ?? INITIAL_SETTINGS.studentIdSuffix),
+    ...base,
+    schoolTagline: brandingData?.schoolTagline ?? base.schoolTagline,
+    academicSession: brandingData?.academicSession ?? base.academicSession ?? '2026–27',
+    heroBadgeText: brandingData?.heroBadgeText ?? base.heroBadgeText,
+    schoolAddress: brandingData?.schoolAddress ?? base.schoolAddress,
+    schoolPhone: brandingData?.schoolPhone ?? base.schoolPhone,
+    schoolEmail: brandingData?.schoolEmail ?? base.schoolEmail,
+    schoolLogoUrl: brandingData?.schoolLogoUrl ?? base.schoolLogoUrl,
+    showTopperBanner: brandingData?.showTopperBanner ?? true,
+    featuredTopperStudentId: brandingData?.featuredTopperStudentId ?? '',
+    libraryCountDisplay: brandingData?.libraryCountDisplay ?? '6,400+',
   };
 }
 
@@ -95,16 +113,75 @@ export async function GET(request: Request) {
     return NextResponse.json({ items });
   }
 
-  const { data: settingsRow } = await supabase
-    .from('school_settings')
-    .select('*')
-    .eq('school_id', schoolId)
-    .maybeSingle();
+  const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
+    supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
+    supabase
+      .from('erp_records')
+      .select('data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'settings')
+      .eq('id', 'branding')
+      .maybeSingle(),
+  ]);
 
-  const settings = mapSettingsRow(schoolId, settingsRow as Record<string, unknown> | null);
+  const settings = mapSettingsRow(
+    schoolId,
+    settingsRow as Record<string, unknown> | null,
+    brandingRow?.data as Partial<SchoolSettings> | null
+  );
 
   if (collection === 'settings') {
     return NextResponse.json({ settings });
+  }
+
+  if (collection === 'public_overview') {
+    const [{ data: contentRows }, { data: studentRows }, { data: classRows }] = await Promise.all([
+      supabase
+        .from('school_content')
+        .select('id, school_id, section, title, subtitle, category, media_url, storage_key, visible, sort_order, consent_verified, updated_at')
+        .eq('school_id', schoolId)
+        .eq('visible', true)
+        .order('sort_order', { ascending: true })
+        .limit(40),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'students'),
+      supabase
+        .from('erp_records')
+        .select('id')
+        .eq('school_id', schoolId)
+        .eq('collection', 'classes'),
+    ]);
+    const items = (contentRows ?? []).map((row) => ({
+      id: String(row.id),
+      schoolId: String(row.school_id),
+      section: String(row.section).toLowerCase() as PublicContentItem['section'],
+      title: String(row.title ?? ''),
+      subtitle: String(row.subtitle ?? ''),
+      category: String(row.category ?? ''),
+      mediaUrl: String(row.media_url ?? ''),
+      r2Key: row.storage_key ? String(row.storage_key) : undefined,
+      visible: Boolean(row.visible),
+      sortOrder: Number(row.sort_order ?? 0),
+      consentVerified: Boolean(row.consent_verified ?? false),
+      updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
+    }));
+    const rawStudents = ((studentRows ?? []).map((r) => r.data) as StudentRecord[]);
+    const toppers = settings.showTopperBanner === false
+      ? { overall: null, byClass: [] }
+      : computeToppers(rawStudents.length > 0 ? rawStudents : INITIAL_STUDENTS, {
+          featuredTopperStudentId: settings.featuredTopperStudentId,
+          publicOnly: true,
+        });
+    return NextResponse.json({
+      settings,
+      items: items.length > 0 ? items : INITIAL_CONTENT.filter((c) => c.visible),
+      toppers,
+      studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
+      classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
+    });
   }
 
   const verified = await verifyFirebaseBearerToken(request);
@@ -202,6 +279,27 @@ export async function PUT(request: Request) {
       student_id_suffix: String(s.studentIdSuffix || '').trim().slice(0, 16),
     });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await supabase.from('erp_records').upsert(
+      {
+        school_id: schoolId,
+        collection: 'settings',
+        id: 'branding',
+        data: {
+          schoolTagline: String(s.schoolTagline || '').trim().slice(0, 320),
+          academicSession: String(s.academicSession || '2026–27').trim().slice(0, 40),
+          heroBadgeText: String(s.heroBadgeText || '').trim().slice(0, 80),
+          schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
+          schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
+          schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
+          schoolLogoUrl: String(s.schoolLogoUrl || '').trim().slice(0, 40000),
+          showTopperBanner: s.showTopperBanner !== false,
+          featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
+          libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+        },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'school_id,collection,id' }
+    );
     return NextResponse.json({ ok: true });
   }
 

@@ -1,15 +1,18 @@
 import React, { useState } from 'react';
-import { ArrowRight, CheckCircle2, FileUp, Mail, MapPin, Phone } from 'lucide-react';
+import { ArrowRight, Award, CheckCircle2, Crown, FileUp, Mail, MapPin, Phone, User } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { saveAdmissionEnquiry } from '../lib/db/provider';
 import { uploadAssetToR2 } from '../lib/storage/r2';
-import type { AdmissionRecord, DbProviderId, PublicContentItem, SchoolSettings } from '../types/erp';
+import type { AdmissionRecord, DbProviderId, PublicContentItem, PublicTopper, SchoolSettings } from '../types/erp';
 
 interface PublicWebsiteProps {
   content: PublicContentItem[];
   settings: SchoolSettings;
   activeDbProvider: DbProviderId;
+  toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
+  studentCount?: number;
+  classCount?: number;
   pendingNotice?: {
     email: string;
     status: 'pending_review' | 'suspended';
@@ -23,6 +26,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   content,
   settings,
   activeDbProvider,
+  toppers,
+  studentCount,
+  classCount,
   pendingNotice,
   onSignOutPending,
   onOpenPortal,
@@ -33,6 +39,14 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const catalog = visible.filter((c) => c.section === 'catalog');
   const gallery = visible.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
   const notices = visible.filter((c) => c.section === 'notice');
+  const [selectedTopperId, setSelectedTopperId] = useState<string>('overall');
+
+  const activeTopper: PublicTopper | null =
+    settings.showTopperBanner === false
+      ? null
+      : selectedTopperId === 'overall'
+        ? (toppers?.overall ?? toppers?.byClass?.[0] ?? null)
+        : (toppers?.byClass?.find((t) => `${t.className}-${t.section}` === selectedTopperId) ?? toppers?.overall ?? null);
 
   const [applicantName, setApplicantName] = useState('');
   const [targetClass, setTargetClass] = useState('Grade 5');
@@ -117,9 +131,16 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
         <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-8 px-6 py-4">
           <a
             href="#top"
-            className="font-display text-xl font-semibold tracking-tight text-[#0F2942] whitespace-nowrap shrink-0"
+            className="flex items-center gap-2.5 font-display text-xl font-semibold tracking-tight text-[#0F2942] whitespace-nowrap shrink-0"
           >
-            {settings.schoolName}
+            {settings.schoolLogoUrl && (
+              <img
+                src={settings.schoolLogoUrl}
+                alt={`${settings.schoolName} logo`}
+                className="h-8 w-8 rounded object-cover border border-slate-200 shrink-0"
+              />
+            )}
+            <span>{settings.schoolName}</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
@@ -183,13 +204,112 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             </div>
           </div>
         )}
+        {/* Topper Showcase Banner */}
+        {activeTopper && settings.showTopperBanner !== false && (
+          <section className="mx-auto max-w-[1200px] px-6 pt-6">
+            <div className="overflow-hidden rounded-xl border border-[#0F2942]/15 bg-gradient-to-r from-[#0F2942] via-[#163A5B] to-[#0F2942] text-white shadow-sm">
+              <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="h-[96px] w-[72px] shrink-0 overflow-hidden rounded-lg border-2 border-amber-300/80 bg-slate-800 shadow">
+                    {activeTopper.photoUrl ? (
+                      <img
+                        src={activeTopper.photoUrl}
+                        alt={activeTopper.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full flex-col items-center justify-center text-amber-200/80">
+                        <User className="h-7 w-7" />
+                        <span className="mt-0.5 text-[9px] uppercase tracking-wider">3:4</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">
+                      {activeTopper.scope === 'overall' ? (
+                        <Crown className="h-3.5 w-3.5" />
+                      ) : (
+                        <Award className="h-3.5 w-3.5" />
+                      )}
+                      {activeTopper.scope === 'overall'
+                        ? `Overall School Topper · ${settings.academicSession || '2026–27'}`
+                        : `Class Topper · ${activeTopper.className}-${activeTopper.section}`}
+                    </div>
+                    <h2 className="mt-1.5 truncate font-display text-2xl font-semibold tracking-tight text-white">
+                      {activeTopper.name}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-200">
+                      {activeTopper.className}-{activeTopper.section}
+                      {activeTopper.achievement ? ` · ${activeTopper.achievement}` : ''}
+                      {!activeTopper.consentVerified && ' · Name masked pending parental consent'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col items-start gap-2 sm:items-end shrink-0">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="font-mono text-3xl font-bold tabular-nums text-amber-300">
+                      {activeTopper.percentage.toFixed(1)}%
+                    </span>
+                    <span className="rounded-md bg-white/15 px-2 py-0.5 font-mono text-xs font-semibold text-white">
+                      Grade {activeTopper.grade}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Total {activeTopper.totalScore} / {activeTopper.totalMax}
+                  </p>
+                </div>
+              </div>
+
+              {(toppers?.overall || (toppers?.byClass && toppers.byClass.length > 0)) && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-white/10 bg-black/15 px-5 py-2.5">
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-slate-300 mr-1">
+                    Honour Roll:
+                  </span>
+                  {toppers?.overall && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTopperId('overall')}
+                      className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        selectedTopperId === 'overall'
+                          ? 'bg-amber-300 text-[#0F2942]'
+                          : 'bg-white/10 text-white hover:bg-white/20'
+                      }`}
+                    >
+                      School Topper ({toppers.overall.percentage.toFixed(1)}%)
+                    </button>
+                  )}
+                  {(toppers?.byClass ?? []).map((ct) => {
+                    const key = `${ct.className}-${ct.section}`;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setSelectedTopperId(key)}
+                        className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          selectedTopperId === key
+                            ? 'bg-amber-300 text-[#0F2942]'
+                            : 'bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        {key} · {ct.percentage.toFixed(1)}%
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Hero Split */}
-        <section className="mx-auto max-w-[1200px] px-6 pt-12 pb-10">
+        <section className="mx-auto max-w-[1200px] px-6 pt-10 pb-10">
           <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12">
             <div className="flex flex-col justify-between py-2 lg:col-span-5">
               <div>
                 <p className="text-xs font-medium text-slate-500">
-                  {hero?.category || 'Admissions 2027–28'} · K–12 Day Campus
+                  {settings.heroBadgeText || hero?.category || `Admissions ${settings.academicSession || '2027–28'}`}
                 </p>
                 <h1
                   className="mt-4 font-display font-semibold tracking-tight text-[#0F2942] leading-[1.1]"
@@ -198,8 +318,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   {hero?.title || 'Grounded academics, daily clarity for every family.'}
                 </h1>
                 <p className="mt-5 text-[15px] leading-relaxed text-slate-600 max-w-[52ch]">
-                  {hero?.subtitle ||
-                    'Success Sarthi unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.'}
+                  {settings.schoolTagline ||
+                    hero?.subtitle ||
+                    `${settings.schoolName} unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.`}
                 </p>
               </div>
 
@@ -224,9 +345,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             <div className="lg:col-span-7 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 min-h-[300px] lg:min-h-[420px]">
               <SafeImage
                 src={hero?.mediaUrl}
-                alt="Success Sarthi campus architecture"
+                alt={`${settings.schoolName} campus architecture`}
                 className="h-full w-full object-cover"
-                fallbackLabel="Success Sarthi Main Campus"
+                fallbackLabel={`${settings.schoolName} Main Campus`}
               />
             </div>
           </div>
@@ -235,8 +356,12 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           <div className="mt-10 grid grid-cols-2 border-y border-slate-200 bg-white lg:grid-cols-4">
             <div className="border-r border-b border-slate-200 p-5 lg:border-b-0">
               <p className="text-xs text-slate-500">Enrolled Students</p>
-              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">1,240</p>
-              <p className="mt-1 text-xs text-slate-500">Grades 1 through 10</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">
+                {typeof studentCount === 'number' && studentCount > 0 ? studentCount.toLocaleString('en-IN') : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {typeof classCount === 'number' && classCount > 0 ? `${classCount} active class section(s)` : 'Grades 1 through 10'}
+              </p>
             </div>
             <div className="border-b border-slate-200 p-5 lg:border-r lg:border-b-0">
               <p className="text-xs text-slate-500">Attendance System</p>
@@ -245,13 +370,17 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             </div>
             <div className="border-r border-slate-200 p-5">
               <p className="text-xs text-slate-500">Library Collection</p>
-              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">6,400+</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">
+                {settings.libraryCountDisplay || '6,400+'}
+              </p>
               <p className="mt-1 text-xs text-slate-500">Cataloged print titles</p>
             </div>
             <div className="p-5">
-              <p className="text-xs text-slate-500">Media & Documents</p>
-              <p className="mt-1 font-mono text-2xl font-semibold text-[#0F2942]">R2 Ready</p>
-              <p className="mt-1 text-xs text-slate-500">AWS Amplify Basic target</p>
+              <p className="text-xs text-slate-500">Academic Session</p>
+              <p className="mt-1 font-mono text-2xl font-semibold text-[#0F2942]">
+                {settings.academicSession || '2026–27'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">NFC, Marks & Parent Portal</p>
             </div>
           </div>
         </section>
@@ -371,15 +500,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               <div className="mt-8 space-y-3 text-sm text-slate-700">
                 <p className="flex items-center gap-2.5">
                   <MapPin className="h-4 w-4 text-[#0F2942] shrink-0" />
-                  Sector 14 Institutional Area, Main Campus Road
+                  {settings.schoolAddress || 'Sector 14 Institutional Area, Main Campus Road'}
                 </p>
                 <p className="flex items-center gap-2.5">
                   <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
-                  +91 98201 00440 (Mon–Sat, 8:00 AM – 3:30 PM)
+                  {settings.schoolPhone || '+91 98201 00440 (Mon–Sat, 8:00 AM – 3:30 PM)'}
                 </p>
                 <p className="flex items-center gap-2.5">
                   <Mail className="h-4 w-4 text-[#0F2942] shrink-0" />
-                  admissions@successsarthi.edu.in
+                  {settings.schoolEmail || 'admissions@successsarthi.edu.in'}
                 </p>
               </div>
             </div>

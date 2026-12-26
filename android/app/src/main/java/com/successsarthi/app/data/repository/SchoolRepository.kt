@@ -12,10 +12,13 @@ import com.successsarthi.app.data.model.AllocatedStudentIdResult
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.PublicOverviewResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
 import com.successsarthi.app.data.model.StudentPortalData
+import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.data.model.SubmitMarksResponse
 import com.successsarthi.app.data.model.SyncProfileResult
 import kotlinx.serialization.KSerializer
 
@@ -29,6 +32,7 @@ interface SchoolRepository {
 
     suspend fun checkHealth(): HealthStatus
     suspend fun loadPublicContent(): List<PublicContentItem>
+    suspend fun loadPublicOverview(): PublicOverviewResponse
     suspend fun submitAdmission(request: AdmissionSubmitRequest): AdmissionSubmitResult
 
     // Student & Parent ID + password auth (Bearer token for native mobile)
@@ -89,6 +93,11 @@ interface SchoolRepository {
         studentId: String,
         loginId: String,
     ): String
+
+    suspend fun submitExamMarks(
+        idToken: String,
+        request: SubmitMarksRequest,
+    ): SubmitMarksResponse
 
     // NFC Attendance APIs (PRD Section 9)
     suspend fun loadNfcReaderConfig(idToken: String): ReaderMeResponse

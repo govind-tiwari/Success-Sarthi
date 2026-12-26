@@ -1,4 +1,28 @@
-import type { SchoolSettings } from '../types/erp';
+import type { PublicTopper, SchoolSettings, StudentRecord } from '../types/erp';
+
+export const DEFAULT_SUBJECTS: readonly string[] = [
+  'Mathematics',
+  'Science',
+  'English',
+  'Hindi',
+  'Social Studies',
+  'Computer Science',
+  'Physics',
+  'Chemistry',
+  'Biology',
+  'Sanskrit',
+  'General Knowledge',
+  'Physical Education',
+  'Art & Craft',
+];
+
+export const DEFAULT_EXAMS: readonly string[] = [
+  'Unit Test 1',
+  'Unit Test 2',
+  'Mid-Term / Half-Yearly',
+  'Pre-Board',
+  'Final / Annual Exam',
+];
 
 /**
  * Formats a student login ID according to Admin-configured sequence rules.
@@ -25,6 +49,129 @@ export function calculateGrade(score: number, maxScore: number): string {
   if (pct >= 41) return 'C2';
   if (pct >= 33) return 'D';
   return 'E';
+}
+
+export function computeStudentPercentage(student: StudentRecord): {
+  totalScore: number;
+  totalMax: number;
+  percentage: number;
+  grade: string;
+} | null {
+  const validMarks = (student.marks || []).filter((m) => (m.maxScore || 0) > 0 && Number.isFinite(m.score));
+  if (validMarks.length === 0) return null;
+  const totalScore = validMarks.reduce((sum, m) => sum + m.score, 0);
+  const totalMax = validMarks.reduce((sum, m) => sum + m.maxScore, 0);
+  if (totalMax <= 0 || totalScore <= 0) return null;
+  const percentage = Math.round((totalScore / totalMax) * 1000) / 10;
+  return { totalScore, totalMax, percentage, grade: calculateGrade(totalScore, totalMax) };
+}
+
+/**
+ * Computes overall school topper and per-class toppers.
+ * When publicOnly=true, respects DPDP parentalConsent (masks name/photo if consent not granted).
+ */
+export function computeToppers(
+  students: StudentRecord[],
+  options?: { featuredTopperStudentId?: string; publicOnly?: boolean }
+): { overall: PublicTopper | null; byClass: PublicTopper[] } {
+  const scored = students
+    .filter((s) => s.status !== 'transferred')
+    .map((student) => {
+      const summary = computeStudentPercentage(student);
+      if (!summary) return null;
+      return { student, summary };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => b.summary.percentage - a.summary.percentage);
+
+  if (scored.length === 0) return { overall: null, byClass: [] };
+
+  const toPublic = (
+    entry: { student: StudentRecord; summary: { totalScore: number; totalMax: number; percentage: number; grade: string } },
+    scope: 'overall' | 'class'
+  ): PublicTopper => {
+    const s = entry.student;
+    const consented = Boolean(s.parentalConsent);
+    const publicSafe = options?.publicOnly ? consented : true;
+    return {
+      studentId: s.id,
+      name: publicSafe ? s.name : `${s.className}-${s.section} Topper`,
+      className: s.className,
+      section: s.section,
+      percentage: entry.summary.percentage,
+      grade: entry.summary.grade,
+      totalScore: entry.summary.totalScore,
+      totalMax: entry.summary.totalMax,
+      photoUrl: publicSafe ? s.photoUrl : undefined,
+      achievement: publicSafe ? s.achievements?.[0] : undefined,
+      consentVerified: consented,
+      scope,
+    };
+  };
+
+  const featured = options?.featuredTopperStudentId
+    ? scored.find((e) => e.student.id === options.featuredTopperStudentId || e.student.loginId === options.featuredTopperStudentId)
+    : undefined;
+  const preferredPublic = options?.publicOnly ? scored.find((e) => e.student.parentalConsent) : undefined;
+  const overallEntry = featured || preferredPublic || scored[0];
+
+  const byClassMap = new Map<string, typeof scored[number]>();
+  for (const entry of scored) {
+    const key = `${entry.student.className.trim()}-${entry.student.section.trim()}`.toLowerCase();
+    const existing = byClassMap.get(key);
+    if (!existing) {
+      byClassMap.set(key, entry);
+    } else if (options?.publicOnly && !existing.student.parentalConsent && entry.student.parentalConsent) {
+      // Prefer consented topper when showing publicly
+      byClassMap.set(key, entry);
+    }
+  }
+
+  return {
+    overall: toPublic(overallEntry, 'overall'),
+    byClass: Array.from(byClassMap.values())
+      .sort((a, b) => `${a.student.className}-${a.student.section}`.localeCompare(`${b.student.className}-${b.student.section}`))
+      .map((entry) => toPublic(entry, 'class')),
+  };
+}
+
+/**
+ * Compresses an uploaded image into a passport-size (3:4, 240x320) JPEG data URI
+ * so photos persist reliably in Supabase JSONB even when R2 isn't configured yet.
+ */
+export async function compressPassportPhotoToDataUrl(file: File, width = 240, height = 320): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read photo file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas unavailable.'));
+        // Center-crop to 3:4 passport aspect ratio
+        const targetRatio = width / height;
+        const srcRatio = img.width / img.height;
+        let sx = 0, sy = 0, sw = img.width, sh = img.height;
+        if (srcRatio > targetRatio) {
+          sw = img.height * targetRatio;
+          sx = (img.width - sw) / 2;
+        } else {
+          sh = img.width / targetRatio;
+          sy = (img.height - sh) / 2;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export function sanitizeIdToken(raw: string): string {

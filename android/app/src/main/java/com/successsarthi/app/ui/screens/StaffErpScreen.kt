@@ -49,8 +49,13 @@ import com.successsarthi.app.R
 import com.successsarthi.app.data.model.AdmissionRecord
 import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.data.model.PortalModuleKey
+import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
@@ -62,6 +67,7 @@ import com.successsarthi.app.ui.theme.SarthiColors
 @Composable
 fun StaffErpScreen(
     state: SarthiUiState,
+    readerManager: NfcReaderManager?,
     onRefresh: () -> Unit,
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
@@ -69,11 +75,28 @@ fun StaffErpScreen(
     onOpenVirtualCardMode: () -> Unit,
     onRecordNfcTap: (cardCode: String, eventType: String) -> Unit,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
-    onAddStudent: (name: String, className: String, section: String, guardian: String, phone: String) -> Unit,
+    onAddStudent: (
+        name: String,
+        className: String,
+        section: String,
+        guardian: String,
+        phone: String,
+        cardCode: String,
+        cardUid: String,
+        cardStatus: String,
+        photoUrl: String?,
+        parentalConsent: Boolean,
+    ) -> Unit,
+    onUpdateStudent: (StudentRecord) -> Unit,
+    onSaveClass: (SchoolClass) -> Unit,
+    onSaveStaff: (StaffRecord) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
     onCreateQuickBill: (StudentRecord, label: String, amount: Double, mode: String) -> Unit,
     onPublishNotice: (title: String, body: String, audience: String, target: String) -> Unit,
     onPublishAcademic: (kind: String, className: String, section: String, subject: String, title: String, slot: String) -> Unit,
+    onSubmitExamMarks: (SubmitMarksRequest) -> Unit,
+    onUpsertContentItem: (PublicContentItem) -> Unit,
+    onDeleteContentItem: (String) -> Unit,
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
     onSaveSettings: (SchoolSettings) -> Unit,
     onPingHealth: () -> Unit,
@@ -257,9 +280,16 @@ fun StaffErpScreen(
                         PeopleAndAdmissionsModule(
                             snapshot = snapshot,
                             canWriteStudents = Permissions.canWriteCollection(role, approval, "students"),
+                            canWriteClasses = Permissions.canWriteCollection(role, approval, "classes"),
+                            canWriteStaff = Permissions.canWriteCollection(role, approval, "staff"),
                             canResetPasswords = Permissions.canWriteCollection(role, approval, "students"),
+                            lastScannedNfcCode = state.lastScannedNfcCode,
+                            readerManager = readerManager,
                             onUpdateAdmissionStatus = onUpdateAdmissionStatus,
                             onAddStudent = onAddStudent,
+                            onUpdateStudent = onUpdateStudent,
+                            onSaveClass = onSaveClass,
+                            onSaveStaff = onSaveStaff,
                             onResetStudentPassword = onResetStudentPassword,
                         )
                     }
@@ -289,8 +319,13 @@ fun StaffErpScreen(
                     item {
                         AcademicsModule(
                             snapshot = snapshot,
+                            schoolId = state.envConfig.schoolId,
+                            currentUserEmail = staff?.email,
+                            currentUserName = staff?.displayName,
+                            currentUserRole = role,
                             canWrite = Permissions.canWriteCollection(role, approval, "academics"),
                             onPublish = onPublishAcademic,
+                            onSubmitMarks = onSubmitExamMarks,
                         )
                     }
                 }
@@ -298,6 +333,7 @@ fun StaffErpScreen(
                     item {
                         NoticesModule(
                             snapshot = snapshot,
+                            currentUserName = staff?.displayName,
                             canWrite = Permissions.canWriteCollection(role, approval, "notices"),
                             onPublish = onPublishNotice,
                         )
@@ -305,6 +341,15 @@ fun StaffErpScreen(
                 }
                 PortalModuleKey.OPERATIONS -> {
                     item { InventoryModule(snapshot = snapshot) }
+                }
+                PortalModuleKey.CMS -> {
+                    item {
+                        WebsiteCmsModule(
+                            snapshot = snapshot,
+                            onUpsertItem = onUpsertContentItem,
+                            onDeleteItem = onDeleteContentItem,
+                        )
+                    }
                 }
                 PortalModuleKey.AUDIT -> {
                     item {
@@ -320,6 +365,7 @@ fun StaffErpScreen(
                         CloudScopeSettingsModule(
                             state = state,
                             settings = snapshot.settings,
+                            students = snapshot.students,
                             onSaveSettings = onSaveSettings,
                             onPingHealth = onPingHealth,
                         )

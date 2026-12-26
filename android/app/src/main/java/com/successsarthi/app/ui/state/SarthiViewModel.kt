@@ -22,9 +22,13 @@ import com.successsarthi.app.data.model.NoticeRecord
 import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.data.model.PortalModuleKey
 import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.PublicToppers
+import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.session.StoredStaffSession
 import com.successsarthi.app.data.session.StoredStudentSession
 import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
@@ -58,6 +62,10 @@ data class SarthiUiState(
 
     // Public website data
     val publicContent: List<PublicContentItem> = emptyList(),
+    val publicSettings: SchoolSettings = SchoolSettings(),
+    val publicToppers: PublicToppers = PublicToppers(),
+    val publicStudentCount: Int = 0,
+    val publicClassCount: Int = 0,
     val healthStatus: HealthStatus? = null,
     val healthLoading: Boolean = false,
     val admissionSubmitting: Boolean = false,
@@ -198,11 +206,25 @@ class SarthiViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {
-                val items = repo.loadPublicContent()
-                _uiState.update { it.copy(publicContent = items, isLoading = false) }
+                val overview = repo.loadPublicOverview()
+                _uiState.update {
+                    it.copy(
+                        publicContent = overview.items,
+                        publicSettings = overview.settings,
+                        publicToppers = overview.toppers,
+                        publicStudentCount = overview.studentCount,
+                        publicClassCount = overview.classCount,
+                        isLoading = false,
+                    )
+                }
             } catch (_: Exception) {
-                // Public campus cards still render bundled photography if offline
-                _uiState.update { it.copy(isLoading = false) }
+                try {
+                    val items = repo.loadPublicContent()
+                    _uiState.update { it.copy(publicContent = items, isLoading = false) }
+                } catch (_: Exception) {
+                    // Public campus cards still render bundled photography if offline
+                    _uiState.update { it.copy(isLoading = false) }
+                }
             }
             checkServerHealth()
         }
@@ -751,12 +773,33 @@ class SarthiViewModel(
         }
     }
 
-    fun addStudent(name: String, className: String, section: String, guardianName: String, guardianPhone: String) {
+    fun addStudent(
+        name: String,
+        className: String,
+        section: String,
+        guardianName: String,
+        guardianPhone: String,
+        cardCode: String = "",
+        cardUid: String = "",
+        cardStatus: String = "active",
+        photoUrl: String? = null,
+        parentalConsent: Boolean = false,
+    ) {
         val session = _uiState.value.staffSession ?: return
         val snapshot = _uiState.value.erpSnapshot ?: return
         if (name.isBlank() || guardianName.isBlank() || guardianPhone.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and phone.") }
             return
+        }
+        val normalizedUid = cardUid.trim().uppercase(Locale.US)
+        if (normalizedUid.isNotBlank()) {
+            val dupStudent = snapshot.students.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            val dupStaff = snapshot.staff.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            if (dupStudent != null || dupStaff != null) {
+                val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
+                _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                return
+            }
         }
         viewModelScope.launch {
             try {
@@ -770,10 +813,13 @@ class SarthiViewModel(
                     className = className.trim().ifBlank { "Grade 1" },
                     section = section.trim().ifBlank { "A" },
                     rollNo = "${snapshot.students.size + 1}",
-                    cardCode = "NFC-${System.currentTimeMillis() % 100000}",
+                    cardCode = cardCode.trim().ifBlank { "NFC-${System.currentTimeMillis() % 100000}" },
+                    cardUid = normalizedUid.ifBlank { null },
+                    cardStatus = cardStatus.ifBlank { "active" },
+                    photoUrl = photoUrl?.takeIf { it.isNotBlank() },
                     guardianName = guardianName.trim(),
                     guardianPhone = guardianPhone.trim(),
-                    parentalConsent = false,
+                    parentalConsent = parentalConsent,
                     status = "active",
                     attendancePct = 100.0,
                     mustChangePassword = true,
@@ -790,6 +836,202 @@ class SarthiViewModel(
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to add student.") }
+            }
+        }
+    }
+
+    fun updateStudent(student: StudentRecord) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        val normalizedUid = student.cardUid?.trim()?.uppercase(Locale.US).orEmpty()
+        if (normalizedUid.isNotBlank()) {
+            val dupStudent = snapshot.students.firstOrNull {
+                it.id != student.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid
+            }
+            val dupStaff = snapshot.staff.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            if (dupStudent != null || dupStaff != null) {
+                val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
+                _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                return
+            }
+        }
+        val cleaned = student.copy(cardUid = normalizedUid.ifBlank { null })
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "students", listOf(cleaned), StudentRecord.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(
+                            students = snapshot.students.map { s -> if (s.id == cleaned.id) cleaned else s }
+                        ),
+                        statusMessage = "Updated ${cleaned.name}.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update student.") }
+            }
+        }
+    }
+
+    fun saveSchoolClass(schoolClass: SchoolClass) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (schoolClass.name.isBlank() || schoolClass.section.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Class name and section are required.") }
+            return
+        }
+        val record = schoolClass.copy(
+            id = schoolClass.id.ifBlank { "cls_${System.currentTimeMillis()}" },
+            schoolId = _uiState.value.envConfig.schoolId,
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "classes", listOf(record), SchoolClass.serializer())
+                val updatedList = if (snapshot.classes.any { it.id == record.id }) {
+                    snapshot.classes.map { if (it.id == record.id) record else it }
+                } else {
+                    listOf(record) + snapshot.classes
+                }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(classes = updatedList),
+                        statusMessage = "Saved class ${record.name}-${record.section}.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save class.") }
+            }
+        }
+    }
+
+    fun saveStaffMember(staff: StaffRecord) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (staff.name.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Staff name is required.") }
+            return
+        }
+        val normalizedUid = staff.cardUid?.trim()?.uppercase(Locale.US).orEmpty()
+        if (normalizedUid.isNotBlank()) {
+            val dupStudent = snapshot.students.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            val dupStaff = snapshot.staff.firstOrNull {
+                it.id != staff.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid
+            }
+            if (dupStudent != null || dupStaff != null) {
+                val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
+                _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                return
+            }
+        }
+        val record = staff.copy(
+            id = staff.id.ifBlank { "stf_${System.currentTimeMillis()}" },
+            schoolId = _uiState.value.envConfig.schoolId,
+            loginId = staff.loginId.ifBlank { "EMP-${System.currentTimeMillis() % 10000}" },
+            cardUid = normalizedUid.ifBlank { null },
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "staff", listOf(record), StaffRecord.serializer())
+                val updatedList = if (snapshot.staff.any { it.id == record.id }) {
+                    snapshot.staff.map { if (it.id == record.id) record else it }
+                } else {
+                    listOf(record) + snapshot.staff
+                }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(staff = updatedList),
+                        statusMessage = "Saved staff member ${record.name}.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save staff member.") }
+            }
+        }
+    }
+
+    fun submitExamMarks(request: SubmitMarksRequest) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (request.entries.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter at least one student mark.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val resp = repo.submitExamMarks(session.idToken, request)
+                val updatedMap = resp.updatedStudents.associateBy { it.id }
+                val mergedStudents = if (updatedMap.isNotEmpty()) {
+                    snapshot.students.map { updatedMap[it.id] ?: it }
+                } else {
+                    snapshot.students
+                }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(
+                            students = mergedStudents,
+                            notices = resp.createdNotices + snapshot.notices,
+                            audit_logs = listOfNotNull(resp.auditEntry) + snapshot.audit_logs,
+                        ),
+                        statusMessage = "Submitted ${resp.updatedCount} mark(s) for ${request.subject} (${request.examName}). Notified ${resp.notifiedCount} student(s).",
+                        errorMessage = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to submit marks.") }
+            }
+        }
+    }
+
+    fun upsertContentItem(item: PublicContentItem) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (item.title.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Content title is required.") }
+            return
+        }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val record = item.copy(
+            id = item.id.ifBlank { "cms_${System.currentTimeMillis()}" },
+            schoolId = _uiState.value.envConfig.schoolId,
+            updatedAt = today,
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "content", listOf(record), PublicContentItem.serializer())
+                val updated = if (snapshot.content.any { it.id == record.id }) {
+                    snapshot.content.map { if (it.id == record.id) record else it }
+                } else {
+                    listOf(record) + snapshot.content
+                }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(content = updated),
+                        publicContent = updated,
+                        statusMessage = "Saved website item '${record.title}'.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save website content.") }
+            }
+        }
+    }
+
+    fun deleteContentItem(id: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        viewModelScope.launch {
+            try {
+                repo.deleteRecord(session.idToken, "content", id)
+                val updated = snapshot.content.filterNot { it.id == id }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(content = updated),
+                        publicContent = updated,
+                        statusMessage = "Removed website content item.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to delete content item.") }
             }
         }
     }
@@ -856,6 +1098,15 @@ class SarthiViewModel(
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val recipientCount = when (audience) {
+            "everyone" -> snapshot.students.size
+            "class" -> snapshot.students.count { it.className.equals(targetValue.trim(), ignoreCase = true) }
+            "section" -> snapshot.students.count {
+                "${it.className}-${it.section}".equals(targetValue.trim(), ignoreCase = true)
+            }
+            "student" -> 1
+            else -> snapshot.students.size
+        }
         val notice = NoticeRecord(
             id = "ntc_${System.currentTimeMillis()}",
             schoolId = _uiState.value.envConfig.schoolId,
@@ -866,7 +1117,9 @@ class SarthiViewModel(
             channel = "portal_push",
             scheduledAt = today,
             status = "sent",
-            recipientCount = snapshot.students.size,
+            recipientCount = recipientCount,
+            senderName = session.displayName.ifBlank { "School Admin" },
+            senderRole = session.role,
         )
         viewModelScope.launch {
             try {
@@ -938,7 +1191,8 @@ class SarthiViewModel(
                 _uiState.update {
                     it.copy(
                         erpSnapshot = snapshot.copy(settings = settings),
-                        statusMessage = "Settings saved to backend.",
+                        publicSettings = settings,
+                        statusMessage = "School branding & settings saved to backend.",
                     )
                 }
             } catch (e: Exception) {

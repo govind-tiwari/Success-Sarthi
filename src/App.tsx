@@ -29,7 +29,7 @@ import {
   upsertErpRecord,
   upsertErpRecords,
 } from './lib/db/provider';
-import { downloadJsonFile } from './lib/erpHelpers';
+import { computeToppers, downloadJsonFile } from './lib/erpHelpers';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -58,6 +58,7 @@ import type {
   InventoryItem,
   NoticeRecord,
   PublicContentItem,
+  PublicTopper,
   SchoolClass,
   SchoolSettings,
   StaffRecord,
@@ -113,6 +114,11 @@ export default function App() {
   const [holidays, setHolidays] = useState<HolidayEvent[]>(INITIAL_HOLIDAYS);
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(INITIAL_AUDIT);
   const [users, setUsers] = useState<UserProfileRecord[]>([]);
+  const [publicOverview, setPublicOverview] = useState<{
+    toppers: { overall: PublicTopper | null; byClass: PublicTopper[] };
+    studentCount: number;
+    classCount: number;
+  } | null>(null);
 
   const syncedUserRef = useRef<string | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -280,11 +286,41 @@ export default function App() {
 
     hydrateSnapshot();
 
+    if (adapter.kind === 'supabase') {
+      fetch(`/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`, {
+        cache: 'no-store',
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            data: {
+              settings?: SchoolSettings;
+              items?: PublicContentItem[];
+              toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
+              studentCount?: number;
+              classCount?: number;
+            } | null
+          ) => {
+            if (!active || !data) return;
+            if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+            if (Array.isArray(data.items) && data.items.length > 0) setContent(data.items);
+            if (data.toppers) {
+              setPublicOverview({
+                toppers: data.toppers,
+                studentCount: data.studentCount ?? 0,
+                classCount: data.classCount ?? 0,
+              });
+            }
+          }
+        )
+        .catch(() => {});
+    }
+
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [adapter]);
+  }, [adapter, envConfig.schoolId]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -789,6 +825,46 @@ export default function App() {
       null
     : null;
 
+  const computedToppers = useMemo(
+    () =>
+      computeToppers(students, {
+        featuredTopperStudentId: settings.featuredTopperStudentId || undefined,
+        publicOnly: true,
+      }),
+    [students, settings.featuredTopperStudentId]
+  );
+
+  const effectiveToppers =
+    user || adapter.kind === 'local'
+      ? computedToppers
+      : publicOverview?.toppers ?? computedToppers;
+  const effectiveStudentCount =
+    user || adapter.kind === 'local' ? students.length : (publicOverview?.studentCount ?? students.length);
+  const effectiveClassCount =
+    user || adapter.kind === 'local' ? classes.length : (publicOverview?.classCount ?? classes.length);
+
+  const handleMarksSubmitted = ({
+    updatedStudents,
+    createdNotices,
+    auditEntry,
+  }: {
+    updatedStudents: StudentRecord[];
+    createdNotices: NoticeRecord[];
+    auditEntry?: AuditEntry;
+  }) => {
+    if (updatedStudents.length > 0) {
+      const map = new Map(updatedStudents.map((s) => [s.id, s]));
+      setStudents((prev) => prev.map((s) => map.get(s.id) ?? s));
+    }
+    if (createdNotices.length > 0) {
+      setNotices((prev) => [...createdNotices, ...prev]);
+    }
+    if (auditEntry) {
+      setAuditLogs((prev) => [auditEntry, ...prev]);
+    }
+    flashStatus(`Saved marks for ${updatedStudents.length} student(s)`);
+  };
+
   const pendingWebsiteNotice =
     user && (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended')
       ? { email: user.email || user.displayName || 'Your account', status: user.approvalStatus }
@@ -837,6 +913,9 @@ export default function App() {
             content={content}
             settings={settings}
             activeDbProvider={settings.dbProvider}
+            toppers={effectiveToppers}
+            studentCount={effectiveStudentCount}
+            classCount={effectiveClassCount}
             pendingNotice={pendingWebsiteNotice}
             onSignOutPending={handleSignOut}
             onOpenPortal={handleOpenPortalEntry}
@@ -851,6 +930,9 @@ export default function App() {
           content={content}
           settings={settings}
           activeDbProvider={settings.dbProvider}
+          toppers={effectiveToppers}
+          studentCount={effectiveStudentCount}
+          classCount={effectiveClassCount}
           pendingNotice={pendingWebsiteNotice}
           onSignOutPending={handleSignOut}
           onOpenPortal={handleOpenPortalEntry}
@@ -1050,6 +1132,8 @@ export default function App() {
           }}
           auditLogs={auditLogs}
           onAddAudit={addAudit}
+          onMarksSubmitted={handleMarksSubmitted}
+          backendKind={adapter.kind}
         />
       )}
       <PortalLoginModal

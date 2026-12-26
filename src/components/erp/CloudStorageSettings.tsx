@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
-import { formatStudentId } from '../../lib/erpHelpers';
-import type { DbProviderId, SchoolSettings } from '../../types/erp';
+import { compressPassportPhotoToDataUrl, formatStudentId } from '../../lib/erpHelpers';
+import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
 
 interface InfraStatus {
   schoolId: string;
@@ -17,6 +17,7 @@ interface InfraStatus {
 
 interface Props {
   settings: SchoolSettings;
+  students?: StudentRecord[];
   backendDisplayName: string;
   canResetLocalDemo: boolean;
   onUpdateSettings: (next: SchoolSettings) => void;
@@ -27,6 +28,7 @@ interface Props {
 
 export const CloudStorageSettings: React.FC<Props> = ({
   settings,
+  students = [],
   backendDisplayName,
   canResetLocalDemo,
   onUpdateSettings,
@@ -61,11 +63,163 @@ export const CloudStorageSettings: React.FC<Props> = ({
     <div className="space-y-6">
       <div className="border-b border-slate-200 pb-4">
         <h2 className="font-display text-2xl font-semibold text-[#0F2942]">
-          Database Freedom, Student ID Sequence & Cloudflare R2
+          Owner Control Center — School Branding, ID Sequence, DB & R2
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Configure Student ID numbering rules, choose database target, back up data, and route media assets to Cloudflare R2.
+          Full Owner access to change school name, logo, website contact/tagline, topper banner, Student ID numbering, database provider, and storage.
         </p>
+      </div>
+
+      {/* School Website Branding & Topper Banner */}
+      <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-amber-600" />
+            <h3 className="text-sm font-semibold text-[#0F2942]">School Identity, Website Content & Topper Banner</h3>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.showTopperBanner !== false}
+              onChange={(e) => onUpdateSettings({ ...settings, showTopperBanner: e.target.checked })}
+            />
+            Show Topper Banner on Public Website
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
+          <div>
+            <label className="block font-medium text-slate-700">School Name (Global)</label>
+            <input
+              type="text"
+              value={settings.schoolName}
+              onChange={(e) => onUpdateSettings({ ...settings, schoolName: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Academic Session</label>
+            <input
+              type="text"
+              value={settings.academicSession || '2026–27'}
+              onChange={(e) => onUpdateSettings({ ...settings, academicSession: e.target.value })}
+              placeholder="2026–27"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Hero Badge Text</label>
+            <input
+              type="text"
+              value={settings.heroBadgeText || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, heroBadgeText: e.target.value })}
+              placeholder="Admissions 2027–28 · K–12 Day Campus"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-medium text-slate-700">School Tagline / Hero Description</label>
+            <textarea
+              rows={2}
+              value={settings.schoolTagline || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, schoolTagline: e.target.value })}
+              placeholder="Short description shown under the headline on Web and Android..."
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Featured School Topper (Optional Override)</label>
+            <select
+              value={settings.featuredTopperStudentId || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, featuredTopperStudentId: e.target.value })}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
+            >
+              <option value="">Auto-select highest % topper</option>
+              {students.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.name} ({st.className}-{st.section}) {st.parentalConsent ? '✓ Consent' : '• Private'}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Campus Address</label>
+            <input
+              type="text"
+              value={settings.schoolAddress || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, schoolAddress: e.target.value })}
+              placeholder="Sector 14 Institutional Area..."
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Contact Phone</label>
+            <input
+              type="text"
+              value={settings.schoolPhone || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, schoolPhone: e.target.value })}
+              placeholder="+91 98201 00440"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Contact Email</label>
+            <input
+              type="email"
+              value={settings.schoolEmail || ''}
+              onChange={(e) => onUpdateSettings({ ...settings, schoolEmail: e.target.value })}
+              placeholder="admissions@school.edu.in"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700">Library Stat Label</label>
+            <input
+              type="text"
+              value={settings.libraryCountDisplay || '6,400+'}
+              onChange={(e) => onUpdateSettings({ ...settings, libraryCountDisplay: e.target.value })}
+              placeholder="6,400+"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono"
+            />
+          </div>
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-3 pt-1">
+            {settings.schoolLogoUrl && (
+              <img
+                src={settings.schoolLogoUrl}
+                alt="School logo"
+                className="h-10 w-10 rounded-md border border-slate-200 object-cover bg-white"
+              />
+            )}
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700 hover:border-[#0F2942]">
+              <Upload className="h-3.5 w-3.5" />
+              Upload School Logo / Crest
+              <input
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  try {
+                    const dataUrl = await compressPassportPhotoToDataUrl(file, 160, 160);
+                    onUpdateSettings({ ...settings, schoolLogoUrl: dataUrl });
+                  } catch {
+                    setSavedNotice('Could not read logo image file.');
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="ml-auto rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+            >
+              Save Branding & Settings
+            </button>
+          </div>
+        </div>
+        {savedNotice && <p className="text-xs text-emerald-800">{savedNotice}</p>}
       </div>
 
       {/* Database Provider Selector */}
@@ -176,15 +330,6 @@ export const CloudStorageSettings: React.FC<Props> = ({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700">School Name</label>
-              <input
-                type="text"
-                value={settings.schoolName}
-                onChange={(e) => onUpdateSettings({ ...settings, schoolName: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-            <div>
               <label className="block text-xs font-medium text-slate-700">Tenant School ID</label>
               <input
                 type="text"
@@ -220,7 +365,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
               />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700">School GSTIN (Optional)</label>
               <input
                 type="text"

@@ -133,6 +133,12 @@ interface Props {
   onDeleteHoliday: (id: string) => void;
   auditLogs: AuditEntry[];
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
+  onMarksSubmitted?: (payload: {
+    updatedStudents: StudentRecord[];
+    createdNotices: NoticeRecord[];
+    auditEntry?: AuditEntry;
+  }) => void;
+  backendKind?: 'local' | 'supabase' | 'aws';
 }
 
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -512,6 +518,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onUpdateStaff={props.onUpdateStaff}
               onDeleteStaff={props.onDeleteStaff}
               onAddAudit={props.onAddAudit}
+              attendanceEvents={props.attendanceEvents}
             />
           )}
 
@@ -549,7 +556,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <OperationsModule
               section={currentModule}
               schoolId={props.settings.schoolId}
-              currentUserRole={props.user?.role ?? null}
+              currentUserRole={effectiveRole}
+              currentUserEmail={props.user?.email ?? undefined}
+              currentUserName={props.user?.displayName ?? props.user?.email ?? undefined}
+              backendKind={props.backendKind}
+              classes={props.classes}
               academics={props.academics}
               notices={props.notices}
               inventory={props.inventory}
@@ -571,6 +582,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onUpdateHoliday={props.onUpdateHoliday}
               onDeleteHoliday={props.onDeleteHoliday}
               onAddAudit={props.onAddAudit}
+              onMarksSubmitted={props.onMarksSubmitted}
             />
           )}
 
@@ -579,6 +591,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           {currentModule === 'settings' && (
             <CloudStorageSettings
               settings={props.settings}
+              students={props.students}
               backendDisplayName={props.backendDisplayName}
               canResetLocalDemo={props.canResetLocalDemo}
               onUpdateSettings={props.onUpdateSettings}

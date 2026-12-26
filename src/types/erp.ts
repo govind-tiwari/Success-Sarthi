@@ -43,6 +43,18 @@ export interface SchoolClass {
   studentCount: number;
 }
 
+export interface StudentMark {
+  subject: string;
+  score: number;
+  maxScore: number;
+  grade: string;
+  examName?: string;
+  enteredBy?: string;
+  updatedAt?: string;
+  notifiedStudent?: boolean;
+  notifiedClassTeacher?: boolean;
+}
+
 export interface StudentRecord {
   id: string;
   schoolId: string;
@@ -52,8 +64,11 @@ export interface StudentRecord {
   section: string;
   rollNo: string;
   cardCode: string; // NTAG213 / 13.56 MHz separate from loginId
+  cardUid?: string; // Hardware NFC tag UUID (hex) captured on tap
   cardStatus?: 'active' | 'revoked' | 'unassigned';
   virtualCardToken?: string;
+  photoUrl?: string; // Passport-size photo URL or compressed data URI
+  photoR2Key?: string;
   guardianName: string;
   guardianPhone: string;
   parentalConsent: boolean;
@@ -62,7 +77,7 @@ export interface StudentRecord {
   attendancePct: number;
   lastRemarks: string;
   achievements: string[];
-  marks: { subject: string; score: number; maxScore: number; grade: string }[];
+  marks: StudentMark[];
   ownerUid?: string;
   mustChangePassword?: boolean;
   passwordChangedAt?: string;
@@ -73,13 +88,16 @@ export interface StaffRecord {
   schoolId: string;
   loginId: string;
   name: string;
+  email?: string; // Links Google Sign-In teacher account to StaffRecord
   role: 'teacher' | 'office_staff';
   department: string;
   cardCode: string;
+  cardUid?: string;
   phone: string;
   salary: number;
   leaveBalance: number;
   assignedClasses: string[];
+  assignedSubjects?: string[]; // Subjects taught by this teacher
   modules: string[]; // Office staff granular module access
   leaveRequests: { id: string; date: string; reason: string; status: 'pending' | 'approved' | 'rejected' }[];
 }
@@ -177,6 +195,8 @@ export interface NoticeRecord {
   status: 'sent' | 'scheduled';
   recipientCount: number;
   optInCount: number;
+  senderName?: string;
+  senderRole?: string;
 }
 
 export interface AcademicItem {
@@ -221,6 +241,32 @@ export interface SchoolSettings {
   studentIdNextSeq: number;
   studentIdPadding: number;
   studentIdSuffix: string;
+  // Owner-editable website branding, contact info & topper banner settings
+  schoolTagline?: string;
+  academicSession?: string;
+  heroBadgeText?: string;
+  schoolAddress?: string;
+  schoolPhone?: string;
+  schoolEmail?: string;
+  schoolLogoUrl?: string;
+  showTopperBanner?: boolean;
+  featuredTopperStudentId?: string;
+  libraryCountDisplay?: string;
+}
+
+export interface PublicTopper {
+  studentId: string;
+  name: string;
+  className: string;
+  section: string;
+  percentage: number;
+  grade: string;
+  totalScore: number;
+  totalMax: number;
+  photoUrl?: string;
+  achievement?: string;
+  consentVerified: boolean;
+  scope: 'overall' | 'class';
 }
 
 export interface UserProfileRecord {
