@@ -1,0 +1,254 @@
+package com.successsarthi.app.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.successsarthi.app.R
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
+import com.successsarthi.app.ui.theme.SarthiColors
+import java.text.NumberFormat
+import java.util.Locale
+
+fun formatInr(amount: Double): String {
+    val nf = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
+    nf.maximumFractionDigits = 0
+    return nf.format(amount)
+}
+
+@Composable
+fun BrandCrest(sizeDp: Int = 36) {
+    Image(
+        painter = painterResource(R.drawable.img_sarthi_crest),
+        contentDescription = stringResource(R.string.cd_school_crest),
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(10.dp)),
+    )
+}
+
+@Composable
+fun EnvironmentBadge(isProduction: Boolean, modifier: Modifier = Modifier) {
+    val bg = if (isProduction) SarthiColors.Navy else SarthiColors.GoldSoft
+    val fg = if (isProduction) Color.White else SarthiColors.GoldDark
+    val border = if (isProduction) SarthiColors.Navy else SarthiColors.Gold.copy(alpha = 0.5f)
+    Surface(
+        modifier = modifier,
+        color = bg,
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, border),
+    ) {
+        Text(
+            text = if (isProduction) "PROD AWS" else "UAT",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFont,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+            ),
+            color = fg,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+fun KpiCard(
+    label: String,
+    value: String,
+    accent: Color = SarthiColors.Navy,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = SarthiColors.InkSubtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = JetBrainsMonoFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                ),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.InkSubtle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun InlineNoticeBanner(
+    message: String,
+    isError: Boolean = false,
+    isSuccess: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val bg = when {
+        isError -> SarthiColors.DangerBg
+        isSuccess -> SarthiColors.SuccessBg
+        else -> SarthiColors.GoldSoft
+    }
+    val fg = when {
+        isError -> SarthiColors.DangerText
+        isSuccess -> SarthiColors.SuccessText
+        else -> SarthiColors.GoldDark
+    }
+    val icon = when {
+        isError -> Icons.Outlined.ErrorOutline
+        isSuccess -> Icons.Outlined.CloudDone
+        else -> Icons.Outlined.Info
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = bg,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = fg,
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyStateCard(
+    icon: ImageVector,
+    title: String,
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(SarthiColors.SurfaceSubtle, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = SarthiColors.Navy,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = SarthiColors.Navy,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = SarthiColors.InkSubtle,
+            )
+        }
+    }
+}

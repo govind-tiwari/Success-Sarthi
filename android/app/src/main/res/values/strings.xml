@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="school_display_name">Success Sarthi</string>
+    <string name="school_tagline">Grounded academics, daily clarity for every family.</string>
+    <string name="school_contact_phone">+91 98100 45210</string>
+    <string name="school_contact_email">admissions@successsarthi.edu.in</string>
+    <string name="school_address">Sector 14 Academic Enclave, New Delhi</string>
+    <string name="cd_campus_hero">Success Sarthi campus courtyard</string>
+    <string name="cd_school_crest">Success Sarthi crest</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_refresh">Refresh data</string>
+    <string name="cd_sign_in">Sign in</string>
+    <string name="cd_sign_out">Sign out</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="hce_service_description">Success Sarthi Virtual Student ID Card</string>
+    <string name="hce_aid_group_description">Success Sarthi NFC Attendance AID</string>
+    <string name="cd_nfc_scanner_icon">NFC reader status</string>
+    <string name="cd_virtual_card_icon">Virtual NFC student card</string>
+</resources>

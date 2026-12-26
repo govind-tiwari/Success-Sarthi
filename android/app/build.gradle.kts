@@ -1,50 +1,86 @@
-import java.net.URI
+import groovy.json.JsonSlurper
 
 plugins {
-    id("com.android.application")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
-// One Android project supports both UAT (Vercel + Supabase) and Production (AWS Amplify):
-// Override at build time with: ./gradlew assembleDebug -PAPP_URL=https://your-prod-url
-val configuredAppUrl: String = (project.findProperty("APP_URL") as String?)
-    ?.trim()
-    ?.takeIf { it.isNotEmpty() }
-    ?: "https://success-sarthi.vercel.app"
+fun readPropOrEnv(propName: String, envName: String, defaultValue: String = ""): String {
+    val fromProp = (project.findProperty(propName) as String?)?.trim()
+    if (!fromProp.isNullOrEmpty()) return fromProp
+    val fromEnv = System.getenv(envName)?.trim()
+    if (!fromEnv.isNullOrEmpty()) return fromEnv
+    return defaultValue
+}
 
-val parsedUri = URI(configuredAppUrl)
-val configuredHost: String = parsedUri.host ?: "success-sarthi.vercel.app"
-val configuredEnvTag: String = (project.findProperty("APP_ENV_LABEL") as String?)
-    ?.trim()
-    ?.lowercase()
-    ?.takeIf { it.isNotEmpty() }
-    ?: if (configuredHost.contains("vercel.app")) "uat" else "prod"
+// Strict dual-environment setup matching src/lib/config/environment.ts:
+// - UAT (default): Vercel + Supabase via /api/uat/erp & /api/auth/student/*
+// - Production: AWS Amplify via /api/aws/* (zero Supabase credentials leaked)
+val configuredEnvTag: String = readPropOrEnv("APP_ENV_LABEL", "APP_ENV_LABEL", "uat").lowercase()
+val isProductionBuild: Boolean = configuredEnvTag == "production" || configuredEnvTag == "prod"
+
+val defaultBaseUrl = if (isProductionBuild) "" else "https://success-sarthi.vercel.app"
+val configuredApiBaseUrl: String = readPropOrEnv("APP_URL", "APP_URL", defaultBaseUrl)
+    .trimEnd('/')
+val configuredSchoolId: String = readPropOrEnv("SCHOOL_ID", "NEXT_PUBLIC_SCHOOL_ID", "success-sarthi")
+
+// Read optional Firebase public web client config from repo root so we never hardcode keys in Kotlin
+val firebaseConfigFile = listOf(
+    rootProject.file("firebase-applet-config.json"),
+    rootProject.file("../firebase-applet-config.json"),
+).firstOrNull { it.exists() } ?: rootProject.file("firebase-applet-config.json")
+@Suppress("UNCHECKED_CAST")
+val firebaseJson: Map<String, Any?> = if (firebaseConfigFile.exists()) {
+    try {
+        JsonSlurper().parse(firebaseConfigFile) as? Map<String, Any?> ?: emptyMap()
+    } catch (_: Exception) {
+        emptyMap()
+    }
+} else {
+    emptyMap()
+}
+
+val firebaseApiKey: String = readPropOrEnv(
+    "FIREBASE_API_KEY",
+    "FIREBASE_API_KEY",
+    (firebaseJson["apiKey"] as? String).orEmpty()
+)
+val firebaseProjectId: String = readPropOrEnv(
+    "FIREBASE_PROJECT_ID",
+    "FIREBASE_PROJECT_ID",
+    (firebaseJson["projectId"] as? String).orEmpty()
+)
+val googleWebClientId: String = readPropOrEnv(
+    "GOOGLE_WEB_CLIENT_ID",
+    "GOOGLE_WEB_CLIENT_ID",
+    (firebaseJson["oAuthClientId"] as? String).orEmpty()
+)
+
+fun String.escapeForBuildConfig(): String = this.replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "com.successsarthi.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.successsarthi.app"
         minSdk = 24
-        targetSdk = 35
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.0.0"
+        targetSdk = 36
+        versionCode = readPropOrEnv("VERSION_CODE", "VERSION_CODE", "1").toIntOrNull() ?: 1
+        versionName = readPropOrEnv("VERSION_NAME", "VERSION_NAME", "1.0.0")
 
-        // Inject exact same live web app URL & host into AndroidManifest + Trusted Web Activity
-        manifestPlaceholders["appHost"] = configuredHost
-        manifestPlaceholders["defaultUrl"] = configuredAppUrl
-
-        resValue("string", "launch_url", configuredAppUrl)
-        resValue("string", "app_host", configuredHost)
-        resValue(
-            "string",
-            "asset_statements",
-            """[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://$configuredHost\"}}]"""
-        )
+        buildConfigField("String", "APP_ENV", "\"${(if (isProductionBuild) "production" else "uat").escapeForBuildConfig()}\"")
+        buildConfigField("String", "API_BASE_URL", "\"${configuredApiBaseUrl.escapeForBuildConfig()}\"")
+        buildConfigField("String", "BACKEND_PROVIDER", "\"${(if (isProductionBuild) "aws" else "supabase").escapeForBuildConfig()}\"")
+        buildConfigField("String", "SCHOOL_ID", "\"${configuredSchoolId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${firebaseApiKey.escapeForBuildConfig()}\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${firebaseProjectId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "AWS_REGION", "\"${readPropOrEnv("AWS_REGION", "AWS_REGION", "ap-south-1").escapeForBuildConfig()}\"")
     }
 
     signingConfigs {
-        // Optional release signing read strictly from CI/env secrets (never hardcoded)
         val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
         val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
         val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
@@ -61,8 +97,8 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = if (configuredEnvTag == "uat") ".uat" else ""
-            resValue("string", "app_name", if (configuredEnvTag == "uat") "Sarthi UAT" else "Sarthi")
+            applicationIdSuffix = if (isProductionBuild) "" else ".uat"
+            resValue("string", "app_name", if (isProductionBuild) "Sarthi" else "Sarthi UAT")
         }
         release {
             isMinifyEnabled = true
@@ -72,19 +108,46 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
-            resValue("string", "app_name", "Sarthi")
+            resValue("string", "app_name", if (isProductionBuild) "Sarthi" else "Sarthi UAT")
         }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+        resValues = true
     }
 }
 
 dependencies {
-    implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.browser:browser:1.8.0")
-    implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.5.0")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.activity.compose)
+
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.navigation.compose)
+
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.logging)
+    implementation(libs.coil.compose)
+    implementation(libs.androidx.datastore.preferences)
+
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.google.identity.googleid)
 }

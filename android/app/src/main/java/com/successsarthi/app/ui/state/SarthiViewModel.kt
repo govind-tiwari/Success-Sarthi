@@ -1,0 +1,954 @@
+package com.successsarthi.app.ui.state
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.successsarthi.app.AppContainer
+import com.successsarthi.app.attendance.AttendanceProcessResult
+import com.successsarthi.app.attendance.AttendanceSessionOption
+import com.successsarthi.app.config.AppEnvironmentConfig
+import com.successsarthi.app.data.model.AcademicItem
+import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdmissionRecord
+import com.successsarthi.app.data.model.AdmissionSubmitRequest
+import com.successsarthi.app.data.model.AttendanceEvent
+import com.successsarthi.app.data.model.BillLineItem
+import com.successsarthi.app.data.model.CardReaderDevice
+import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeBill
+import com.successsarthi.app.data.model.HealthStatus
+import com.successsarthi.app.data.model.NoticeRecord
+import com.successsarthi.app.data.model.Permissions
+import com.successsarthi.app.data.model.PortalModuleKey
+import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.StudentPortalData
+import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.session.StoredStaffSession
+import com.successsarthi.app.data.session.StoredStudentSession
+import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
+import com.successsarthi.app.nfc.models.CardReadResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class AppRoute {
+    PUBLIC_HOME,
+    FORCE_PASSWORD_RESET,
+    STUDENT_PORTAL,
+    STAFF_PORTAL,
+    NFC_READER,
+    VIRTUAL_CARD,
+}
+
+data class SarthiUiState(
+    val route: AppRoute = AppRoute.PUBLIC_HOME,
+    val envConfig: AppEnvironmentConfig,
+    val providerLabel: String,
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+
+    // Public website data
+    val publicContent: List<PublicContentItem> = emptyList(),
+    val healthStatus: HealthStatus? = null,
+    val healthLoading: Boolean = false,
+    val admissionSubmitting: Boolean = false,
+    val admissionFeedback: String? = null,
+    val admissionFeedbackIsError: Boolean = false,
+
+    // Auth modal & session state
+    val loginModalOpen: Boolean = false,
+    val authLoading: Boolean = false,
+    val authError: String? = null,
+    val studentSession: StoredStudentSession? = null,
+    val staffSession: StoredStaffSession? = null,
+    val voluntaryPasswordChangeOpen: Boolean = false,
+
+    // Student Portal state
+    val studentPortal: StudentPortalData? = null,
+
+    // Staff / Teacher / Executive / Owner ERP state
+    val erpSnapshot: ErpSnapshot? = null,
+    val adminConsole: AdminConsoleData? = null,
+    val lastScannedNfcCode: String? = null,
+
+    // Dedicated NFC Reader (Mode A) & Virtual Card (Mode B) state
+    val previousRouteBeforeNfc: AppRoute = AppRoute.STAFF_PORTAL,
+    val availableReaders: List<CardReaderDevice> = emptyList(),
+    val selectedReaderId: String = "",
+    val availableSessions: List<AttendanceSessionOption> = emptyList(),
+    val selectedSessionId: String = "",
+    val nfcProcessingTap: Boolean = false,
+    val offlineQueueEnabled: Boolean = true,
+    val pendingOfflineTapsCount: Int = 0,
+    val lastAttendanceResult: AttendanceProcessResult? = null,
+    val nfcScanHistory: List<AttendanceProcessResult> = emptyList(),
+)
+
+class SarthiViewModel(
+    private val container: AppContainer,
+) : ViewModel() {
+
+    private val repo = container.repository
+    private val sessionStore = container.sessionStore
+    private val googleAuth = container.googleAuthClient
+    private val attendanceProcessor = container.attendanceProcessor
+
+    private val _uiState = MutableStateFlow(
+        SarthiUiState(
+            envConfig = container.envConfig,
+            providerLabel = repo.providerLabel,
+        )
+    )
+    val uiState: StateFlow<SarthiUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val queued = attendanceProcessor.getPendingQueue().size
+            _uiState.update { it.copy(pendingOfflineTapsCount = queued) }
+            restoreExistingSession()
+            loadPublicHome()
+        }
+    }
+
+    private suspend fun restoreExistingSession() {
+        val student = sessionStore.getStudentSession()
+        if (student != null) {
+            _uiState.update { it.copy(studentSession = student) }
+            if (student.mustChangePassword) {
+                _uiState.update { it.copy(route = AppRoute.FORCE_PASSWORD_RESET) }
+            } else {
+                refreshStudentPortal(student.token, navigateToPortal = true)
+            }
+            return
+        }
+
+        val staff = sessionStore.getStaffSession()
+        if (staff != null) {
+            val activeSession = maybeRefreshStaffToken(staff)
+            _uiState.update { it.copy(staffSession = activeSession) }
+            if (Permissions.isApproved(activeSession.approvalStatus)) {
+                _uiState.update { it.copy(route = AppRoute.STAFF_PORTAL) }
+                refreshStaffWorkspace(activeSession.idToken)
+            }
+        }
+    }
+
+    private suspend fun maybeRefreshStaffToken(session: StoredStaffSession): StoredStaffSession {
+        val refreshed = googleAuth.refreshIdToken(session.refreshToken) ?: return session
+        val updated = session.copy(idToken = refreshed.first, refreshToken = refreshed.second)
+        sessionStore.saveStaffSession(updated)
+        return updated
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    fun openLoginModal() {
+        _uiState.update { it.copy(loginModalOpen = true, authError = null) }
+    }
+
+    fun closeLoginModal() {
+        _uiState.update { it.copy(loginModalOpen = false, authError = null) }
+    }
+
+    fun navigateToHome() {
+        _uiState.update {
+            it.copy(
+                route = AppRoute.PUBLIC_HOME,
+                voluntaryPasswordChangeOpen = false,
+            )
+        }
+    }
+
+    fun openCurrentPortalIfSignedIn() {
+        val state = _uiState.value
+        when {
+            state.studentSession != null && state.studentSession.mustChangePassword -> {
+                _uiState.update { it.copy(route = AppRoute.FORCE_PASSWORD_RESET) }
+            }
+            state.studentSession != null -> {
+                _uiState.update { it.copy(route = AppRoute.STUDENT_PORTAL) }
+            }
+            state.staffSession != null && Permissions.isApproved(state.staffSession.approvalStatus) -> {
+                _uiState.update { it.copy(route = AppRoute.STAFF_PORTAL) }
+            }
+            else -> openLoginModal()
+        }
+    }
+
+    fun openVoluntaryPasswordChange() {
+        _uiState.update { it.copy(voluntaryPasswordChangeOpen = true) }
+    }
+
+    fun closeVoluntaryPasswordChange() {
+        _uiState.update { it.copy(voluntaryPasswordChangeOpen = false) }
+    }
+
+    fun loadPublicHome() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val items = repo.loadPublicContent()
+                _uiState.update { it.copy(publicContent = items, isLoading = false) }
+            } catch (_: Exception) {
+                // Public campus cards still render bundled photography if offline
+                _uiState.update { it.copy(isLoading = false) }
+            }
+            checkServerHealth()
+        }
+    }
+
+    fun checkServerHealth() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(healthLoading = true) }
+            try {
+                val health = repo.checkHealth()
+                _uiState.update { it.copy(healthStatus = health, healthLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        healthStatus = HealthStatus(ok = false, error = e.message ?: "Unreachable"),
+                        healthLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitAdmissionEnquiry(
+        applicantName: String,
+        targetClass: String,
+        guardianName: String,
+        phone: String,
+        email: String,
+        notes: String,
+    ) {
+        if (applicantName.isBlank() || guardianName.isBlank() || phone.trim().length < 8) {
+            _uiState.update {
+                it.copy(
+                    admissionFeedback = "Please enter student name, guardian name, and a valid mobile number.",
+                    admissionFeedbackIsError = true,
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(admissionSubmitting = true, admissionFeedback = null) }
+            try {
+                val res = repo.submitAdmission(
+                    AdmissionSubmitRequest(
+                        applicantName = applicantName.trim(),
+                        targetClass = targetClass.trim(),
+                        guardianName = guardianName.trim(),
+                        phone = phone.trim(),
+                        email = email.trim(),
+                        notes = notes.trim(),
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        admissionSubmitting = false,
+                        admissionFeedback = "Enquiry received (${res.id}) and saved via ${res.storedIn}.",
+                        admissionFeedbackIsError = false,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        admissionSubmitting = false,
+                        admissionFeedback = e.message ?: "Could not submit enquiry.",
+                        admissionFeedbackIsError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun studentLogin(loginId: String, password: String) {
+        if (loginId.isBlank() || password.isBlank()) {
+            _uiState.update { it.copy(authError = "Enter both Student ID and password.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(authLoading = true, authError = null) }
+            try {
+                val resp = repo.studentLogin(loginId.trim(), password)
+                if (!resp.ok || resp.token.isBlank() || resp.student == null) {
+                    _uiState.update {
+                        it.copy(
+                            authLoading = false,
+                            authError = resp.error ?: "Invalid Student ID or password.",
+                        )
+                    }
+                    return@launch
+                }
+                val session = StoredStudentSession(
+                    token = resp.token,
+                    studentId = resp.student.id,
+                    loginId = resp.student.loginId,
+                    mustChangePassword = resp.mustChangePassword,
+                )
+                sessionStore.clearStaffSession()
+                sessionStore.saveStudentSession(session)
+                _uiState.update {
+                    it.copy(
+                        authLoading = false,
+                        loginModalOpen = false,
+                        staffSession = null,
+                        erpSnapshot = null,
+                        studentSession = session,
+                        route = if (resp.mustChangePassword) AppRoute.FORCE_PASSWORD_RESET else AppRoute.STUDENT_PORTAL,
+                        statusMessage = if (resp.mustChangePassword) {
+                            "Signed in. Please replace the default password to continue."
+                        } else {
+                            "Welcome back, ${resp.student.name}."
+                        },
+                    )
+                }
+                if (!resp.mustChangePassword) {
+                    refreshStudentPortal(session.token, navigateToPortal = true)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        authLoading = false,
+                        authError = e.message ?: "Student sign-in failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun changeStudentPassword(
+        newPassword: String,
+        currentPassword: String?,
+        onResult: (Boolean, String?) -> Unit,
+    ) {
+        val session = _uiState.value.studentSession ?: return
+        val policyError = Permissions.validateNewStudentPassword(newPassword, session.loginId)
+        if (policyError != null) {
+            onResult(false, policyError)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val resp = repo.changeStudentPassword(
+                    token = session.token,
+                    newPassword = newPassword,
+                    currentPassword = currentPassword,
+                )
+                val updatedSession = session.copy(
+                    token = resp.token.ifBlank { session.token },
+                    mustChangePassword = false,
+                )
+                sessionStore.saveStudentSession(updatedSession)
+                _uiState.update {
+                    it.copy(
+                        studentSession = updatedSession,
+                        voluntaryPasswordChangeOpen = false,
+                        route = AppRoute.STUDENT_PORTAL,
+                        statusMessage = "Password updated successfully.",
+                    )
+                }
+                refreshStudentPortal(updatedSession.token, navigateToPortal = true)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, e.message ?: "Failed to update password.")
+            }
+        }
+    }
+
+    fun refreshStudentPortal(tokenOverride: String? = null, navigateToPortal: Boolean = false) {
+        val token = tokenOverride ?: _uiState.value.studentSession?.token ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            try {
+                val data = repo.loadStudentPortal(token)
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        studentPortal = data,
+                        route = when {
+                            data.mustChangePassword -> AppRoute.FORCE_PASSWORD_RESET
+                            navigateToPortal -> AppRoute.STUDENT_PORTAL
+                            else -> it.route
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        errorMessage = e.message ?: "Could not load student portal.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(authLoading = true, authError = null) }
+            try {
+                val authRes = googleAuth.signInWithGoogle(activityContext)
+                val synced = repo.syncStaffProfile(
+                    idToken = authRes.idToken,
+                    displayName = authRes.displayName,
+                    isSignIn = true,
+                )
+                val session = StoredStaffSession(
+                    idToken = authRes.idToken,
+                    refreshToken = authRes.refreshToken,
+                    userId = authRes.userId,
+                    email = authRes.email,
+                    displayName = authRes.displayName,
+                    role = synced.role,
+                    approvalStatus = synced.approvalStatus,
+                )
+                sessionStore.clearStudentSession()
+                sessionStore.saveStaffSession(session)
+
+                val approved = Permissions.isApproved(synced.approvalStatus)
+                _uiState.update {
+                    it.copy(
+                        authLoading = false,
+                        loginModalOpen = false,
+                        studentSession = null,
+                        studentPortal = null,
+                        staffSession = session,
+                        route = if (approved) AppRoute.STAFF_PORTAL else AppRoute.PUBLIC_HOME,
+                        statusMessage = if (approved) {
+                            "Signed in as ${Permissions.roleDisplayLabel(synced.role)}."
+                        } else {
+                            "Signed in. Waiting for Owner/Admin role assignment."
+                        },
+                    )
+                }
+                if (approved) {
+                    refreshStaffWorkspace(session.idToken)
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        authLoading = false,
+                        authError = e.message ?: "Google Sign-In failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshStaffWorkspace(tokenOverride: String? = null) {
+        val currentSession = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            try {
+                val token = tokenOverride ?: maybeRefreshStaffToken(currentSession).idToken
+                val snapshot = repo.loadErpSnapshot(token)
+                val updatedSession = currentSession.copy(
+                    idToken = token,
+                    role = snapshot.role.ifBlank { currentSession.role },
+                    approvalStatus = snapshot.approvalStatus.ifBlank { currentSession.approvalStatus },
+                )
+                sessionStore.saveStaffSession(updatedSession)
+
+                val adminData = if (Permissions.canReadAdminConsole(updatedSession.role, updatedSession.approvalStatus)) {
+                    try {
+                        repo.loadAdminConsole(token)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        staffSession = updatedSession,
+                        erpSnapshot = snapshot,
+                        adminConsole = adminData,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        errorMessage = e.message ?: "Failed to load ERP data.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            val studentToken = _uiState.value.studentSession?.token
+            if (studentToken != null) {
+                repo.studentLogout(studentToken)
+            }
+            VirtualCardStateHolder.clearOnSignOut()
+            sessionStore.clearStudentSession()
+            sessionStore.clearStaffSession()
+            _uiState.update {
+                it.copy(
+                    route = AppRoute.PUBLIC_HOME,
+                    studentSession = null,
+                    staffSession = null,
+                    studentPortal = null,
+                    erpSnapshot = null,
+                    adminConsole = null,
+                    voluntaryPasswordChangeOpen = false,
+                    lastAttendanceResult = null,
+                    nfcScanHistory = emptyList(),
+                    statusMessage = "Signed out.",
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    // ---- Mode A (NFC Reader) & Mode B (Virtual Student Card) ----
+
+    fun openNfcReaderMode() {
+        val current = _uiState.value.route
+        val staff = _uiState.value.staffSession ?: return
+        if (!Permissions.canAccessModule(staff.role, staff.approvalStatus, PortalModuleKey.ATTENDANCE)) {
+            _uiState.update { it.copy(errorMessage = "Your role is not authorized for NFC Reader Mode.") }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                previousRouteBeforeNfc = if (current != AppRoute.NFC_READER && current != AppRoute.VIRTUAL_CARD) current else AppRoute.STAFF_PORTAL,
+                route = AppRoute.NFC_READER,
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+        loadNfcReaderConfig()
+    }
+
+    fun openVirtualCardMode() {
+        val current = _uiState.value.route
+        val state = _uiState.value
+        if (state.studentSession == null && state.staffSession == null) {
+            openLoginModal()
+            return
+        }
+        _uiState.update {
+            it.copy(
+                previousRouteBeforeNfc = if (current != AppRoute.NFC_READER && current != AppRoute.VIRTUAL_CARD) current else it.previousRouteBeforeNfc,
+                route = AppRoute.VIRTUAL_CARD,
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
+        refreshVirtualCard()
+    }
+
+    fun closeNfcSubScreen() {
+        val fallback = _uiState.value.previousRouteBeforeNfc
+        val target = when {
+            fallback == AppRoute.STUDENT_PORTAL && _uiState.value.studentSession != null -> AppRoute.STUDENT_PORTAL
+            fallback == AppRoute.STAFF_PORTAL && _uiState.value.staffSession != null -> AppRoute.STAFF_PORTAL
+            _uiState.value.studentSession != null -> AppRoute.STUDENT_PORTAL
+            _uiState.value.staffSession != null -> AppRoute.STAFF_PORTAL
+            else -> AppRoute.PUBLIC_HOME
+        }
+        _uiState.update { it.copy(route = target, errorMessage = null) }
+    }
+
+    fun loadNfcReaderConfig() {
+        val staff = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(staff).idToken
+                val cfg = repo.loadNfcReaderConfig(token)
+                val pendingCount = attendanceProcessor.getPendingQueue().size
+                _uiState.update { state ->
+                    state.copy(
+                        availableReaders = cfg.readers,
+                        selectedReaderId = state.selectedReaderId.takeIf { id ->
+                            cfg.readers.any { it.id == id }
+                        } ?: cfg.defaultReaderId,
+                        availableSessions = cfg.sessions,
+                        selectedSessionId = state.selectedSessionId.takeIf { id ->
+                            cfg.sessions.any { it.id == id }
+                        } ?: cfg.sessions.firstOrNull()?.id.orEmpty(),
+                        pendingOfflineTapsCount = pendingCount,
+                        erpSnapshot = state.erpSnapshot?.copy(
+                            readers = cfg.readers,
+                            attendance = if (cfg.recentEvents.isNotEmpty()) cfg.recentEvents else state.erpSnapshot.attendance,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                val fallbackReaders = _uiState.value.erpSnapshot?.readers.orEmpty()
+                _uiState.update { state ->
+                    state.copy(
+                        availableReaders = state.availableReaders.ifEmpty { fallbackReaders },
+                        selectedReaderId = state.selectedReaderId.ifBlank {
+                            fallbackReaders.firstOrNull { it.approved }?.id.orEmpty()
+                        },
+                        errorMessage = e.message ?: "Could not load reader configuration.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectNfcReader(readerId: String) {
+        _uiState.update { it.copy(selectedReaderId = readerId) }
+    }
+
+    fun selectNfcSession(sessionId: String) {
+        _uiState.update { it.copy(selectedSessionId = sessionId) }
+    }
+
+    fun setOfflineQueueEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(offlineQueueEnabled = enabled) }
+    }
+
+    fun processNfcCardRead(cardResult: CardReadResult) {
+        val state = _uiState.value
+        val staff = state.staffSession ?: return
+        val reader = state.availableReaders.find { it.id == state.selectedReaderId }
+            ?: state.availableReaders.firstOrNull()
+        val session = state.availableSessions.find { it.id == state.selectedSessionId }
+            ?: state.availableSessions.firstOrNull()
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    nfcProcessingTap = true,
+                    lastScannedNfcCode = cardResult.credential.ifBlank { cardResult.rawUidHex },
+                    errorMessage = null,
+                )
+            }
+            val token = maybeRefreshStaffToken(staff).idToken
+            val result = attendanceProcessor.processCardTap(
+                idToken = token,
+                cardResult = cardResult,
+                reader = reader,
+                session = session,
+                offlineQueueEnabled = state.offlineQueueEnabled,
+            )
+            val pendingCount = attendanceProcessor.getPendingQueue().size
+            _uiState.update { current ->
+                current.copy(
+                    nfcProcessingTap = false,
+                    lastAttendanceResult = result,
+                    nfcScanHistory = (listOf(result) + current.nfcScanHistory).take(50),
+                    pendingOfflineTapsCount = pendingCount,
+                )
+            }
+        }
+    }
+
+    fun syncPendingNfcQueue() {
+        val staff = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(staff).idToken
+                val (syncedCount, results) = attendanceProcessor.syncPendingQueue(token)
+                val remaining = attendanceProcessor.getPendingQueue().size
+                _uiState.update { current ->
+                    current.copy(
+                        pendingOfflineTapsCount = remaining,
+                        lastAttendanceResult = results.firstOrNull() ?: current.lastAttendanceResult,
+                        nfcScanHistory = (results + current.nfcScanHistory).take(50),
+                        statusMessage = "Synchronized $syncedCount offline tap event(s).",
+                    )
+                }
+                loadNfcReaderConfig()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Offline sync failed.") }
+            }
+        }
+    }
+
+    fun refreshVirtualCard() {
+        val state = _uiState.value
+        val bearerToken = state.studentSession?.token
+            ?: state.staffSession?.idToken
+            ?: return
+        viewModelScope.launch {
+            try {
+                val token = if (state.staffSession != null && state.studentSession == null) {
+                    maybeRefreshStaffToken(state.staffSession).idToken
+                } else {
+                    bearerToken
+                }
+                val card = repo.loadVirtualCard(token)
+                VirtualCardStateHolder.configureCard(
+                    isAuthenticated = true,
+                    isRevoked = card.cardStatus.equals("revoked", ignoreCase = true),
+                    isDevTestCard = card.isDevTestCard,
+                    aidHex = card.aid,
+                    credential = card.credential,
+                    studentName = card.studentName,
+                    className = card.className,
+                    cardStatus = card.cardStatus,
+                    autoEnable = card.enabled && !card.cardStatus.equals("revoked", ignoreCase = true),
+                )
+                _uiState.update { it.copy(statusMessage = card.message, errorMessage = null) }
+            } catch (e: Exception) {
+                VirtualCardStateHolder.setEnabled(false)
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not load virtual card credential.") }
+            }
+        }
+    }
+
+    fun setVirtualCardEnabled(enabled: Boolean) {
+        VirtualCardStateHolder.setEnabled(enabled)
+    }
+
+    // ---- Staff ERP Actions ----
+
+    fun recordNfcTap(cardCode: String, eventType: String) {
+        val code = cardCode.trim()
+        if (code.isBlank()) return
+        processNfcCardRead(
+            CardReadResult(
+                technology = "MANUAL / DIAGNOSTIC ($eventType)",
+                credentialType = com.successsarthi.app.nfc.models.CredentialTypes.NDEF,
+                credential = code,
+                success = true,
+            )
+        )
+    }
+
+    fun updateAdmissionStatus(admission: AdmissionRecord, newStatus: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        val updated = admission.copy(status = newStatus)
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "admissions", listOf(updated), AdmissionRecord.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(
+                            admissions = snapshot.admissions.map { a -> if (a.id == updated.id) updated else a }
+                        ),
+                        statusMessage = "${admission.applicantName} marked $newStatus.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update admission.") }
+            }
+        }
+    }
+
+    fun addStudent(name: String, className: String, section: String, guardianName: String, guardianPhone: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (name.isBlank() || guardianName.isBlank() || guardianPhone.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and phone.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val allocated = repo.allocateNextStudentId(session.idToken, snapshot.settings)
+                val studentId = allocated.studentId.ifBlank { "SS-${System.currentTimeMillis() % 10000}" }
+                val student = StudentRecord(
+                    id = "stu_${System.currentTimeMillis()}",
+                    schoolId = _uiState.value.envConfig.schoolId,
+                    loginId = studentId,
+                    name = name.trim(),
+                    className = className.trim().ifBlank { "Grade 1" },
+                    section = section.trim().ifBlank { "A" },
+                    rollNo = "${snapshot.students.size + 1}",
+                    cardCode = "NFC-${System.currentTimeMillis() % 100000}",
+                    guardianName = guardianName.trim(),
+                    guardianPhone = guardianPhone.trim(),
+                    parentalConsent = false,
+                    status = "active",
+                    attendancePct = 100.0,
+                    mustChangePassword = true,
+                )
+                repo.upsertRecords(session.idToken, "students", listOf(student), StudentRecord.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(
+                            students = listOf(student) + snapshot.students,
+                            settings = snapshot.settings.copy(studentIdNextSeq = allocated.nextSeq),
+                        ),
+                        statusMessage = "Student added with ID $studentId (default password: password).",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to add student.") }
+            }
+        }
+    }
+
+    fun resetStudentPassword(student: StudentRecord) {
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val defaultPw = repo.resetStudentPassword(session.idToken, student.id, student.loginId)
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "Reset ${student.loginId} password to '$defaultPw'. Must change on next login."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not reset password.") }
+            }
+        }
+    }
+
+    fun createQuickBill(student: StudentRecord, label: String, amount: Double, paymentMode: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (amount <= 0.0 || label.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter a valid bill label and amount.") }
+            return
+        }
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val bill = FeeBill(
+            id = "bill_${System.currentTimeMillis()}",
+            schoolId = _uiState.value.envConfig.schoolId,
+            billNumber = "INV-${today.replace("-", "")}-${(snapshot.bills.size + 1).toString().padStart(3, '0')}",
+            studentId = student.id,
+            studentName = student.name,
+            className = "${student.className}-${student.section}",
+            items = listOf(BillLineItem(label = label.trim(), qty = 1, price = amount)),
+            subtotal = amount,
+            total = amount,
+            paymentMode = paymentMode,
+            status = "paid",
+            dateKey = today,
+            createdAt = today,
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "bills", listOf(bill), FeeBill.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(bills = listOf(bill) + snapshot.bills),
+                        statusMessage = "Saved receipt ${bill.billNumber}.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save bill.") }
+            }
+        }
+    }
+
+    fun publishNotice(title: String, body: String, audience: String, targetValue: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (title.isBlank() || body.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Notice title and message are required.") }
+            return
+        }
+        val today = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val notice = NoticeRecord(
+            id = "ntc_${System.currentTimeMillis()}",
+            schoolId = _uiState.value.envConfig.schoolId,
+            title = title.trim(),
+            body = body.trim(),
+            audience = audience,
+            targetValue = targetValue.trim(),
+            channel = "portal_push",
+            scheduledAt = today,
+            status = "sent",
+            recipientCount = snapshot.students.size,
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "notices", listOf(notice), NoticeRecord.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(notices = listOf(notice) + snapshot.notices),
+                        statusMessage = "Notice published.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish notice.") }
+            }
+        }
+    }
+
+    fun publishAcademicItem(kind: String, className: String, section: String, subject: String, title: String, slot: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        if (title.isBlank() || subject.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Subject and title are required.") }
+            return
+        }
+        val item = AcademicItem(
+            id = "acd_${System.currentTimeMillis()}",
+            kind = kind,
+            className = className.trim().ifBlank { "Grade 5" },
+            section = section.trim().ifBlank { "A" },
+            subject = subject.trim(),
+            title = title.trim(),
+            dateOrSlot = slot.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
+            teacherName = session.displayName.ifBlank { "Faculty" },
+            published = true,
+        )
+        viewModelScope.launch {
+            try {
+                repo.upsertRecords(session.idToken, "academics", listOf(item), AcademicItem.serializer())
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(academics = listOf(item) + snapshot.academics),
+                        statusMessage = "Academic entry published.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish academic item.") }
+            }
+        }
+    }
+
+    fun updateUserRole(targetUserId: String, role: String, approvalStatus: String) {
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                repo.updateUserAccess(session.idToken, targetUserId, role, approvalStatus)
+                _uiState.update { it.copy(statusMessage = "Updated user role to $role ($approvalStatus).") }
+                refreshStaffWorkspace(session.idToken)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not update user access.") }
+            }
+        }
+    }
+
+    fun saveSchoolSettings(settings: SchoolSettings) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        viewModelScope.launch {
+            try {
+                repo.saveSettings(session.idToken, settings)
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = snapshot.copy(settings = settings),
+                        statusMessage = "Settings saved to backend.",
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save settings.") }
+            }
+        }
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return SarthiViewModel(container) as T
+        }
+    }
+}

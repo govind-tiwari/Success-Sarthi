@@ -1,0 +1,313 @@
+package com.successsarthi.app.data.repository
+
+import com.successsarthi.app.attendance.NfcSyncResponse
+import com.successsarthi.app.attendance.NfcTapApiResponse
+import com.successsarthi.app.attendance.NfcTapRequest
+import com.successsarthi.app.attendance.ReaderMeResponse
+import com.successsarthi.app.attendance.VirtualCardResponse
+import com.successsarthi.app.config.AppEnvironmentConfig
+import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdmissionSubmitRequest
+import com.successsarthi.app.data.model.AdmissionSubmitResult
+import com.successsarthi.app.data.model.AllocatedStudentIdResult
+import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.HealthStatus
+import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.StudentChangePasswordResponse
+import com.successsarthi.app.data.model.StudentLoginResponse
+import com.successsarthi.app.data.model.StudentPortalData
+import com.successsarthi.app.data.model.SyncProfileResult
+import com.successsarthi.app.data.network.ApiClient
+import com.successsarthi.app.data.network.ApiException
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.net.URLEncoder
+
+@Serializable
+private data class ContentListEnvelope(
+    val items: List<PublicContentItem> = emptyList(),
+)
+
+@Serializable
+private data class SyncEventResponse(
+    val ok: Boolean = false,
+    val syncedTo: List<String> = emptyList(),
+    val profile: SyncProfilePayload? = null,
+)
+
+@Serializable
+private data class SyncProfilePayload(
+    val role: String = "visitor",
+    val approvalStatus: String = "pending_review",
+    val isProtectedAdmin: Boolean = false,
+)
+
+/**
+ * Active UAT repository backed by Vercel Next.js API routes + Supabase PostgreSQL.
+ * Uses Firebase Google ID tokens for staff/admin and signed Bearer tokens for students.
+ */
+class UatApiRepository(
+    private val envConfig: AppEnvironmentConfig,
+    private val api: ApiClient,
+) : SchoolRepository {
+
+    override val providerLabel: String = "Vercel + Supabase PostgreSQL (UAT)"
+    override val isProductionScope: Boolean = false
+
+    private val schoolId: String get() = envConfig.schoolId
+    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    override suspend fun checkHealth(): HealthStatus {
+        val raw = api.get("/api/health")
+        return api.json.decodeFromString(HealthStatus.serializer(), raw)
+    }
+
+    override suspend fun loadPublicContent(): List<PublicContentItem> {
+        val raw = api.get("/api/uat/erp?collection=content&schoolId=${enc(schoolId)}")
+        return api.json.decodeFromString(ContentListEnvelope.serializer(), raw).items
+    }
+
+    override suspend fun submitAdmission(request: AdmissionSubmitRequest): AdmissionSubmitResult {
+        val payload = buildJsonObject {
+            put("action", "submitAdmission")
+            put("schoolId", schoolId)
+            put("enquiry", api.json.encodeToJsonElement(AdmissionSubmitRequest.serializer(), request))
+        }.toString()
+        val raw = api.post("/api/uat/erp", payload)
+        val obj = api.json.parseToJsonElement(raw) as JsonObject
+        return AdmissionSubmitResult(
+            id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            storedIn = obj["storedIn"]?.jsonPrimitive?.contentOrNull ?: providerLabel,
+        )
+    }
+
+    override suspend fun studentLogin(loginId: String, password: String): StudentLoginResponse {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("loginId", loginId.trim())
+            put("password", password)
+        }.toString()
+        val raw = api.post("/api/auth/student/login", payload)
+        return api.json.decodeFromString(StudentLoginResponse.serializer(), raw)
+    }
+
+    override suspend fun studentLogout(token: String) {
+        try {
+            api.post("/api/auth/student/logout", "{}", bearerToken = token)
+        } catch (_: Exception) {
+            // Local session is still cleared even if offline
+        }
+    }
+
+    override suspend fun loadStudentPortal(token: String): StudentPortalData {
+        val raw = api.get("/api/auth/student/me", bearerToken = token)
+        return api.json.decodeFromString(StudentPortalData.serializer(), raw)
+    }
+
+    override suspend fun changeStudentPassword(
+        token: String,
+        newPassword: String,
+        currentPassword: String?,
+    ): StudentChangePasswordResponse {
+        val payload = buildJsonObject {
+            if (!currentPassword.isNullOrBlank()) {
+                put("currentPassword", currentPassword)
+            }
+            put("newPassword", newPassword)
+        }.toString()
+        val raw = api.post("/api/auth/student/change-password", payload, bearerToken = token)
+        return api.json.decodeFromString(StudentChangePasswordResponse.serializer(), raw)
+    }
+
+    override suspend fun syncStaffProfile(
+        idToken: String,
+        displayName: String,
+        isSignIn: Boolean,
+    ): SyncProfileResult {
+        val payload = buildJsonObject {
+            put("kind", "profile")
+            put("schoolId", schoolId)
+            put(
+                "user",
+                buildJsonObject {
+                    put("displayName", displayName)
+                    put("isSignIn", isSignIn)
+                },
+            )
+        }.toString()
+        val raw = api.post("/api/sync/user-event", payload, bearerToken = idToken)
+        val parsed = api.json.decodeFromString(SyncEventResponse.serializer(), raw)
+        return SyncProfileResult(
+            syncedTo = parsed.syncedTo,
+            role = parsed.profile?.role ?: "visitor",
+            approvalStatus = parsed.profile?.approvalStatus ?: "pending_review",
+            isProtectedAdmin = parsed.profile?.isProtectedAdmin ?: false,
+        )
+    }
+
+    override suspend fun loadErpSnapshot(idToken: String): ErpSnapshot {
+        val raw = api.get("/api/uat/erp?schoolId=${enc(schoolId)}", bearerToken = idToken)
+        return api.json.decodeFromString(ErpSnapshot.serializer(), raw)
+    }
+
+    override suspend fun <T : Any> upsertRecords(
+        idToken: String,
+        collection: String,
+        records: List<T>,
+        serializer: KSerializer<T>,
+    ) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("collection", collection)
+            put("records", api.json.encodeToJsonElement(ListSerializer(serializer), records))
+        }.toString()
+        api.put("/api/uat/erp", payload, bearerToken = idToken)
+    }
+
+    override suspend fun deleteRecord(idToken: String, collection: String, id: String) {
+        api.delete(
+            "/api/uat/erp?schoolId=${enc(schoolId)}&collection=${enc(collection)}&id=${enc(id)}",
+            bearerToken = idToken,
+        )
+    }
+
+    override suspend fun saveSettings(idToken: String, settings: SchoolSettings) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("collection", "settings")
+            put("settings", api.json.encodeToJsonElement(SchoolSettings.serializer(), settings))
+        }.toString()
+        api.put("/api/uat/erp", payload, bearerToken = idToken)
+    }
+
+    override suspend fun allocateNextStudentId(
+        idToken: String,
+        currentSettings: SchoolSettings?,
+    ): AllocatedStudentIdResult {
+        val payload = buildJsonObject {
+            put("action", "allocateStudentId")
+            put("schoolId", schoolId)
+            if (currentSettings != null) {
+                put(
+                    "currentSettings",
+                    api.json.encodeToJsonElement(SchoolSettings.serializer(), currentSettings),
+                )
+            }
+        }.toString()
+        val raw = api.post("/api/uat/erp", payload, bearerToken = idToken)
+        val obj = api.json.parseToJsonElement(raw) as JsonObject
+        return AllocatedStudentIdResult(
+            studentId = obj["studentId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            nextSeq = obj["nextSeq"]?.jsonPrimitive?.intOrNull ?: 1,
+        )
+    }
+
+    override suspend fun appendAuditLog(
+        idToken: String,
+        actorName: String,
+        action: String,
+        entityType: String,
+        entityId: String,
+        reason: String,
+    ) {
+        val payload = buildJsonObject {
+            put("action", "appendAudit")
+            put("schoolId", schoolId)
+            put(
+                "audit",
+                buildJsonObject {
+                    put("actorName", actorName)
+                    put("action", action)
+                    put("entityType", entityType)
+                    put("entityId", entityId)
+                    put("reason", reason)
+                },
+            )
+        }.toString()
+        api.post("/api/uat/erp", payload, bearerToken = idToken)
+    }
+
+    override suspend fun loadAdminConsole(idToken: String): AdminConsoleData {
+        val raw = api.get("/api/admin/users?schoolId=${enc(schoolId)}", bearerToken = idToken)
+        return api.json.decodeFromString(AdminConsoleData.serializer(), raw)
+    }
+
+    override suspend fun updateUserAccess(
+        idToken: String,
+        targetUserId: String,
+        role: String?,
+        approvalStatus: String?,
+    ) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("targetUserId", targetUserId)
+            if (role != null) put("role", role)
+            if (approvalStatus != null) put("approvalStatus", approvalStatus)
+        }.toString()
+        api.patch("/api/admin/users", payload, bearerToken = idToken)
+    }
+
+    override suspend fun resetStudentPassword(
+        idToken: String,
+        studentId: String,
+        loginId: String,
+    ): String {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("studentId", studentId)
+            put("loginId", loginId)
+        }.toString()
+        val raw = api.post("/api/admin/students/reset-password", payload, bearerToken = idToken)
+        val obj = api.json.parseToJsonElement(raw) as JsonObject
+        return obj["defaultPassword"]?.jsonPrimitive?.contentOrNull ?: "password"
+    }
+
+    override suspend fun loadNfcReaderConfig(idToken: String): ReaderMeResponse {
+        val raw = api.get("/api/attendance/nfc/readers/me?schoolId=${enc(schoolId)}", bearerToken = idToken)
+        return api.json.decodeFromString(ReaderMeResponse.serializer(), raw)
+    }
+
+    override suspend fun loadVirtualCard(bearerToken: String): VirtualCardResponse {
+        val raw = api.get("/api/attendance/nfc/card?schoolId=${enc(schoolId)}", bearerToken = bearerToken)
+        return api.json.decodeFromString(VirtualCardResponse.serializer(), raw)
+    }
+
+    override suspend fun submitNfcTap(
+        idToken: String,
+        request: NfcTapRequest,
+    ): NfcTapApiResponse {
+        val payload = api.json.encodeToString(
+            NfcTapRequest.serializer(),
+            request.copy(schoolId = schoolId),
+        )
+        val rawResp = api.postRaw("/api/attendance/nfc/tap", payload, bearerToken = idToken)
+        if (rawResp.statusCode == 401) {
+            throw ApiException(401, "Session expired. Please sign in again.")
+        }
+        return try {
+            api.json.decodeFromString(NfcTapApiResponse.serializer(), rawResp.body)
+        } catch (_: Exception) {
+            throw ApiException(rawResp.statusCode, "Attendance server error (HTTP ${rawResp.statusCode}).")
+        }
+    }
+
+    override suspend fun syncOfflineNfcTaps(
+        idToken: String,
+        events: List<NfcTapRequest>,
+    ): NfcSyncResponse {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("events", api.json.encodeToJsonElement(ListSerializer(NfcTapRequest.serializer()), events))
+        }.toString()
+        val raw = api.post("/api/attendance/nfc/sync", payload, bearerToken = idToken)
+        return api.json.decodeFromString(NfcSyncResponse.serializer(), raw)
+    }
+}

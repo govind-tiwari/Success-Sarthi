@@ -81,7 +81,12 @@ export async function POST(request: Request) {
     mustChangePassword: false,
   });
 
-  const res = NextResponse.json({ ok: true, mustChangePassword: false, passwordChangedAt: now });
+  const res = NextResponse.json({
+    ok: true,
+    token: refreshed,
+    mustChangePassword: false,
+    passwordChangedAt: now,
+  });
   res.cookies.set(STUDENT_SESSION_COOKIE, refreshed, {
     httpOnly: true,
     sameSite: 'lax',

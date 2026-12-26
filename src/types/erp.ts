@@ -52,6 +52,8 @@ export interface StudentRecord {
   section: string;
   rollNo: string;
   cardCode: string; // NTAG213 / 13.56 MHz separate from loginId
+  cardStatus?: 'active' | 'revoked' | 'unassigned';
+  virtualCardToken?: string;
   guardianName: string;
   guardianPhone: string;
   parentalConsent: boolean;
@@ -121,6 +123,11 @@ export interface AttendanceEvent {
   reason?: string;
   offlineSynced: boolean;
   parentAlertSent?: boolean;
+  credentialType?: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID' | string;
+  technology?: string;
+  sessionId?: string;
+  clientEventId?: string;
+  attendanceStatus?: 'PRESENT' | 'LATE' | 'TAP_OUT' | 'REJECTED' | 'DUPLICATE';
 }
 
 export interface InventoryItem {

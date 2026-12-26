@@ -97,6 +97,7 @@ export async function POST(request: Request) {
 
   const res = NextResponse.json({
     ok: true,
+    token,
     mustChangePassword,
     student: {
       id: student.id,

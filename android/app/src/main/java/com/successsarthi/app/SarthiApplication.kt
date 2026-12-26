@@ -1,0 +1,43 @@
+package com.successsarthi.app
+
+import android.app.Application
+import com.successsarthi.app.attendance.AttendanceProcessor
+import com.successsarthi.app.config.AppEnvironment
+import com.successsarthi.app.config.AppEnvironmentConfig
+import com.successsarthi.app.data.auth.GoogleFirebaseAuthClient
+import com.successsarthi.app.data.network.ApiClient
+import com.successsarthi.app.data.repository.ProductionAwsRepository
+import com.successsarthi.app.data.repository.SchoolRepository
+import com.successsarthi.app.data.repository.UatApiRepository
+import com.successsarthi.app.data.session.SessionStore
+import com.successsarthi.app.nfc.reader.NfcReaderManager
+
+class AppContainer(application: Application) {
+    val envConfig: AppEnvironmentConfig = AppEnvironmentConfig.fromBuildConfig()
+    val apiClient: ApiClient = ApiClient(baseUrl = envConfig.apiBaseUrl)
+    val sessionStore: SessionStore = SessionStore(application.applicationContext)
+    val googleAuthClient: GoogleFirebaseAuthClient = GoogleFirebaseAuthClient(envConfig, apiClient)
+    val nfcReaderManager: NfcReaderManager = NfcReaderManager(application.applicationContext)
+
+    // Strict environment isolation: UAT never touches AWS prod, Production never touches Supabase
+    val repository: SchoolRepository = when (envConfig.appEnv) {
+        AppEnvironment.UAT -> UatApiRepository(envConfig, apiClient)
+        AppEnvironment.PRODUCTION -> ProductionAwsRepository(envConfig, apiClient)
+    }
+
+    val attendanceProcessor: AttendanceProcessor = AttendanceProcessor(
+        schoolId = envConfig.schoolId,
+        repository = repository,
+        sessionStore = sessionStore,
+    )
+}
+
+class SarthiApplication : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}

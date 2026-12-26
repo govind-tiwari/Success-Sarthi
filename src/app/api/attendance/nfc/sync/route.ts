@@ -1,0 +1,66 @@
+import { NextResponse } from 'next/server';
+import { canWriteCollection } from '@/lib/auth/permissions';
+import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
+import {
+  loadSchoolErpCollectionsForNfc,
+  processNfcAttendanceTap,
+  type NfcTapInput,
+  type NfcTapResponse,
+} from '@/lib/server/nfcAttendance';
+
+export async function POST(request: Request) {
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const body = (await request.json().catch(() => null)) as {
+    schoolId?: string;
+    events?: NfcTapInput[];
+  } | null;
+
+  const schoolId = String(
+    body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
+  ).slice(0, 64);
+
+  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+  if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, 'attendance')) {
+    return NextResponse.json(
+      { error: `Your role (${authCheck.user.role}) is not authorized to synchronize attendance.` },
+      { status: 403 }
+    );
+  }
+
+  const events = Array.isArray(body?.events) ? body!.events.slice(0, 100) : [];
+  if (events.length === 0) {
+    return NextResponse.json({ ok: true, results: [] as NfcTapResponse[] });
+  }
+
+  try {
+    const preloaded = await loadSchoolErpCollectionsForNfc(supabase, schoolId);
+    const results: NfcTapResponse[] = [];
+    for (const evt of events) {
+      const processed = await processNfcAttendanceTap({
+        supabase,
+        schoolId,
+        input: { ...evt, fromOfflineSync: true },
+        actorUid: authCheck.user.internalUserId,
+        actorName: authCheck.user.displayName || authCheck.user.email || 'Staff',
+        actorRole: authCheck.user.role,
+        preloaded,
+      });
+      results.push(processed.body);
+    }
+
+    return NextResponse.json({
+      ok: true,
+      syncedCount: results.filter((r) => r.success || r.idempotentReplay).length,
+      results,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Offline synchronization failed.' },
+      { status: 500 }
+    );
+  }
+}

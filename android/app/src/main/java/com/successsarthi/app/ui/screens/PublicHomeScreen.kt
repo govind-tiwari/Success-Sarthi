@@ -1,0 +1,775 @@
+package com.successsarthi.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.successsarthi.app.R
+import com.successsarthi.app.data.model.Permissions
+import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.ui.components.BrandCrest
+import com.successsarthi.app.ui.components.EnvironmentBadge
+import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.state.SarthiUiState
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
+import com.successsarthi.app.ui.theme.SarthiColors
+
+private data class DefaultCampusCard(
+    val title: String,
+    val subtitle: String,
+    val category: String,
+    val drawableRes: Int,
+)
+
+private val DEFAULT_WINGS = listOf(
+    DefaultCampusCard(
+        title = "Foundational & Primary Wing",
+        subtitle = "Grades 1–5 focused on reading fluency, number sense, and daily homework check-ins.",
+        category = "Classes",
+        drawableRes = R.drawable.img_classroom,
+    ),
+    DefaultCampusCard(
+        title = "Science & Robotics Lab",
+        subtitle = "Hands-on microscopy, chemistry benches, and guided robotics modules.",
+        category = "Facilities",
+        drawableRes = R.drawable.img_lab,
+    ),
+    DefaultCampusCard(
+        title = "Central Reading Library",
+        subtitle = "6,400+ curated textbooks and quiet desks linked to student card issue logs.",
+        category = "Facilities",
+        drawableRes = R.drawable.img_library,
+    ),
+)
+
+private val TARGET_CLASSES = listOf("Nursery", "Grade 1", "Grade 3", "Grade 5", "Grade 8", "Grade 10")
+
+@Composable
+fun PublicHomeScreen(
+    state: SarthiUiState,
+    onOpenSignIn: () -> Unit,
+    onOpenPortal: () -> Unit,
+    onSignOutPending: () -> Unit,
+    onRefreshHealth: () -> Unit,
+    onSubmitAdmission: (
+        applicantName: String,
+        targetClass: String,
+        guardianName: String,
+        phone: String,
+        email: String,
+        notes: String,
+    ) -> Unit,
+    onClearBanner: () -> Unit,
+) {
+    val visibleItems = remember(state.publicContent) {
+        state.publicContent.filter { it.visible }.sortedBy { it.sortOrder }
+    }
+    val heroItem = visibleItems.firstOrNull { it.section == "banner" }
+    val catalogItems = visibleItems.filter { it.section == "catalog" }
+    val notices = visibleItems.filter { it.section == "notice" }
+
+    var applicantName by remember { mutableStateOf("") }
+    var targetClass by remember { mutableStateOf("Grade 5") }
+    var guardianName by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+
+    val hasActivePortal =
+        state.studentSession != null ||
+            (state.staffSession != null && Permissions.isApproved(state.staffSession.approvalStatus))
+    val pendingStaff = state.staffSession?.takeIf { !Permissions.isApproved(it.approvalStatus) }
+
+    Scaffold(
+        containerColor = SarthiColors.Canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shadowElevation = 1.dp,
+            ) {
+                Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BrandCrest(sizeDp = 36)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.school_display_name),
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 18.sp),
+                                    color = SarthiColors.Navy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                EnvironmentBadge(isProduction = state.envConfig.isProduction)
+                            }
+                            Text(
+                                text = "Portal & Campus App",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = if (hasActivePortal) onOpenPortal else onOpenSignIn,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SarthiColors.Navy,
+                                contentColor = Color.White,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("home_signin_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (hasActivePortal) Icons.Outlined.School else Icons.AutoMirrored.Outlined.Login,
+                                contentDescription = stringResource(R.string.cd_sign_in),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (hasActivePortal) "Portal" else "Sign In",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = SarthiColors.Border)
+                }
+            }
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 680.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                // Status / error banners
+                if (!state.statusMessage.isNullOrBlank()) {
+                    item {
+                        InlineNoticeBanner(
+                            message = state.statusMessage,
+                            isSuccess = true,
+                        )
+                    }
+                }
+                if (!state.errorMessage.isNullOrBlank()) {
+                    item {
+                        InlineNoticeBanner(
+                            message = state.errorMessage,
+                            isError = true,
+                        )
+                    }
+                }
+
+                // Pending approval notice for newly signed-in staff/Google users
+                if (pendingStaff != null) {
+                    item {
+                        Surface(
+                            color = SarthiColors.GoldSoft,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, SarthiColors.Gold.copy(alpha = 0.5f)),
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = if (pendingStaff.approvalStatus == "suspended") {
+                                        "Account Suspended"
+                                    } else {
+                                        "Waiting for Owner Role Assignment"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SarthiColors.GoldDark,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Signed in as ${pendingStaff.email}. Once the school Owner assigns your role (Executive, Staff, Teacher, or Parent), tap Refresh to enter.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkMuted,
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = onSignOutPending) {
+                                        Text("Sign Out")
+                                    }
+                                    TextButton(onClick = onClearBanner) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Hero Card with Campus Photography & Gradient Overlay
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(280.dp),
+                        ) {
+                            if (heroItem != null && heroItem.mediaUrl.startsWith("https://")) {
+                                AsyncImage(
+                                    model = heroItem.mediaUrl,
+                                    contentDescription = stringResource(R.string.cd_campus_hero),
+                                    contentScale = ContentScale.Crop,
+                                    placeholder = painterResource(R.drawable.img_campus),
+                                    error = painterResource(R.drawable.img_campus),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(R.drawable.img_campus),
+                                    contentDescription = stringResource(R.string.cd_campus_hero),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                SarthiColors.NavyDeep.copy(alpha = 0.25f),
+                                                SarthiColors.NavyDeep.copy(alpha = 0.90f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(20.dp),
+                            ) {
+                                StatusPill(
+                                    text = heroItem?.category?.ifBlank { "Admissions 2027–28" }
+                                        ?: "Admissions 2027–28",
+                                    containerColor = SarthiColors.Gold,
+                                    contentColor = Color.White,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = heroItem?.title?.ifBlank {
+                                        stringResource(R.string.school_tagline)
+                                    } ?: stringResource(R.string.school_tagline),
+                                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 24.sp, lineHeight = 30.sp),
+                                    color = Color.White,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = heroItem?.subtitle?.ifBlank {
+                                        "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend."
+                                    } ?: "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = if (hasActivePortal) onOpenPortal else onOpenSignIn,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color.White,
+                                            contentColor = SarthiColors.Navy,
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("hero_portal_button"),
+                                    ) {
+                                        Text(
+                                            text = if (hasActivePortal) "Open My Portal" else "Student / Staff Login",
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Notices Strip
+                if (notices.isNotEmpty()) {
+                    item {
+                        Surface(
+                            color = SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, SarthiColors.Border),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Campaign,
+                                        contentDescription = null,
+                                        tint = SarthiColors.GoldDark,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Campus Noticeboard",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = SarthiColors.Navy,
+                                    )
+                                }
+                                notices.forEach { n ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(SarthiColors.SurfaceSubtle)
+                                            .padding(12.dp),
+                                    ) {
+                                        Text(
+                                            text = n.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SarthiColors.Ink,
+                                        )
+                                        if (n.bodyOrSubtitle().isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = n.bodyOrSubtitle(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SarthiColors.InkMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Academics & Campus Wings
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Campus & Academic Wings",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = SarthiColors.Navy,
+                        )
+                        if (catalogItems.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(catalogItems) { item ->
+                                    CampusCatalogCard(
+                                        title = item.title,
+                                        subtitle = item.subtitle,
+                                        category = item.category,
+                                        remoteUrl = item.mediaUrl.takeIf { it.startsWith("https://") },
+                                        fallbackRes = fallbackDrawableFor(item),
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(DEFAULT_WINGS) { wing ->
+                                    CampusCatalogCard(
+                                        title = wing.title,
+                                        subtitle = wing.subtitle,
+                                        category = wing.category,
+                                        remoteUrl = null,
+                                        fallbackRes = wing.drawableRes,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Admission Enquiry Form
+                item {
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.large,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Admission Enquiry",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = SarthiColors.Navy,
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Submitted directly to the shared ${state.providerLabel} backend.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+
+                            if (!state.admissionFeedback.isNullOrBlank()) {
+                                InlineNoticeBanner(
+                                    message = state.admissionFeedback,
+                                    isError = state.admissionFeedbackIsError,
+                                    isSuccess = !state.admissionFeedbackIsError,
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = applicantName,
+                                onValueChange = { applicantName = it },
+                                label = { Text("Student Full Name") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admission_student_name"),
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Target Class",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SarthiColors.InkMuted,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(TARGET_CLASSES) { cls ->
+                                        FilterChip(
+                                            selected = targetClass == cls,
+                                            onClick = { targetClass = cls },
+                                            label = { Text(cls) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = SarthiColors.Navy,
+                                                selectedLabelColor = Color.White,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = guardianName,
+                                onValueChange = { guardianName = it },
+                                label = { Text("Parent / Guardian Name") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admission_guardian_name"),
+                            )
+
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                label = { Text("Mobile Number") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admission_phone"),
+                            )
+
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = { email = it },
+                                label = { Text("Email (optional)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            OutlinedTextField(
+                                value = notes,
+                                onValueChange = { notes = it },
+                                label = { Text("Questions or Notes (optional)") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Button(
+                                onClick = {
+                                    onSubmitAdmission(
+                                        applicantName,
+                                        targetClass,
+                                        guardianName,
+                                        phone,
+                                        email,
+                                        notes,
+                                    )
+                                },
+                                enabled = !state.admissionSubmitting,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SarthiColors.Navy,
+                                    contentColor = Color.White,
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("admission_submit_button"),
+                            ) {
+                                if (state.admissionSubmitting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text("Submit Admission Enquiry")
+                            }
+                        }
+                    }
+                }
+
+                // Contact & Backend Health Card
+                item {
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Campus Contact & Backend Status",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SarthiColors.Navy,
+                            )
+                            ContactLine(Icons.Outlined.LocationOn, stringResource(R.string.school_address))
+                            ContactLine(Icons.Outlined.Phone, stringResource(R.string.school_contact_phone))
+                            ContactLine(Icons.Outlined.MailOutline, stringResource(R.string.school_contact_email))
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = SarthiColors.Border,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = state.providerLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SarthiColors.Navy,
+                                    )
+                                    Text(
+                                        text = state.envConfig.apiBaseUrl.ifBlank { "Set -PAPP_URL for AWS Amplify prod" },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                        color = SarthiColors.InkSubtle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val h = state.healthStatus
+                                    if (h != null) {
+                                        Text(
+                                            text = if (h.ok) {
+                                                "Online · env=${h.appEnv} · backend=${h.backendProvider}"
+                                            } else {
+                                                "Status: ${h.error ?: "Offline"}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (h.ok) SarthiColors.SuccessText else SarthiColors.WarningText,
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onRefreshHealth,
+                                    enabled = !state.healthLoading,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudSync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Ping")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CampusCatalogCard(
+    title: String,
+    subtitle: String,
+    category: String,
+    remoteUrl: String?,
+    fallbackRes: Int,
+) {
+    Surface(
+        modifier = Modifier.width(248.dp),
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp),
+            ) {
+                if (!remoteUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = remoteUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        placeholder = painterResource(fallbackRes),
+                        error = painterResource(fallbackRes),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Image(
+                        painter = painterResource(fallbackRes),
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = category.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                    color = SarthiColors.GoldDark,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SarthiColors.Navy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.InkMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactLine(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = SarthiColors.InkSubtle,
+            modifier = Modifier.size(16.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = text, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+    }
+}
+
+private fun PublicContentItem.bodyOrSubtitle(): String = subtitle
+
+private fun fallbackDrawableFor(item: PublicContentItem): Int {
+    val combined = "${item.title} ${item.category}".lowercase()
+    return when {
+        "lab" in combined || "science" in combined || "robot" in combined -> R.drawable.img_lab
+        "library" in combined || "book" in combined -> R.drawable.img_library
+        "class" in combined || "primary" in combined -> R.drawable.img_classroom
+        else -> R.drawable.img_campus
+    }
+}

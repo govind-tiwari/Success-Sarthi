@@ -82,6 +82,15 @@ export function verifyStudentSessionToken(token: string | undefined | null): Stu
 }
 
 export function readStudentSessionFromRequest(request: Request): StudentSessionPayload | null {
+  // 1. Support native mobile clients (Android/iOS) sending Authorization: Bearer <signed-student-token>
+  const authHeader = request.headers.get('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    const verified = verifyStudentSessionToken(bearer);
+    if (verified) return verified;
+  }
+
+  // 2. Web clients continue using the HttpOnly cookie seamlessly
   const cookieHeader = request.headers.get('cookie') || '';
   const match = cookieHeader
     .split(';')

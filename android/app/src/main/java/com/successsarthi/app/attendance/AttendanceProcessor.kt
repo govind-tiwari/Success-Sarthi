@@ -1,0 +1,225 @@
+package com.successsarthi.app.attendance
+
+import com.successsarthi.app.data.model.CardReaderDevice
+import com.successsarthi.app.data.network.ApiException
+import com.successsarthi.app.data.repository.SchoolRepository
+import com.successsarthi.app.data.session.SessionStore
+import com.successsarthi.app.nfc.models.CardReadResult
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+/**
+ * Technology-independent Attendance Processor (PRD Section 8).
+ *
+ * Responsibilities:
+ * - Receives normalized CardReadResult from ANY reader (HCE, NDEF, Physical ISO-DEP).
+ * - Never parses APDUs or NDEF bytes.
+ * - Never decides present/absent/late locally — delegates strictly to backend APIs.
+ * - Attaches readerId, sessionId, unique clientEventId, and IST timestamp.
+ * - Queues pending events locally ONLY when offline mode is enabled (clearly marked Pending Synchronization).
+ */
+class AttendanceProcessor(
+    private val schoolId: String,
+    private val repository: SchoolRepository,
+    private val sessionStore: SessionStore,
+) {
+    suspend fun processCardTap(
+        idToken: String,
+        cardResult: CardReadResult,
+        reader: CardReaderDevice?,
+        session: AttendanceSessionOption?,
+        offlineQueueEnabled: Boolean,
+    ): AttendanceProcessResult {
+        val nowMs = System.currentTimeMillis()
+        val clientEventId = "nfc-${UUID.randomUUID()}"
+
+        // 1. Validate local read/parse result
+        if (!cardResult.success) {
+            val isUnsupported = cardResult.credentialType.equals("UNSUPPORTED", ignoreCase = true) ||
+                cardResult.errorMessage?.contains("not yet provisioned", ignoreCase = true) == true ||
+                cardResult.errorMessage?.contains("applet", ignoreCase = true) == true
+            val outcome = if (isUnsupported) AttendanceOutcome.UNSUPPORTED_CARD else AttendanceOutcome.INVALID_CARD
+            return AttendanceProcessResult(
+                outcome = outcome,
+                title = outcome.label,
+                message = cardResult.errorMessage ?: "Could not read a valid credential from this card.",
+                technology = cardResult.technology,
+                credentialType = cardResult.credentialType,
+                credentialPreview = cardResult.rawUidHex?.let { "UID $it" }.orEmpty(),
+                clientEventId = clientEventId,
+                timestampMs = nowMs,
+            )
+        }
+
+        // 2. Check reader device authorization before sending
+        if (reader == null || !reader.approved) {
+            return AttendanceProcessResult(
+                outcome = AttendanceOutcome.READER_UNAUTHORIZED,
+                title = AttendanceOutcome.READER_UNAUTHORIZED.label,
+                message = "Reader \"${reader?.name ?: "Unregistered"}\" is not approved by Admin.",
+                technology = cardResult.technology,
+                credentialType = cardResult.credentialType,
+                credentialPreview = maskCredential(cardResult.credential),
+                clientEventId = clientEventId,
+                timestampMs = nowMs,
+            )
+        }
+
+        // 3. Build backend request payload (authoritative attendance decision happens on server)
+        val request = NfcTapRequest(
+            schoolId = schoolId,
+            readerId = reader.id,
+            credentialType = cardResult.credentialType,
+            credential = cardResult.credential,
+            technology = cardResult.technology,
+            sessionId = session?.id?.ifBlank { defaultSessionId() } ?: defaultSessionId(),
+            clientEventId = clientEventId,
+            timestamp = formatIsoIst(nowMs),
+        )
+
+        return try {
+            val resp = repository.submitNfcTap(idToken, request)
+            mapApiResponse(resp, cardResult, clientEventId, nowMs)
+        } catch (e: IOException) {
+            handleNetworkFailure(request, cardResult, offlineQueueEnabled, e.message, nowMs)
+        } catch (e: ApiException) {
+            if (e.statusCode == 503 && offlineQueueEnabled) {
+                handleNetworkFailure(request, cardResult, true, e.message, nowMs)
+            } else {
+                AttendanceProcessResult(
+                    outcome = if (e.statusCode == 403) AttendanceOutcome.READER_UNAUTHORIZED else AttendanceOutcome.NETWORK_ERROR,
+                    title = if (e.statusCode == 403) AttendanceOutcome.READER_UNAUTHORIZED.label else AttendanceOutcome.NETWORK_ERROR.label,
+                    message = e.message,
+                    technology = cardResult.technology,
+                    credentialType = cardResult.credentialType,
+                    credentialPreview = maskCredential(cardResult.credential),
+                    clientEventId = clientEventId,
+                    timestampMs = nowMs,
+                )
+            }
+        } catch (e: Exception) {
+            handleNetworkFailure(request, cardResult, offlineQueueEnabled, e.message, nowMs)
+        }
+    }
+
+    suspend fun getPendingQueue(): List<NfcTapRequest> = sessionStore.loadPendingNfcTaps()
+
+    suspend fun syncPendingQueue(idToken: String): Pair<Int, List<AttendanceProcessResult>> {
+        val pending = sessionStore.loadPendingNfcTaps()
+        if (pending.isEmpty()) return 0 to emptyList()
+
+        val syncResp = repository.syncOfflineNfcTaps(idToken, pending)
+        val mapped = syncResp.results.mapIndexed { idx, res ->
+            val src = pending.getOrNull(idx)
+            mapApiResponse(
+                resp = res,
+                cardResult = CardReadResult(
+                    technology = src?.technology ?: res.technology,
+                    credentialType = src?.credentialType ?: res.credentialType,
+                    credential = src?.credential.orEmpty(),
+                    success = true,
+                ),
+                clientEventId = src?.clientEventId ?: res.clientEventId.orEmpty(),
+                nowMs = System.currentTimeMillis(),
+            )
+        }
+        // Keep only events that failed with transient/network errors
+        val remaining = if (syncResp.results.isEmpty()) {
+            pending
+        } else {
+            emptyList()
+        }
+        sessionStore.savePendingNfcTaps(remaining)
+        return syncResp.syncedCount to mapped
+    }
+
+    private suspend fun handleNetworkFailure(
+        request: NfcTapRequest,
+        cardResult: CardReadResult,
+        offlineQueueEnabled: Boolean,
+        errorDetail: String?,
+        nowMs: Long,
+    ): AttendanceProcessResult {
+        if (offlineQueueEnabled) {
+            val current = sessionStore.loadPendingNfcTaps()
+            sessionStore.savePendingNfcTaps(listOf(request) + current.take(99))
+            return AttendanceProcessResult(
+                outcome = AttendanceOutcome.PENDING_SYNC,
+                title = AttendanceOutcome.PENDING_SYNC.label,
+                message = "Saved locally while offline. Not confirmed until synchronized and validated by backend.",
+                technology = cardResult.technology,
+                credentialType = cardResult.credentialType,
+                credentialPreview = maskCredential(cardResult.credential),
+                clientEventId = request.clientEventId,
+                timestampMs = nowMs,
+            )
+        }
+        return AttendanceProcessResult(
+            outcome = AttendanceOutcome.NETWORK_ERROR,
+            title = AttendanceOutcome.NETWORK_ERROR.label,
+            message = errorDetail ?: "Unable to reach Success Sarthi backend.",
+            technology = cardResult.technology,
+            credentialType = cardResult.credentialType,
+            credentialPreview = maskCredential(cardResult.credential),
+            clientEventId = request.clientEventId,
+            timestampMs = nowMs,
+        )
+    }
+
+    private fun mapApiResponse(
+        resp: NfcTapApiResponse,
+        cardResult: CardReadResult,
+        clientEventId: String,
+        nowMs: Long,
+    ): AttendanceProcessResult {
+        val outcome = when (resp.status.uppercase()) {
+            "MARKED" -> AttendanceOutcome.MARKED
+            "ALREADY_MARKED" -> AttendanceOutcome.ALREADY_MARKED
+            "UNKNOWN_CARD" -> AttendanceOutcome.UNKNOWN_CARD
+            "INVALID_CARD" -> AttendanceOutcome.INVALID_CARD
+            "READER_UNAUTHORIZED" -> AttendanceOutcome.READER_UNAUTHORIZED
+            "CARD_REVOKED" -> AttendanceOutcome.CARD_REVOKED
+            "UNSUPPORTED_CARD" -> AttendanceOutcome.UNSUPPORTED_CARD
+            else -> if (resp.success) AttendanceOutcome.MARKED else AttendanceOutcome.INVALID_CARD
+        }
+
+        return AttendanceProcessResult(
+            outcome = outcome,
+            title = outcome.label,
+            message = resp.message.ifBlank { resp.error ?: outcome.label },
+            studentName = resp.student?.name?.ifBlank { null },
+            className = resp.student?.className?.ifBlank { null },
+            attendanceStatus = resp.attendance?.status?.ifBlank { null },
+            technology = resp.technology.ifBlank { cardResult.technology },
+            credentialType = resp.credentialType.ifBlank { cardResult.credentialType },
+            credentialPreview = maskCredential(cardResult.credential),
+            clientEventId = resp.clientEventId ?: clientEventId,
+            timestampMs = resp.attendance?.timestampMs?.takeIf { it > 0L } ?: nowMs,
+            idempotentReplay = resp.idempotentReplay,
+        )
+    }
+
+    private fun maskCredential(credential: String): String {
+        val trimmed = credential.trim()
+        if (trimmed.length <= 6) return trimmed
+        return "${trimmed.take(4)}…${trimmed.takeLast(4)}"
+    }
+
+    private fun defaultSessionId(): String {
+        val df = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }
+        return "morning-gate-${df.format(Date())}"
+    }
+
+    private fun formatIsoIst(ms: Long): String {
+        val df = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }
+        return df.format(Date(ms))
+    }
+}

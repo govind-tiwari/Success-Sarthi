@@ -1,60 +1,55 @@
-# Success Sarthi Android APK Guide
+# Success Sarthi Native Android App Guide
 
-The Android app uses a **Trusted Web Activity (TWA)** shell under `/android/` powered by your live Next.js application and exact same backend:
+The `/android/` project is a **native Kotlin + Jetpack Compose + Material 3** Android app (the old TWA wrapper has been completely removed). It connects to the **exact same Next.js backend** that powers the website.
 
-- **UAT APK** (`com.successsarthi.app.uat`): connects to `https://success-sarthi.vercel.app` (Firebase Auth + Supabase).
-- **Production APK** (`com.successsarthi.app`): connects to your AWS Amplify URL (Firebase Auth + AWS backend).
+## Dual-Environment Architecture (UAT vs Production)
 
-Because it runs inside Android's Chrome engine rather than an embedded WebView, **Google Sign-In**, `HttpOnly` Student ID sessions, Cloudflare R2 uploads, and future web updates work identically without maintaining two separate codebases.
+Strict environment isolation mirrors `src/lib/config/environment.ts`:
 
----
+| Environment | Application ID | App Name | Repository Adapter | API Routes |
+| --- | --- | --- | --- | --- |
+| **UAT** (default) | `com.successsarthi.app.uat` | `Sarthi UAT` | `UatApiRepository` | `/api/uat/erp`, `/api/auth/student/*`, `/api/sync/user-event`, `/api/admin/*` (Vercel + Supabase) |
+| **Production** | `com.successsarthi.app` | `Sarthi` | `ProductionAwsRepository` | `/api/aws/*` (AWS Amplify Gen 2 / AppSync / DynamoDB — zero Supabase fallback) |
 
-## Option 1: Build & Download the APK via GitHub Actions (Recommended)
+## Backend Compatibility Changes (Non-Breaking)
 
-1. Push this repository to GitHub.
-2. Open your repo on GitHub → **Actions** tab → **Build Android APK** → **Run workflow**.
-3. Choose:
-   - `env_label`: `uat` (or `production`)
-   - `app_url`: `https://success-sarthi.vercel.app` (or your AWS Amplify production URL)
-   - `build_type`: `debug` (for direct phone testing) or `release`
-4. When the run turns green, open it and download the artifact ZIP under **Artifacts** (`success-sarthi-uat-debug-apk`), unzip it, copy the `.apk` to your Android phone, and tap to install (allow *Install unknown apps* when prompted).
+The website keeps its existing `HttpOnly` cookie sessions unchanged. To support native mobile cleanly:
+- `/api/auth/student/login` returns a signed `token` in JSON alongside setting `ss_student_session`.
+- `/api/auth/student/change-password` returns the refreshed `token` in JSON alongside updating the cookie.
+- `readStudentSessionFromRequest()` checks `Authorization: Bearer <token>` first, then falls back to the `HttpOnly` cookie for web browsers.
 
-> **Note:** Check the **Print APK SHA-256 fingerprint** step in the workflow logs and copy the `SHA-256` value for the next step.
+## Native Android Features
 
----
+- **Public School Home**: Campus photography, notices, academic wings, live admission enquiry form, and `/api/health` ping.
+- **Student & Parent Portal**: ID + password login, mandatory first-login password reset, overview KPIs, marks, homework/exams, NFC attendance history, fee receipts, notices, and holidays.
+- **Role-Based Staff / Teacher / Executive / Owner ERP**: Mirrors `PAGE_ACCESS_MATRIX` with Google Sign-In via **Jetpack Credential Manager** exchanged into a Firebase ID token.
+- **Hardware NFC Scanner**: Supports tapping student/staff NTAG213 cards directly against NFC-enabled Android phones (`NfcAdapter` foreground dispatch) plus manual card entry.
+- **Production AWS Amplify Scope**: Owner `Cloud` tab displays active environment status and is ready to point at your AWS Amplify domain once `src/app/api/aws/*` resolvers are wired to `amplify_outputs.json`.
 
-## Remove the Chrome Address Bar (True Full-Screen App)
+## Google Sign-In Setup (Staff / Admin)
 
-1. Open `public/.well-known/assetlinks.json`.
-2. Replace `REPLACE_WITH_UAT_DEBUG_APK_SHA256_FINGERPRINT` (for UAT) and `REPLACE_WITH_PRODUCTION_RELEASE_APK_SHA256_FINGERPRINT` (for Production) with the exact colon-separated `SHA-256` certificate fingerprints printed by the GitHub Actions run (or `keytool`).
-3. Redeploy your web app so `https://<your-domain>/.well-known/assetlinks.json` is publicly reachable with HTTP `200`.
-4. Reopen the Android app — Chrome verifies the fingerprint and opens full-screen without any address bar.
+The Android app reads `FIREBASE_API_KEY`, `FIREBASE_PROJECT_ID`, and `GOOGLE_WEB_CLIENT_ID` from Gradle properties, CI secrets, or the repo-root `firebase-applet-config.json`.
 
----
+To enable native Google Sign-In on physical devices:
+1. Open **Firebase Console → Project Settings → Your apps → Add Android app**.
+2. Register `com.successsarthi.app.uat` (for UAT) and `com.successsarthi.app` (for Production).
+3. Add the **SHA-1** certificate fingerprint printed by the GitHub Actions workflow (or `keytool`).
+4. Ensure Google Sign-In is enabled under **Authentication → Sign-in method**.
 
-## Optional: Production Release Signing Secrets
+## Building APKs
 
-For a signed Production APK (or Google Play upload), add these GitHub Repository Secrets (**Settings → Secrets and variables → Actions**):
+### Option 1: GitHub Actions
+1. Push to GitHub → **Actions** → **Build Android APK** → **Run workflow**.
+2. Select `env_label` (`uat` or `production`), `app_url`, and `build_type` (`debug` or `release`).
+3. Download the APK from the workflow **Artifacts**.
 
-- `ANDROID_KEYSTORE_BASE64`: base64 contents of your `.jks` keystore (`base64 -w0 release.jks`)
-- `ANDROID_KEYSTORE_PASSWORD`: keystore password
-- `ANDROID_KEY_ALIAS`: key alias
-- `ANDROID_KEY_PASSWORD`: key password
+### Option 2: Local / Terminal
+```bash
+# UAT APK (Vercel + Supabase)
+gradle -p android assembleDebug -PAPP_ENV_LABEL=uat -PAPP_URL=https://success-sarthi.vercel.app
 
-Never commit `.jks` files or passwords into the repository.
+# Production APK (AWS Amplify)
+gradle -p android assembleRelease -PAPP_ENV_LABEL=production -PAPP_URL=https://your-prod-domain.amplifyapp.com
+```
 
----
-
-## Option 2: Build Locally in Android Studio
-
-1. Open the `/android` folder in **Android Studio** (with JDK 17).
-2. Let Gradle sync.
-3. Run **Build → Build Bundle(s) / APK(s) → Build APK(s)**, or via terminal:
-   ```bash
-   # UAT APK (Vercel + Supabase)
-   gradle -p android assembleDebug -PAPP_URL=https://success-sarthi.vercel.app -PAPP_ENV_LABEL=uat
-
-   # Production APK (AWS Amplify)
-   gradle -p android assembleRelease -PAPP_URL=https://your-prod-domain.amplifyapp.com -PAPP_ENV_LABEL=production
-   ```
-4. Install the generated `.apk` from `android/app/build/outputs/apk/`.
+Optional GitHub secrets for release signing: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.

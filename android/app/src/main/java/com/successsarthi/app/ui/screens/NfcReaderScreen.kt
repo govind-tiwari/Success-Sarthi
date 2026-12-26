@@ -1,0 +1,611 @@
+package com.successsarthi.app.ui.screens
+
+import android.app.Activity
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Contactless
+import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.successsarthi.app.R
+import com.successsarthi.app.nfc.models.CardReadResult
+import com.successsarthi.app.nfc.models.CredentialTypes
+import com.successsarthi.app.nfc.protocol.ApduProtocol
+import com.successsarthi.app.nfc.reader.NfcHardwareStatus
+import com.successsarthi.app.nfc.reader.NfcReaderManager
+import com.successsarthi.app.ui.components.AttendanceResultCard
+import com.successsarthi.app.ui.components.EmptyStateCard
+import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.state.SarthiUiState
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
+import com.successsarthi.app.ui.theme.SarthiColors
+
+/**
+ * Mode A — Dedicated NFC Reader Mode Screen (PRD Section 5 & Section 11 Screen 3).
+ *
+ * Activates NfcAdapter.enableReaderMode() strictly while this screen is active & resumed,
+ * and stops scanning immediately when paused or closed.
+ */
+@Composable
+fun NfcReaderScreen(
+    state: SarthiUiState,
+    readerManager: NfcReaderManager,
+    onBack: () -> Unit,
+    onRefreshConfig: () -> Unit,
+    onSelectReader: (String) -> Unit,
+    onSelectSession: (String) -> Unit,
+    onToggleOfflineQueue: (Boolean) -> Unit,
+    onCardRead: (CardReadResult) -> Unit,
+    onSyncPendingQueue: () -> Unit,
+    onOpenVirtualCard: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var nfcStatus by remember { mutableStateOf(readerManager.getHardwareStatus()) }
+    var readerActive by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    var manualCredential by remember { mutableStateOf(ApduProtocol.DEV_TEST_CREDENTIAL) }
+    var manualCredType by remember { mutableStateOf(CredentialTypes.HCE_TOKEN) }
+
+    val allowDevUidFallback = !state.envConfig.isProduction
+    val selectedReader = state.availableReaders.find { it.id == state.selectedReaderId }
+        ?: state.availableReaders.firstOrNull()
+    val selectedSession = state.availableSessions.find { it.id == state.selectedSessionId }
+        ?: state.availableSessions.firstOrNull()
+
+    LaunchedEffect(Unit) {
+        onRefreshConfig()
+    }
+
+    // Lifecycle-scoped Reader Mode activation (PRD 5.1)
+    DisposableEffect(lifecycleOwner, activity, allowDevUidFallback) {
+        fun startIfPossible() {
+            nfcStatus = readerManager.getHardwareStatus()
+            readerActive = if (activity != null && nfcStatus == NfcHardwareStatus.AVAILABLE_ENABLED) {
+                readerManager.startReaderMode(
+                    activity = activity,
+                    allowDevUidFallback = allowDevUidFallback,
+                    onCardRead = onCardRead,
+                )
+            } else {
+                false
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> startIfPossible()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (activity != null) readerManager.stopReaderMode(activity)
+                    readerActive = false
+                }
+                else -> Unit
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            startIfPossible()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (activity != null) readerManager.stopReaderMode(activity)
+            readerActive = false
+        }
+    }
+
+    Scaffold(
+        containerColor = SarthiColors.Canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(color = SarthiColors.SurfaceWhite, shadowElevation = 1.dp) {
+                Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("reader_back_button")) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = SarthiColors.Navy,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "NFC Reader Mode",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = SarthiColors.Navy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = selectedReader?.name ?: "No reader selected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = onRefreshConfig, modifier = Modifier.testTag("reader_refresh_button")) {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.cd_refresh),
+                                tint = SarthiColors.Navy,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = SarthiColors.Border)
+                }
+            }
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .windowInsetsPadding(WindowInsets.navigationBars),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!state.statusMessage.isNullOrBlank()) {
+                item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
+            }
+            if (!state.errorMessage.isNullOrBlank()) {
+                item { InlineNoticeBanner(state.errorMessage, isError = true) }
+            }
+
+            // Live Scanning Hero Card
+            item {
+                ScanningStatusCard(
+                    nfcStatus = nfcStatus,
+                    readerActive = readerActive,
+                    isProcessing = state.nfcProcessingTap,
+                    readerApproved = selectedReader?.approved == true,
+                    readerName = selectedReader?.name ?: "Unregistered",
+                    readerCode = selectedReader?.deviceCode ?: "-",
+                    onOpenNfcSettings = {
+                        context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
+                    },
+                )
+            }
+
+            // Latest Attendance Result (PRD Screen 5)
+            state.lastAttendanceResult?.let { latest ->
+                item {
+                    AttendanceResultCard(result = latest)
+                }
+            }
+
+            // Offline Queue Card
+            if (state.pendingOfflineTapsCount > 0 || state.offlineQueueEnabled) {
+                item {
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Outlined.WifiOff, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text("Offline Pending Queue", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                                        Text(
+                                            "${state.pendingOfflineTapsCount} tap(s) awaiting backend confirmation",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SarthiColors.InkSubtle,
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = state.offlineQueueEnabled,
+                                    onCheckedChange = onToggleOfflineQueue,
+                                )
+                            }
+                            if (state.pendingOfflineTapsCount > 0) {
+                                OutlinedButton(
+                                    onClick = onSyncPendingQueue,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_offline_button"),
+                                ) {
+                                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Sync Pending Events (${state.pendingOfflineTapsCount})")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Reader & Session Selection
+            item {
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Authorized Reader", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        if (state.availableReaders.isEmpty()) {
+                            Text(
+                                "No readers loaded. Tap refresh to pull reader config from backend.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                            )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(state.availableReaders) { reader ->
+                                    FilterChip(
+                                        selected = reader.id == selectedReader?.id,
+                                        onClick = { onSelectReader(reader.id) },
+                                        label = {
+                                            Text(
+                                                "${reader.name} ${if (reader.approved) "✓" else "⛔"}",
+                                                maxLines = 1,
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = if (reader.approved) SarthiColors.Navy else SarthiColors.DangerText,
+                                            selectedLabelColor = Color.White,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = SarthiColors.Border)
+                        Text("Attendance Session", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        if (state.availableSessions.isEmpty()) {
+                            Text(
+                                "Using default morning gate session.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                            )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(state.availableSessions) { session ->
+                                    FilterChip(
+                                        selected = session.id == selectedSession?.id,
+                                        onClick = { onSelectSession(session.id) },
+                                        label = { Text(session.label, maxLines = 1) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = SarthiColors.GoldDark,
+                                            selectedLabelColor = Color.White,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
+                                Text(if (showDiagnostics) "Hide Diagnostics" else "Test / Diagnostics")
+                            }
+                            if (!state.envConfig.isProduction) {
+                                TextButton(onClick = onOpenVirtualCard) {
+                                    Text("Switch to Virtual Card →")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Diagnostic / Manual Credential Test
+            if (showDiagnostics) {
+                item {
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "Manual Credential Test (uses same AttendanceProcessor)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SarthiColors.Navy,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(CredentialTypes.HCE_TOKEN, CredentialTypes.NDEF, CredentialTypes.PHYSICAL_ISO_DEP)) { type ->
+                                    FilterChip(
+                                        selected = manualCredType == type,
+                                        onClick = { manualCredType = type },
+                                        label = { Text(type) },
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = manualCredential,
+                                onValueChange = { manualCredential = it },
+                                label = { Text("Credential Payload") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    onCardRead(
+                                        CardReadResult(
+                                            technology = "DIAGNOSTIC / $manualCredType",
+                                            credentialType = manualCredType,
+                                            credential = manualCredential.trim(),
+                                            success = manualCredential.trim().isNotBlank(),
+                                            errorMessage = if (manualCredential.isBlank()) "Enter a credential payload." else null,
+                                        )
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("diagnostic_tap_button"),
+                            ) {
+                                Text("Submit Test Tap to Backend")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Recent Scan History (from AttendanceProcessor)
+            item {
+                Text(
+                    "Scan History (${state.nfcScanHistory.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SarthiColors.Navy,
+                )
+            }
+
+            if (state.nfcScanHistory.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.Nfc,
+                        title = "Ready to Scan",
+                        message = "Hold an Android HCE phone or 13.56 MHz NTAG/ISO-DEP card against the back of this device.",
+                    )
+                }
+            } else {
+                items(state.nfcScanHistory.take(20)) { item ->
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.studentName ?: item.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SarthiColors.Ink,
+                                )
+                                Text(
+                                    text = "${item.technology} · ${item.credentialType}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+                            StatusPill(
+                                text = item.attendanceStatus ?: item.outcome.label,
+                                containerColor = when (item.outcome) {
+                                    com.successsarthi.app.attendance.AttendanceOutcome.MARKED -> SarthiColors.SuccessBg
+                                    com.successsarthi.app.attendance.AttendanceOutcome.ALREADY_MARKED,
+                                    com.successsarthi.app.attendance.AttendanceOutcome.PENDING_SYNC -> SarthiColors.WarningBg
+                                    else -> SarthiColors.DangerBg
+                                },
+                                contentColor = when (item.outcome) {
+                                    com.successsarthi.app.attendance.AttendanceOutcome.MARKED -> SarthiColors.SuccessText
+                                    com.successsarthi.app.attendance.AttendanceOutcome.ALREADY_MARKED,
+                                    com.successsarthi.app.attendance.AttendanceOutcome.PENDING_SYNC -> SarthiColors.WarningText
+                                    else -> SarthiColors.DangerText
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanningStatusCard(
+    nfcStatus: NfcHardwareStatus,
+    readerActive: Boolean,
+    isProcessing: Boolean,
+    readerApproved: Boolean,
+    readerName: String,
+    readerCode: String,
+    onOpenNfcSettings: () -> Unit,
+) {
+    val pulseTransition = rememberInfiniteTransition(label = "nfc_pulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "pulse_scale",
+    )
+
+    Surface(
+        color = SarthiColors.Navy,
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                StatusPill(
+                    text = if (readerApproved) "Reader Approved" else "Reader Unauthorized",
+                    containerColor = if (readerApproved) SarthiColors.SuccessBg else SarthiColors.DangerBg,
+                    contentColor = if (readerApproved) SarthiColors.SuccessText else SarthiColors.DangerText,
+                )
+                Text(
+                    text = readerCode,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                    color = Color.White.copy(alpha = 0.78f),
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .scale(if (readerActive && !isProcessing) pulseScale else 1f)
+                        .background(
+                            color = if (readerActive) SarthiColors.Gold else Color.White.copy(alpha = 0.16f),
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isProcessing) {
+                        CircularProgressIndicator(
+                            color = SarthiColors.Navy,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Contactless,
+                            contentDescription = stringResource(R.string.cd_nfc_scanner_icon),
+                            tint = if (readerActive) SarthiColors.Navy else Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            isProcessing -> "Validating with server…"
+                            readerActive -> "Scanning Active"
+                            nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "NFC Is Turned Off"
+                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "No NFC Hardware"
+                            else -> "Scanner Paused"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = when {
+                            readerActive -> "Hold HCE phone or 13.56 MHz card near NFC antenna. AID: ${ApduProtocol.DEFAULT_AID_HEX}"
+                            nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "Enable NFC in device settings to scan cards."
+                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "Use diagnostics below to test backend attendance flow."
+                            else -> "Reader: $readerName"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.82f),
+                    )
+                }
+            }
+
+            if (nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED) {
+                OutlinedButton(
+                    onClick = onOpenNfcSettings,
+                    border = BorderStroke(1.dp, SarthiColors.Gold),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open NFC Settings", color = SarthiColors.Gold)
+                }
+            }
+        }
+    }
+}

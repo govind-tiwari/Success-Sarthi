@@ -1,0 +1,137 @@
+package com.successsarthi.app.data.network
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+data class ApiRawResponse(
+    val statusCode: Int,
+    val body: String,
+)
+
+class ApiException(
+    val statusCode: Int,
+    override val message: String,
+) : Exception(message)
+
+class ApiClient(
+    private val baseUrl: String,
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+    },
+) {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private fun resolveUrl(path: String): String {
+        if (path.startsWith("https://") || path.startsWith("http://")) return path
+        val cleanBase = baseUrl.trimEnd('/')
+        if (cleanBase.isBlank()) {
+            throw ApiException(
+                503,
+                "API base URL is not configured for this build. Set -PAPP_URL=https://your-domain when building."
+            )
+        }
+        return "$cleanBase/${path.trimStart('/')}"
+    }
+
+    suspend fun get(path: String, bearerToken: String? = null): String = execute(
+        Request.Builder()
+            .url(resolveUrl(path))
+            .get()
+            .applyAuth(bearerToken)
+            .build()
+    )
+
+    suspend fun post(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
+        Request.Builder()
+            .url(resolveUrl(path))
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .applyAuth(bearerToken)
+            .build()
+    )
+
+    suspend fun postRaw(path: String, bodyJson: String, bearerToken: String? = null): ApiRawResponse = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(resolveUrl(path))
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .applyAuth(bearerToken)
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            ApiRawResponse(
+                statusCode = response.code,
+                body = response.body?.string().orEmpty(),
+            )
+        }
+    }
+
+    suspend fun put(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
+        Request.Builder()
+            .url(resolveUrl(path))
+            .put(bodyJson.toRequestBody(jsonMediaType))
+            .applyAuth(bearerToken)
+            .build()
+    )
+
+    suspend fun patch(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
+        Request.Builder()
+            .url(resolveUrl(path))
+            .patch(bodyJson.toRequestBody(jsonMediaType))
+            .applyAuth(bearerToken)
+            .build()
+    )
+
+    suspend fun delete(path: String, bearerToken: String? = null): String = execute(
+        Request.Builder()
+            .url(resolveUrl(path))
+            .delete()
+            .applyAuth(bearerToken)
+            .build()
+    )
+
+    private fun Request.Builder.applyAuth(bearerToken: String?): Request.Builder {
+        header("Accept", "application/json")
+        if (!bearerToken.isNullOrBlank()) {
+            header("Authorization", "Bearer $bearerToken")
+        }
+        return this
+    }
+
+    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+        httpClient.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsedError = extractErrorMessage(rawBody)
+                    ?: "Request failed (HTTP ${response.code})"
+                throw ApiException(response.code, parsedError)
+            }
+            rawBody
+        }
+    }
+
+    private fun extractErrorMessage(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return try {
+            val obj = json.parseToJsonElement(rawBody) as? JsonObject ?: return null
+            obj["error"]?.jsonPrimitive?.contentOrNull
+                ?: obj["message"]?.jsonPrimitive?.contentOrNull
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
