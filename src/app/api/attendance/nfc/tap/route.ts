@@ -40,7 +40,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         success: false,
-        status: 'INVALID_CARD',
+        status: 'SERVER_ERROR',
         message: err instanceof Error ? err.message : 'Failed to process attendance tap.',
       },
       { status: 500 }

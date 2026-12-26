@@ -336,6 +336,13 @@ fun NfcReaderScreen(
                                     )
                                 }
                             }
+                            if (selectedReader != null && !selectedReader.approved) {
+                                Text(
+                                    text = "This handset is not approved by Admin. Select an approved reader (✓) above to record attendance.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.DangerText,
+                                )
+                            }
                         }
 
                         HorizontalDivider(color = SarthiColors.Border)
@@ -465,12 +472,21 @@ fun NfcReaderScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     text = item.studentName ?: item.title,
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SarthiColors.Ink,
                                 )
+                                if (item.message.isNotBlank()) {
+                                    Text(
+                                        text = item.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
                                     text = "${item.technology} · ${item.credentialType}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),

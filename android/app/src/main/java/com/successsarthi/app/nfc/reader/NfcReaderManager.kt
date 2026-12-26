@@ -141,6 +141,9 @@ class NfcReaderManager(
         if (hasIsoDep) {
             val hceResult = HceCardReader(tag).readCard()
             if (hceResult.success) return hceResult
+            if (hceResult.formatHint == "IOException" || hceResult.formatHint == "TagLostException") {
+                return hceResult
+            }
 
             // If NDEF is also exposed on the tag, try NDEF before reporting ISO-DEP failure
             if (hasNdef) {

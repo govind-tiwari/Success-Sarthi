@@ -39,13 +39,24 @@ class AttendanceProcessor(
 
         // 1. Validate local read/parse result
         if (!cardResult.success) {
+            val errText = cardResult.errorMessage.orEmpty()
+            val isLinkLoss = errText.contains("connection lost", ignoreCase = true) ||
+                errText.contains("timed out", ignoreCase = true) ||
+                errText.contains("moved away", ignoreCase = true) ||
+                cardResult.formatHint == "IOException" ||
+                cardResult.formatHint == "TagLostException"
             val isUnsupported = cardResult.credentialType.equals("UNSUPPORTED", ignoreCase = true) ||
-                cardResult.errorMessage?.contains("not yet provisioned", ignoreCase = true) == true ||
-                cardResult.errorMessage?.contains("applet", ignoreCase = true) == true
-            val outcome = if (isUnsupported) AttendanceOutcome.UNSUPPORTED_CARD else AttendanceOutcome.INVALID_CARD
+                errText.contains("not yet provisioned", ignoreCase = true) ||
+                errText.contains("applet", ignoreCase = true)
+            val outcome = when {
+                isLinkLoss -> AttendanceOutcome.NETWORK_ERROR
+                isUnsupported -> AttendanceOutcome.UNSUPPORTED_CARD
+                else -> AttendanceOutcome.INVALID_CARD
+            }
+            val title = if (isLinkLoss) "Tap Interrupted — Hold Steady" else outcome.label
             return AttendanceProcessResult(
                 outcome = outcome,
-                title = outcome.label,
+                title = title,
                 message = cardResult.errorMessage ?: "Could not read a valid credential from this card.",
                 technology = cardResult.technology,
                 credentialType = cardResult.credentialType,
@@ -184,13 +195,20 @@ class AttendanceProcessor(
             "READER_UNAUTHORIZED" -> AttendanceOutcome.READER_UNAUTHORIZED
             "CARD_REVOKED" -> AttendanceOutcome.CARD_REVOKED
             "UNSUPPORTED_CARD" -> AttendanceOutcome.UNSUPPORTED_CARD
-            else -> if (resp.success) AttendanceOutcome.MARKED else AttendanceOutcome.INVALID_CARD
+            "SERVER_ERROR" -> AttendanceOutcome.NETWORK_ERROR
+            else -> if (resp.success) AttendanceOutcome.MARKED else AttendanceOutcome.NETWORK_ERROR
+        }
+
+        val title = if (resp.status.equals("SERVER_ERROR", ignoreCase = true)) {
+            "Server Error"
+        } else {
+            outcome.label
         }
 
         return AttendanceProcessResult(
             outcome = outcome,
-            title = outcome.label,
-            message = resp.message.ifBlank { resp.error ?: outcome.label },
+            title = title,
+            message = resp.message.ifBlank { resp.error ?: title },
             studentName = resp.student?.name?.ifBlank { null },
             className = resp.student?.className?.ifBlank { null },
             attendanceStatus = resp.attendance?.status?.ifBlank { null },
