@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { StudentMarksheetCard } from './StudentMarksheetCard';
 import { NfcAttendanceModule } from './erp/NfcAttendanceModule';
 import { BillingCounterModule } from './erp/BillingCounterModule';
 import { CmsManagerModule } from './erp/CmsManagerModule';
@@ -386,20 +387,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-200 bg-white p-6">
-                <h2 className="text-sm font-semibold text-[#0F2942]">Latest Published Marks & Remarks</h2>
-                <p className="mt-1 text-xs text-slate-600">{myStudent.lastRemarks}</p>
-                <div className="mt-4 divide-y divide-slate-100 border-t border-slate-100 text-xs">
-                  {myStudent.marks.map((m) => (
-                    <div key={m.subject} className="flex justify-between py-2.5">
-                      <span className="font-medium text-slate-800">{m.subject}</span>
-                      <span className="font-mono tabular-nums">
-                        {m.score}/{m.maxScore} · Grade {m.grade}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <StudentMarksheetCard
+                student={myStudent}
+                schoolName={props.settings.schoolName}
+                showPrintButton
+                showAchievements
+              />
             </div>
           )}
 

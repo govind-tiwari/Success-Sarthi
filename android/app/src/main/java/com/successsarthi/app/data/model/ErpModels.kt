@@ -131,6 +131,10 @@ data class AttendanceEvent(
     val reason: String? = null,
     val offlineSynced: Boolean = true,
     val parentAlertSent: Boolean? = null,
+    val credentialType: String? = null,
+    val technology: String? = null,
+    val sessionId: String? = null,
+    val attendanceStatus: String? = null,
 )
 
 @Serializable
@@ -334,13 +338,26 @@ data class StudentChangePasswordResponse(
 )
 
 @Serializable
+data class AttendanceSummary(
+    val totalRecords: Int = 0,
+    val distinctDays: Int = 0,
+    val presentCount: Int = 0,
+    val lateCount: Int = 0,
+    val tapOutCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val rejectedCount: Int = 0,
+)
+
+@Serializable
 data class StudentPortalData(
     val authenticated: Boolean = false,
     val mustChangePassword: Boolean = false,
+    val schoolName: String? = null,
     val loginId: String? = null,
     val studentId: String? = null,
     val student: StudentRecord? = null,
     val attendance: List<AttendanceEvent> = emptyList(),
+    val attendanceSummary: AttendanceSummary? = null,
     val bills: List<FeeBill> = emptyList(),
     val notices: List<NoticeRecord> = emptyList(),
     val academics: List<AcademicItem> = emptyList(),

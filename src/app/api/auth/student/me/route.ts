@@ -29,11 +29,18 @@ export async function GET(request: Request) {
     });
   }
 
-  const { data: rows, error } = await supabase
-    .from('erp_records')
-    .select('collection, id, data')
-    .eq('school_id', session.schoolId)
-    .in('collection', ['students', 'attendance', 'bills', 'notices', 'academics', 'holidays']);
+  const [{ data: rows, error }, { data: settingsRow }] = await Promise.all([
+    supabase
+      .from('erp_records')
+      .select('collection, id, data')
+      .eq('school_id', session.schoolId)
+      .in('collection', ['students', 'attendance', 'bills', 'notices', 'academics', 'holidays']),
+    supabase
+      .from('school_settings')
+      .select('school_name')
+      .eq('school_id', session.schoolId)
+      .maybeSingle(),
+  ]);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -55,34 +62,90 @@ export async function GET(request: Request) {
   }
 
   // Return strictly data belonging to THIS student or their class/section/everyone
-  const classTag = `${student.className}-${student.section}`.toLowerCase();
-  const attendance = ((grouped.attendance ?? []) as AttendanceEvent[]).filter(
-    (a) => a.personId === student.id || a.cardCode === student.cardCode
-  );
-  const bills = ((grouped.bills ?? []) as FeeBill[]).filter(
-    (b) => b.studentId === student.id || b.studentName === student.name
-  );
-  const notices = ((grouped.notices ?? []) as NoticeRecord[]).filter((n) => {
-    if (n.audience === 'everyone') return true;
-    const t = (n.targetValue || '').toLowerCase();
-    if (n.audience === 'class') return t === student.className.toLowerCase();
-    if (n.audience === 'section') return t === classTag || t === student.section.toLowerCase();
-    if (n.audience === 'student') return t === student.id.toLowerCase() || t === student.loginId.toLowerCase();
-    return false;
-  });
+  const studentClass = (student.className || '').trim().toLowerCase();
+  const studentSection = (student.section || '').trim().toLowerCase();
+  const classTag = `${studentClass}-${studentSection}`;
+  const studentCard = (student.cardCode || '').trim().toUpperCase();
+
+  const attendance = ((grouped.attendance ?? []) as AttendanceEvent[])
+    .filter((a) => {
+      if (a.personId && a.personId === student.id) return true;
+      return Boolean(studentCard && (a.cardCode || '').trim().toUpperCase() === studentCard);
+    })
+    .sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
+
+  const validTapDays = new Set<string>();
+  let presentCount = 0;
+  let lateCount = 0;
+  let tapOutCount = 0;
+  let duplicateCount = 0;
+  let rejectedCount = 0;
+
+  for (const evt of attendance) {
+    const status = (evt.attendanceStatus || '').toUpperCase();
+    if (evt.eventType === 'duplicate_ignored' || status === 'DUPLICATE') {
+      duplicateCount += 1;
+    } else if (
+      evt.eventType === 'rejected_unknown' ||
+      evt.eventType === 'rejected_blocked' ||
+      status === 'REJECTED'
+    ) {
+      rejectedCount += 1;
+    } else if (evt.eventType === 'tap_out' || status === 'TAP_OUT') {
+      tapOutCount += 1;
+      if (evt.dateKey) validTapDays.add(evt.dateKey);
+    } else if (status === 'LATE') {
+      lateCount += 1;
+      if (evt.dateKey) validTapDays.add(evt.dateKey);
+    } else if (evt.eventType === 'tap_in' || evt.eventType === 'manual_correction' || status === 'PRESENT') {
+      presentCount += 1;
+      if (evt.dateKey) validTapDays.add(evt.dateKey);
+    }
+  }
+
+  const bills = ((grouped.bills ?? []) as FeeBill[])
+    .filter((b) => b.studentId === student.id || b.studentName === student.name)
+    .sort((a, b) => `${b.dateKey || ''}${b.createdAt || ''}`.localeCompare(`${a.dateKey || ''}${a.createdAt || ''}`));
+
+  const notices = ((grouped.notices ?? []) as NoticeRecord[])
+    .filter((n) => {
+      if (n.audience === 'everyone') return true;
+      const t = (n.targetValue || '').trim().toLowerCase();
+      if (n.audience === 'class') return t === studentClass || t === classTag;
+      if (n.audience === 'section') return t === classTag || t === studentSection;
+      if (n.audience === 'student') {
+        return t === student.id.toLowerCase() || t === (student.loginId || '').trim().toLowerCase();
+      }
+      return false;
+    })
+    .sort((a, b) => (b.scheduledAt || '').localeCompare(a.scheduledAt || ''));
+
   const academics = ((grouped.academics ?? []) as AcademicItem[]).filter(
     (ac) =>
       ac.published !== false &&
-      ac.className.toLowerCase() === student.className.toLowerCase() &&
-      (!ac.section || ac.section.toLowerCase() === student.section.toLowerCase())
+      (ac.className || '').trim().toLowerCase() === studentClass &&
+      (!ac.section || ac.section.trim().toLowerCase() === studentSection)
   );
-  const holidays = (grouped.holidays ?? []) as HolidayEvent[];
+
+  const holidays = ((grouped.holidays ?? []) as HolidayEvent[])
+    .slice()
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 
   return NextResponse.json({
     authenticated: true,
     mustChangePassword: false,
+    schoolName: settingsRow?.school_name ? String(settingsRow.school_name) : undefined,
     student,
     attendance,
+    attendanceSummary: {
+      totalRecords: attendance.length,
+      distinctDays: validTapDays.size,
+      presentCount,
+      lateCount,
+      tapOutCount,
+      duplicateCount,
+      rejectedCount,
+    },
     bills,
     notices,
     academics,

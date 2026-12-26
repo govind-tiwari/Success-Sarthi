@@ -20,8 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Book
-import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Home
@@ -29,7 +29,11 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +43,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +65,7 @@ import com.successsarthi.app.ui.components.formatInr
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import java.util.Locale
 
 @Composable
 fun StudentPortalScreen(
@@ -71,8 +77,41 @@ fun StudentPortalScreen(
     onSignOut: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
+    var marksSubTab by remember { mutableIntStateOf(0) }
     val portal = state.studentPortal
     val student = portal?.student
+    val schoolName = portal?.schoolName?.takeIf { it.isNotBlank() }
+        ?: state.erpSnapshot?.settings?.schoolName?.takeIf { it.isNotBlank() }
+        ?: "Success Sarthi"
+
+    val sortedAttendance = remember(portal?.attendance, student?.id, student?.cardCode) {
+        val studentId = student?.id.orEmpty()
+        val studentCard = student?.cardCode.orEmpty().trim().uppercase(Locale.US)
+        (portal?.attendance ?: emptyList())
+            .filter { evt ->
+                (studentId.isNotBlank() && evt.personId == studentId) ||
+                    (studentCard.isNotBlank() && evt.cardCode.trim().uppercase(Locale.US) == studentCard)
+            }
+            .sortedByDescending { it.timestampMs }
+    }
+    val attendanceSummary = remember(sortedAttendance, portal?.attendanceSummary) {
+        computeAttendanceSummary(sortedAttendance, portal?.attendanceSummary)
+    }
+    val sortedNotices = remember(portal?.notices) {
+        (portal?.notices ?: emptyList()).sortedByDescending { it.scheduledAt }
+    }
+    val sortedBills = remember(portal?.bills) {
+        (portal?.bills ?: emptyList()).sortedByDescending { "${it.dateKey}${it.createdAt}" }
+    }
+    val sortedHolidays = remember(portal?.holidays) {
+        (portal?.holidays ?: emptyList()).sortedBy { it.date }
+    }
+    val totalPaid = remember(sortedBills) {
+        sortedBills.filter { it.status == "paid" }.sumOf { it.total }
+    }
+    val marksSummary = remember(student?.marks) {
+        summarizeMarksheet(student?.marks ?: emptyList())
+    }
 
     Scaffold(
         containerColor = SarthiColors.Canvas,
@@ -96,12 +135,14 @@ fun StudentPortalScreen(
                             )
                             Text(
                                 text = if (student != null) {
-                                    "${student.className}-${student.section} · ${student.loginId}"
+                                    "Class ${student.className}-${student.section} · Roll #${student.rollNo} · ${student.loginId}"
                                 } else {
                                     state.studentSession?.loginId.orEmpty()
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                                 color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         IconButton(onClick = onBackHome) {
@@ -132,14 +173,14 @@ fun StudentPortalScreen(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Outlined.Book, contentDescription = null) },
-                    label = { Text("Study", maxLines = 1) },
+                    icon = { Icon(Icons.Outlined.Assessment, contentDescription = null) },
+                    label = { Text("Marks", maxLines = 1) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Outlined.Nfc, contentDescription = null) },
-                    label = { Text("NFC", maxLines = 1) },
+                    label = { Text("Attend.", maxLines = 1) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
@@ -196,17 +237,54 @@ fun StudentPortalScreen(
             when (selectedTab) {
                 0 -> {
                     item {
+                        Surface(
+                            color = SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, SarthiColors.Border),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Guardian: ${student.guardianName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = SarthiColors.Navy,
+                                    )
+                                    Text(
+                                        text = "${student.guardianPhone} · Photo: ${if (student.parentalConsent) "Granted" else "Private"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                    )
+                                }
+                                StatusPill(
+                                    text = student.status.replaceFirstChar { it.uppercase(Locale.US) },
+                                    containerColor = SarthiColors.SuccessBg,
+                                    contentColor = SarthiColors.SuccessText,
+                                )
+                            }
+                        }
+                    }
+                    item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard(
-                                label = "Attendance",
+                                label = "Attendance (${attendanceSummary.distinctDays}d)",
                                 value = "${student.attendancePct.toInt()}%",
                                 accent = SarthiColors.Navy,
                                 modifier = Modifier.weight(1f),
                             )
                             KpiCard(
-                                label = "Pending Fee",
-                                value = formatInr(student.feeDue),
-                                accent = if (student.feeDue > 0) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                                label = "Overall (${marksSummary.overallGrade})",
+                                value = if (student.marks.isNotEmpty()) {
+                                    "${String.format(Locale.US, "%.1f", marksSummary.percentage)}%"
+                                } else {
+                                    "-"
+                                },
+                                accent = SarthiColors.GoldDark,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -214,15 +292,15 @@ fun StudentPortalScreen(
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard(
-                                label = "NFC Card",
-                                value = student.cardCode.ifBlank { "Unlinked" },
-                                accent = SarthiColors.Navy,
+                                label = "Pending Fee",
+                                value = formatInr(student.feeDue),
+                                accent = if (student.feeDue > 0) SarthiColors.GoldDark else SarthiColors.SuccessText,
                                 modifier = Modifier.weight(1f),
                             )
                             KpiCard(
-                                label = "Photo Consent",
-                                value = if (student.parentalConsent) "Granted" else "Private",
-                                accent = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                label = "NFC Card",
+                                value = student.cardCode.ifBlank { "Unlinked" },
+                                accent = SarthiColors.Navy,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -233,71 +311,130 @@ fun StudentPortalScreen(
                             shape = MaterialTheme.shapes.medium,
                             border = BorderStroke(1.dp, SarthiColors.Border),
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Published Marks & Remarks", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                Text(
-                                    text = student.lastRemarks.ifBlank { "No teacher remarks yet." },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SarthiColors.InkMuted,
-                                )
-                                HorizontalDivider(color = SarthiColors.Border)
-                                if (student.marks.isEmpty()) {
-                                    Text("No marks published yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                                } else {
-                                    student.marks.forEach { m ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(m.subject, style = MaterialTheme.typography.bodyMedium, color = SarthiColors.Ink)
-                                            Text(
-                                                "${m.score.toInt()}/${m.maxScore.toInt()} · ${m.grade}",
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontFamily = JetBrainsMonoFont,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                ),
-                                                color = SarthiColors.Navy,
-                                            )
-                                        }
+                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.Campaign, contentDescription = null, tint = SarthiColors.GoldDark, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Latest Notice", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                                     }
+                                    TextButton(onClick = { selectedTab = 4 }) {
+                                        Text("All (${sortedNotices.size})")
+                                    }
+                                }
+                                val latest = sortedNotices.firstOrNull()
+                                if (latest == null) {
+                                    Text("No notices published for your class yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        StatusPill(noticeAudienceLabel(latest), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
+                                        Text(latest.scheduledAt, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                                    }
+                                    Text(latest.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Ink)
+                                    Text(latest.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
                     }
+                    item {
+                        val latestTap = sortedAttendance.firstOrNull()
+                        if (latestTap != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Latest Attendance Tap", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                                    TextButton(onClick = { selectedTab = 2 }) {
+                                        Text("History (${sortedAttendance.size})")
+                                    }
+                                }
+                                AttendanceHistoryCard(latestTap)
+                            }
+                        }
+                    }
+                    item {
+                        StudentMarksheetCard(
+                            student = student,
+                            schoolName = schoolName,
+                            showAchievements = true,
+                        )
+                    }
                 }
                 1 -> {
-                    val items = portal.academics
-                    if (items.isEmpty()) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = marksSubTab == 0,
+                                onClick = { marksSubTab = 0 },
+                                label = { Text("Marksheet") },
+                                leadingIcon = { Icon(Icons.Outlined.Assessment, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SarthiColors.Navy,
+                                    selectedLabelColor = Color.White,
+                                    selectedLeadingIconColor = Color.White,
+                                ),
+                            )
+                            FilterChip(
+                                selected = marksSubTab == 1,
+                                onClick = { marksSubTab = 1 },
+                                label = { Text("Study & Exams (${portal.academics.size})") },
+                                leadingIcon = { Icon(Icons.Outlined.Book, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SarthiColors.Navy,
+                                    selectedLabelColor = Color.White,
+                                    selectedLeadingIconColor = Color.White,
+                                ),
+                            )
+                        }
+                    }
+                    if (marksSubTab == 0) {
                         item {
-                            EmptyStateCard(
-                                icon = Icons.Outlined.Book,
-                                title = "No Academic Posts Yet",
-                                message = "Homework, timetables, and exam dates for your class will appear here.",
+                            StudentMarksheetCard(
+                                student = student,
+                                schoolName = schoolName,
+                                showAchievements = true,
                             )
                         }
                     } else {
-                        items(items) { ac ->
-                            Surface(
-                                color = SarthiColors.SurfaceWhite,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, SarthiColors.Border),
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                                        Text(
-                                            ac.dateOrSlot,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                            color = SarthiColors.InkSubtle,
-                                        )
+                        val items = portal.academics
+                        if (items.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Outlined.Book,
+                                    title = "No Academic Posts Yet",
+                                    message = "Homework, timetables, and exam dates for your class will appear here.",
+                                )
+                            }
+                        } else {
+                            items(items) { ac ->
+                                Surface(
+                                    color = SarthiColors.SurfaceWhite,
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, SarthiColors.Border),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            StatusPill(ac.kind.uppercase(Locale.US), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                                            Text(
+                                                ac.dateOrSlot,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                                color = SarthiColors.InkSubtle,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                                        Text("${ac.subject} · ${ac.teacherName}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                    Text("${ac.subject} · ${ac.teacherName}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                                 }
                             }
                         }
@@ -323,9 +460,9 @@ fun StudentPortalScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.85f),
                                 )
-                                androidx.compose.material3.Button(
+                                Button(
                                     onClick = onOpenVirtualCard,
-                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    colors = ButtonDefaults.buttonColors(
                                         containerColor = SarthiColors.Gold,
                                         contentColor = SarthiColors.Navy,
                                     ),
@@ -336,8 +473,8 @@ fun StudentPortalScreen(
                             }
                         }
                     }
-                    val logs = portal.attendance
-                    if (logs.isEmpty()) {
+                    item { AttendanceSummaryRow(attendanceSummary) }
+                    if (sortedAttendance.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Outlined.Nfc,
@@ -346,42 +483,29 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        items(logs) { evt ->
-                            Surface(
-                                color = SarthiColors.SurfaceWhite,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, SarthiColors.Border),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            evt.eventType.replace('_', ' ').replaceFirstChar { it.uppercase() },
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = SarthiColors.Navy,
-                                        )
-                                        Text(
-                                            evt.reason ?: "Card ${evt.cardCode}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = SarthiColors.InkSubtle,
-                                        )
-                                    }
-                                    Text(
-                                        evt.dateKey,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                        color = SarthiColors.InkMuted,
-                                    )
-                                }
-                            }
+                        items(sortedAttendance) { evt ->
+                            AttendanceHistoryCard(evt)
                         }
                     }
                 }
                 3 -> {
-                    val bills = portal.bills
-                    if (bills.isEmpty()) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            KpiCard(
+                                label = "Total Paid",
+                                value = formatInr(totalPaid),
+                                accent = SarthiColors.SuccessText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            KpiCard(
+                                label = "Pending Due",
+                                value = formatInr(student.feeDue),
+                                accent = if (student.feeDue > 0) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (sortedBills.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Outlined.ReceiptLong,
@@ -390,7 +514,7 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        items(bills) { b ->
+                        items(sortedBills) { b ->
                             Surface(
                                 color = SarthiColors.SurfaceWhite,
                                 shape = MaterialTheme.shapes.medium,
@@ -408,7 +532,7 @@ fun StudentPortalScreen(
                                             color = SarthiColors.Navy,
                                         )
                                         Text(
-                                            "${b.dateKey} · ${b.paymentMode.uppercase()}",
+                                            "${b.dateKey} · ${b.paymentMode.uppercase(Locale.US)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SarthiColors.InkSubtle,
                                         )
@@ -421,7 +545,7 @@ fun StudentPortalScreen(
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         StatusPill(
-                                            b.status.replaceFirstChar { it.uppercase() },
+                                            b.status.replaceFirstChar { it.uppercase(Locale.US) },
                                             if (b.status == "paid") SarthiColors.SuccessBg else SarthiColors.WarningBg,
                                             if (b.status == "paid") SarthiColors.SuccessText else SarthiColors.WarningText,
                                         )
@@ -432,8 +556,7 @@ fun StudentPortalScreen(
                     }
                 }
                 4 -> {
-                    val notices = portal.notices
-                    if (notices.isEmpty()) {
+                    if (sortedNotices.isEmpty()) {
                         item {
                             EmptyStateCard(
                                 icon = Icons.Outlined.Campaign,
@@ -442,52 +565,13 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        items(notices) { n ->
-                            Surface(
-                                color = SarthiColors.SurfaceWhite,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, SarthiColors.Border),
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                                    Text(n.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(n.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        n.scheduledAt,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                        color = SarthiColors.InkSubtle,
-                                    )
-                                }
-                            }
+                        items(sortedNotices) { n ->
+                            StudentNoticeCard(n)
                         }
                     }
-                    if (portal.holidays.isNotEmpty()) {
+                    if (sortedHolidays.isNotEmpty()) {
                         item {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Surface(
-                                color = SarthiColors.SurfaceWhite,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, SarthiColors.Border),
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Outlined.CalendarMonth, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Holidays & Events", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                    }
-                                    portal.holidays.forEach { h ->
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text(h.title, style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
-                                            Text(
-                                                h.date,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                                color = SarthiColors.InkSubtle,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            HolidayListCard(sortedHolidays)
                         }
                     }
                 }
