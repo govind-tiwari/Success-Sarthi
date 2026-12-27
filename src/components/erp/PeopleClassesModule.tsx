@@ -7,6 +7,7 @@ import {
   Check,
   Edit3,
   Hash,
+  Loader2,
   Nfc,
   Plus,
   Printer,
@@ -31,6 +32,7 @@ import {
   calculateGrade,
   compressPassportPhotoToDataUrl,
   formatStudentId,
+  normalizeNfcUid,
 } from '../../lib/erpHelpers';
 
 interface Props {
@@ -99,6 +101,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [seqPad, setSeqPad] = useState(String(settings.studentIdPadding));
   const [seqSuffix, setSeqSuffix] = useState(settings.studentIdSuffix);
   const [seqSavedMsg, setSeqSavedMsg] = useState<string | null>(null);
+  const [isSavingIdRule, setIsSavingIdRule] = useState(false);
 
   // Sync sequence editor when settings hydrate or auto-advance
   React.useEffect(() => {
@@ -119,22 +122,30 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   const handleSaveIdRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    const updated: SchoolSettings = {
-      ...settings,
-      studentIdPrefix: seqPrefix.slice(0, 24),
-      studentIdNextSeq: Math.max(1, Math.floor(Number(seqNext) || 1)),
-      studentIdPadding: Math.min(8, Math.max(0, Math.floor(Number(seqPad) || 0))),
-      studentIdSuffix: seqSuffix.slice(0, 16),
-    };
-    await onSaveSettings(updated);
-    onAddAudit(
-      'UPDATE_STUDENT_ID_SEQUENCE',
-      'settings',
-      settings.schoolId,
-      `Next Student ID set to ${formatStudentId(updated, updated.studentIdNextSeq)}`
-    );
-    setSeqSavedMsg(`Saved! Next admission ID: ${formatStudentId(updated, updated.studentIdNextSeq)}`);
-    setTimeout(() => setSeqSavedMsg(null), 4000);
+    if (isSavingIdRule) return;
+    setIsSavingIdRule(true);
+    try {
+      const updated: SchoolSettings = {
+        ...settings,
+        studentIdPrefix: seqPrefix.slice(0, 24),
+        studentIdNextSeq: Math.max(1, Math.floor(Number(seqNext) || 1)),
+        studentIdPadding: Math.min(8, Math.max(0, Math.floor(Number(seqPad) || 0))),
+        studentIdSuffix: seqSuffix.slice(0, 16),
+      };
+      await onSaveSettings(updated);
+      onAddAudit(
+        'UPDATE_STUDENT_ID_SEQUENCE',
+        'settings',
+        settings.schoolId,
+        `Next Student ID set to ${formatStudentId(updated, updated.studentIdNextSeq)}`
+      );
+      setSeqSavedMsg(`Saved! Next admission ID: ${formatStudentId(updated, updated.studentIdNextSeq)}`);
+      setTimeout(() => setSeqSavedMsg(null), 4000);
+    } catch (err) {
+      setSeqSavedMsg(err instanceof Error ? err.message : 'Unable to save ID rule.');
+    } finally {
+      setIsSavingIdRule(false);
+    }
   };
 
   // Students filters & create form
@@ -152,6 +163,9 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
   const [stuFeedback, setStuFeedback] = useState<string | null>(null);
+  const [stuFeedbackTone, setStuFeedbackTone] = useState<'ok' | 'err'>('ok');
+  const [isSavingStudent, setIsSavingStudent] = useState(false);
+  const [convertingAdmId, setConvertingAdmId] = useState<string | null>(null);
   const [nfcScanningFor, setNfcScanningFor] = useState<'add' | 'edit' | null>(null);
   const [nfcStatusMsg, setNfcStatusMsg] = useState<string | null>(null);
 
@@ -238,24 +252,29 @@ export const PeopleClassesModule: React.FC<Props> = ({
     );
 
   const findDuplicateCardOwner = (codeOrUid: string, excludeStudentId?: string): string | null => {
-    const clean = codeOrUid.trim().toUpperCase();
-    if (!clean) return null;
+    const cleanUpper = codeOrUid.trim().toUpperCase();
+    const cleanUid = normalizeNfcUid(codeOrUid);
+    if (!cleanUpper && !cleanUid) return null;
     const stuHit = students.find(
       (s) =>
         s.id !== excludeStudentId &&
-        (s.cardCode?.trim().toUpperCase() === clean || s.cardUid?.trim().toUpperCase() === clean)
+        ((cleanUpper && s.cardCode?.trim().toUpperCase() === cleanUpper) ||
+          (cleanUid.length >= 4 && normalizeNfcUid(s.cardUid) === cleanUid) ||
+          (cleanUid.length >= 4 && normalizeNfcUid(s.cardCode) === cleanUid))
     );
     if (stuHit) return `${stuHit.name} (${stuHit.loginId})`;
     const stfHit = staff.find(
       (st) =>
-        st.cardCode?.trim().toUpperCase() === clean || st.cardUid?.trim().toUpperCase() === clean
+        (cleanUpper && st.cardCode?.trim().toUpperCase() === cleanUpper) ||
+        (cleanUid.length >= 4 && normalizeNfcUid(st.cardUid) === cleanUid) ||
+        (cleanUid.length >= 4 && normalizeNfcUid(st.cardCode) === cleanUid)
     );
     if (stfHit) return `${stfHit.name} (Staff ${stfHit.loginId})`;
     return null;
   };
 
   const applyScannedNfc = (target: 'add' | 'edit', serialHex: string, cardLabel?: string) => {
-    const normalizedUid = serialHex.trim().toUpperCase();
+    const normalizedUid = normalizeNfcUid(serialHex);
     const normalizedCode = (cardLabel || normalizedUid).trim().toUpperCase();
     if (target === 'add') {
       setStuCardUid(normalizedUid);
@@ -290,7 +309,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       const reader = new w.NDEFReader();
       await reader.scan();
       reader.onreading = (event) => {
-        const serial = (event.serialNumber || '').replace(/:/g, '').toUpperCase();
+        const serial = normalizeNfcUid(event.serialNumber || '');
         if (serial) {
           applyScannedNfc(target, serial, `NTAG-${serial.slice(-8)}`);
         } else {
@@ -367,62 +386,76 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stuName.trim() || !stuGuardian.trim()) return;
+    if (!stuName.trim() || !stuGuardian.trim() || isSavingStudent) return;
+    const normalizedUid = normalizeNfcUid(stuCardUid);
     const dupCheck =
-      findDuplicateCardOwner(stuCardUid) || findDuplicateCardOwner(stuCard);
+      findDuplicateCardOwner(normalizedUid) || findDuplicateCardOwner(stuCard);
     if (dupCheck) {
+      setStuFeedbackTone('err');
       setStuFeedback(`Cannot assign duplicate NFC card: already mapped to ${dupCheck}.`);
       return;
     }
-    const loginId = stuLoginOverride.trim() || (await onAllocateStudentId());
-    const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
-    const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
-    const resolvedCard =
-      stuCard.trim().toUpperCase() ||
-      (stuCardUid.trim() ? `NTAG-${stuCardUid.trim().toUpperCase().slice(-8)}` : `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`);
-    const rec: StudentRecord = {
-      id: `stu-${Date.now()}`,
-      schoolId: settings.schoolId,
-      loginId,
-      name: stuName.trim(),
-      className: stuClass,
-      section: stuSection,
-      rollNo: String(classCount + 1).padStart(2, '0'),
-      cardCode: resolvedCard,
-      cardUid: stuCardUid.trim().toUpperCase() || undefined,
-      cardStatus: stuCardUid.trim() || stuCard.trim() ? stuCardStatus : 'unassigned',
-      photoUrl: stuPhotoUrl || undefined,
-      guardianName: stuGuardian.trim(),
-      guardianPhone: stuPhone.trim() || '+91 98000 00000',
-      parentalConsent: false,
-      status: 'active',
-      feeDue: clsMatch?.monthlyFee ?? 3000,
-      attendancePct: 100,
-      lastRemarks: 'New enrolment record created.',
-      achievements: [],
-      marks: [
-        { subject: 'Mathematics', score: 0, maxScore: 100, grade: '-' },
-        { subject: 'Science', score: 0, maxScore: 100, grade: '-' },
-      ],
-      mustChangePassword: true,
-    };
-    onAddStudents([rec]);
-    onAddAudit(
-      'ADD_STUDENT',
-      'student',
-      rec.loginId,
-      `Enrolled ${rec.name} in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
-    );
-    setStuFeedback(`Enrolled ${rec.name} · Login ID: ${rec.loginId} · Default Password: password (must change on first login)`);
-    setStuName('');
-    setStuLoginOverride('');
-    setStuCard('');
-    setStuCardUid('');
-    setStuCardStatus('active');
-    setStuPhotoUrl('');
-    setStuGuardian('');
-    setStuPhone('');
-    setNfcStatusMsg(null);
+    setIsSavingStudent(true);
+    setStuFeedback(null);
+    try {
+      const loginId = stuLoginOverride.trim() || (await onAllocateStudentId());
+      const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
+      const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
+      const resolvedCard =
+        stuCard.trim().toUpperCase() ||
+        (normalizedUid
+          ? `NTAG-${normalizedUid.slice(-8)}`
+          : `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`);
+      const rec: StudentRecord = {
+        id: `stu-${Date.now()}`,
+        schoolId: settings.schoolId,
+        loginId,
+        name: stuName.trim(),
+        className: stuClass,
+        section: stuSection,
+        rollNo: String(classCount + 1).padStart(2, '0'),
+        cardCode: resolvedCard,
+        cardUid: normalizedUid || undefined,
+        cardStatus: normalizedUid || stuCard.trim() ? stuCardStatus : 'unassigned',
+        photoUrl: stuPhotoUrl || undefined,
+        guardianName: stuGuardian.trim(),
+        guardianPhone: stuPhone.trim() || '+91 98000 00000',
+        parentalConsent: false,
+        status: 'active',
+        feeDue: clsMatch?.monthlyFee ?? 3000,
+        attendancePct: 100,
+        lastRemarks: 'New enrolment record created.',
+        achievements: [],
+        marks: [
+          { subject: 'Mathematics', score: 0, maxScore: 100, grade: '-' },
+          { subject: 'Science', score: 0, maxScore: 100, grade: '-' },
+        ],
+        mustChangePassword: true,
+      };
+      onAddStudents([rec]);
+      onAddAudit(
+        'ADD_STUDENT',
+        'student',
+        rec.loginId,
+        `Enrolled ${rec.name} in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
+      );
+      setStuFeedbackTone('ok');
+      setStuFeedback(`Enrolled ${rec.name} · Login ID: ${rec.loginId}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''} · Default Password: password (must change on first login)`);
+      setStuName('');
+      setStuLoginOverride('');
+      setStuCard('');
+      setStuCardUid('');
+      setStuCardStatus('active');
+      setStuPhotoUrl('');
+      setStuGuardian('');
+      setStuPhone('');
+      setNfcStatusMsg(null);
+    } catch (err) {
+      setStuFeedbackTone('err');
+      setStuFeedback(err instanceof Error ? err.message : 'Unable to enrol student. Entered values were preserved.');
+    } finally {
+      setIsSavingStudent(false);
+    }
   };
 
   const handleCsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -587,7 +620,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       role: stRole,
       department: stDept.trim() || (stRole === 'teacher' ? 'Academics' : 'Administration'),
       cardCode: stCard.trim().toUpperCase() || `NTAG-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`,
-      cardUid: stCardUid.trim().toUpperCase() || undefined,
+      cardUid: normalizeNfcUid(stCardUid) || undefined,
       phone: stPhone.trim() || '+91 98220 00000',
       salary: Number(stSalary || 0),
       leaveBalance: Number(stLeaveBal || 0),
@@ -751,9 +784,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <div className="flex items-end">
                 <button
                   type="submit"
-                  className="w-full rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                  disabled={isSavingIdRule}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
                 >
-                  Save ID Rule
+                  {isSavingIdRule && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {isSavingIdRule ? 'Saving...' : 'Save ID Rule'}
                 </button>
               </div>
             </div>
@@ -913,13 +948,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                    disabled={isSavingStudent}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
                   >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    Add Student
+                    {isSavingStudent ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                    {isSavingStudent ? 'Adding Student...' : 'Add Student'}
                   </button>
                 </div>
-                {stuFeedback && <p className="text-xs text-emerald-700">{stuFeedback}</p>}
+                {stuFeedback && (
+                  <p className={`text-xs ${stuFeedbackTone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-700'}`}>
+                    {stuFeedback}
+                  </p>
+                )}
               </form>
 
               {/* Filters */}
@@ -1591,9 +1631,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onUpdateStudent(editingStudent);
-                  if (selectedStudent?.id === editingStudent.id) setSelectedStudent(editingStudent);
-                  onAddAudit('UPDATE_STUDENT', 'student', editingStudent.loginId, `Updated profile, marks or dues for ${editingStudent.name}`);
+                  const normalizedEdit: StudentRecord = {
+                    ...editingStudent,
+                    cardUid: normalizeNfcUid(editingStudent.cardUid) || undefined,
+                    cardCode: editingStudent.cardCode?.trim().toUpperCase() || editingStudent.cardCode,
+                  };
+                  onUpdateStudent(normalizedEdit);
+                  if (selectedStudent?.id === normalizedEdit.id) setSelectedStudent(normalizedEdit);
+                  onAddAudit('UPDATE_STUDENT', 'student', normalizedEdit.loginId, `Updated profile, marks or dues for ${normalizedEdit.name}`);
                   setEditingStudent(null);
                 }}
                 className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
@@ -1733,15 +1778,26 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={convertingAdmId === a.id}
                                   onClick={async () => {
-                                    const created = await onConvertAdmission(a);
-                                    if (created) {
-                                      setAdmFeedback(`Converted ${a.applicantName} → Student ID ${created.loginId}`);
+                                    setConvertingAdmId(a.id);
+                                    try {
+                                      const created = await onConvertAdmission(a);
+                                      if (created) {
+                                        setAdmFeedback(`Converted ${a.applicantName} → Student ID ${created.loginId}`);
+                                      }
+                                    } finally {
+                                      setConvertingAdmId(null);
                                     }
                                   }}
-                                  className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-white hover:bg-[#1A3D5C] cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
                                 >
-                                  <Check className="h-3 w-3" /> Convert
+                                  {convertingAdmId === a.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Check className="h-3 w-3" />
+                                  )}
+                                  {convertingAdmId === a.id ? 'Converting...' : 'Convert'}
                                 </button>
                               </>
                             )}

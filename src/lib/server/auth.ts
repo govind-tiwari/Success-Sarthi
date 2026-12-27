@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -37,6 +38,25 @@ export interface AuthorizedUserContext extends VerifiedIdentity {
   isProtectedAdmin: boolean;
 }
 
+let cachedUatClient: SupabaseClient | null = null;
+let cachedUatKey = '';
+
+const TOKEN_CACHE_MAX_ENTRIES = 500;
+const TOKEN_CACHE_MAX_TTL_MS = 60_000;
+const verifiedTokenCache = new Map<string, { identity: VerifiedIdentity; expiresAtMs: number }>();
+
+function decodeJwtExpMs(idToken: string): number | null {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length < 2) return null;
+    const payloadJson = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    const payload = JSON.parse(payloadJson) as { exp?: number };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getServerSupabaseForUat(): {
   supabase?: SupabaseClient;
   errorResponse?: NextResponse;
@@ -62,11 +82,14 @@ export function getServerSupabaseForUat(): {
       ),
     };
   }
-  return {
-    supabase: createClient(supabaseUrl, serviceRoleKey, {
+  const cacheKey = `${supabaseUrl}::${serviceRoleKey}`;
+  if (!cachedUatClient || cachedUatKey !== cacheKey) {
+    cachedUatClient = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },
-    }),
-  };
+    });
+    cachedUatKey = cacheKey;
+  }
+  return { supabase: cachedUatClient };
 }
 
 export async function verifyFirebaseBearerToken(request: Request): Promise<VerifiedIdentity | null> {
@@ -74,6 +97,16 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
   if (!authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
   if (!idToken || !firebaseConfig?.apiKey) return null;
+
+  const tokenHash = createHash('sha256').update(idToken).digest('hex');
+  const now = Date.now();
+  const cached = verifiedTokenCache.get(tokenHash);
+  if (cached) {
+    if (cached.expiresAtMs > now) {
+      return cached.identity;
+    }
+    verifiedTokenCache.delete(tokenHash);
+  }
 
   try {
     const res = await fetch(
@@ -91,13 +124,25 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
     } | null;
     const u = data?.users?.[0];
     if (!u?.localId) return null;
-    return {
+    const identity: VerifiedIdentity = {
       uid: u.localId,
       email: u.email ?? null,
       displayName: u.displayName ?? null,
       emailVerified: Boolean(u.emailVerified),
       provider: 'firebase',
     };
+
+    const jwtExpMs = decodeJwtExpMs(idToken);
+    const maxAllowedExp = now + TOKEN_CACHE_MAX_TTL_MS;
+    const expiresAtMs = jwtExpMs ? Math.min(jwtExpMs - 5_000, maxAllowedExp) : maxAllowedExp;
+    if (expiresAtMs > now + 2_000) {
+      if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+        const oldestKey = verifiedTokenCache.keys().next().value;
+        if (oldestKey) verifiedTokenCache.delete(oldestKey);
+      }
+      verifiedTokenCache.set(tokenHash, { identity, expiresAtMs });
+    }
+    return identity;
   } catch {
     return null;
   }
@@ -108,29 +153,39 @@ export async function resolveAuthorizedUser(
   identity: VerifiedIdentity,
   schoolId: string
 ): Promise<AuthorizedUserContext> {
-  // 1. Check linked auth identity first (single internal user identity across login methods)
-  let internalUserId = identity.uid;
-  const identityRes = await supabase
-    .from('user_auth_identities')
-    .select('user_id')
-    .eq('school_id', schoolId)
-    .eq('provider', identity.provider)
-    .eq('provider_subject', identity.uid)
-    .maybeSingle();
+  // Speculatively fetch linked auth identity and profile by Firebase UID in parallel
+  const [identityRes, directProfileRes] = await Promise.all([
+    supabase
+      .from('user_auth_identities')
+      .select('user_id')
+      .eq('school_id', schoolId)
+      .eq('provider', identity.provider)
+      .eq('provider_subject', identity.uid)
+      .maybeSingle(),
+    supabase
+      .from('user_profiles')
+      .select('user_id, role, approval_status, is_protected_admin')
+      .eq('school_id', schoolId)
+      .eq('user_id', identity.uid)
+      .maybeSingle(),
+  ]);
 
+  let internalUserId = identity.uid;
   if (!identityRes.error && identityRes.data?.user_id) {
     internalUserId = String(identityRes.data.user_id);
   }
 
-  // 2. Load authoritative profile from DB
-  const profileRes = await supabase
-    .from('user_profiles')
-    .select('user_id, role, approval_status, is_protected_admin')
-    .eq('school_id', schoolId)
-    .eq('user_id', internalUserId)
-    .maybeSingle();
+  let existing = !directProfileRes.error ? directProfileRes.data : null;
+  if (internalUserId !== identity.uid) {
+    const linkedProfileRes = await supabase
+      .from('user_profiles')
+      .select('user_id, role, approval_status, is_protected_admin')
+      .eq('school_id', schoolId)
+      .eq('user_id', internalUserId)
+      .maybeSingle();
+    existing = !linkedProfileRes.error ? linkedProfileRes.data : null;
+  }
 
-  const existing = !profileRes.error ? profileRes.data : null;
   const resolved = resolveServerRole({
     email: identity.email,
     emailVerified: identity.emailVerified,

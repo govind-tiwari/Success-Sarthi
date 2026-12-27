@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type { FeeBill, InventoryItem, StudentRecord } from '../../types/erp';
 
 interface Props {
@@ -32,7 +32,8 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [lateFee, setLateFee] = useState(0);
   const [paymentMode, setPaymentMode] = useState<FeeBill['paymentMode']>('razorpay');
   const [billStatus, setBillStatus] = useState<'paid' | 'pending'>('paid');
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [isIssuing, setIsIssuing] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<FeeBill | null>(null);
   const [returnBillId, setReturnBillId] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('');
@@ -87,65 +88,73 @@ export const BillingCounterModule: React.FC<Props> = ({
   };
 
   const handleIssueBill = async () => {
-    if (!matchedStudent || cartItems.length === 0) return;
-    const billNumber = `SS-2026-${Math.floor(1000 + Math.random() * 8999)}`;
-    let gatewayEventId: string | undefined;
+    if (!matchedStudent || cartItems.length === 0 || isIssuing) return;
+    setIsIssuing(true);
+    setFeedback(null);
+    try {
+      const billNumber = `SS-2026-${Math.floor(1000 + Math.random() * 8999)}`;
+      let gatewayEventId: string | undefined;
 
-    if (billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')) {
-      const eventId = `evt_${paymentMode}_${billNumber}`;
-      const res = await fetch('/api/payments/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          gateway: paymentMode,
-          eventId,
-          billNumber,
-          amount: total,
-        }),
-      });
-      const verify = await res.json();
-      if (!res.ok || !verify.verified) {
-        setFeedback(`Payment verification failed: ${verify.error || 'Unknown error'}`);
-        return;
+      if (billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')) {
+        const eventId = `evt_${paymentMode}_${billNumber}`;
+        const res = await fetch('/api/payments/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            gateway: paymentMode,
+            eventId,
+            billNumber,
+            amount: total,
+          }),
+        });
+        const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
+        if (!res.ok || !verify?.verified) {
+          setFeedback({ tone: 'err', text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}` });
+          return;
+        }
+        gatewayEventId = eventId;
       }
-      gatewayEventId = eventId;
+
+      const bill: FeeBill = {
+        id: `bil-${Date.now()}`,
+        schoolId: 'success-sarthi',
+        billNumber,
+        studentId: matchedStudent.id,
+        studentName: matchedStudent.name,
+        className: `${matchedStudent.className}-${matchedStudent.section}`,
+        items: cartItems,
+        subtotal,
+        discount: Number(discount || 0),
+        lateFee: Number(lateFee || 0),
+        total,
+        paymentMode,
+        status: billStatus,
+        gatewayEventId,
+        dateKey: new Date().toISOString().slice(0, 10),
+        createdAt: new Date().toISOString().slice(0, 10),
+      };
+
+      onCreateBill(
+        bill,
+        selectedSkus.map((sku) => ({ sku, qty: 1 }))
+      );
+      onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${billStatus} bill ₹${total} via ${paymentMode.toUpperCase()}`);
+      setActiveReceipt(bill);
+      setSelectedSkus([]);
+      setDiscount(0);
+      setLateFee(0);
+      setFeedback({ tone: 'ok', text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()}).` });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to issue receipt.' });
+    } finally {
+      setIsIssuing(false);
     }
-
-    const bill: FeeBill = {
-      id: `bil-${Date.now()}`,
-      schoolId: 'success-sarthi',
-      billNumber,
-      studentId: matchedStudent.id,
-      studentName: matchedStudent.name,
-      className: `${matchedStudent.className}-${matchedStudent.section}`,
-      items: cartItems,
-      subtotal,
-      discount: Number(discount || 0),
-      lateFee: Number(lateFee || 0),
-      total,
-      paymentMode,
-      status: billStatus,
-      gatewayEventId,
-      dateKey: new Date().toISOString().slice(0, 10),
-      createdAt: new Date().toISOString().slice(0, 10),
-    };
-
-    onCreateBill(
-      bill,
-      selectedSkus.map((sku) => ({ sku, qty: 1 }))
-    );
-    onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${billStatus} bill ₹${total} via ${paymentMode.toUpperCase()}`);
-    setActiveReceipt(bill);
-    setSelectedSkus([]);
-    setDiscount(0);
-    setLateFee(0);
-    setFeedback(`Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()}).`);
   };
 
   const handleTestDuplicateWebhook = async () => {
     const sampleBill = bills.find((b) => b.gatewayEventId);
     if (!sampleBill?.gatewayEventId) {
-      setFeedback('Issue a Razorpay/Cashfree paid bill first to test duplicate webhook protection.');
+      setFeedback({ tone: 'err', text: 'Issue a Razorpay/Cashfree paid bill first to test duplicate webhook protection.' });
       return;
     }
     const res = await fetch('/api/payments/verify', {
@@ -159,11 +168,12 @@ export const BillingCounterModule: React.FC<Props> = ({
       }),
     });
     const data = await res.json();
-    setFeedback(
-      data.duplicate
+    setFeedback({
+      tone: 'ok',
+      text: data.duplicate
         ? `Idempotency verified: ${data.message}`
-        : 'Recorded initial webhook event. Click again to verify duplicate rejection.'
-    );
+        : 'Recorded initial webhook event. Click again to verify duplicate rejection.',
+    });
   };
 
   const handleExportCsv = () => {
@@ -339,18 +349,24 @@ export const BillingCounterModule: React.FC<Props> = ({
             </div>
             <button
               type="button"
-              onClick={handleIssueBill}
-              disabled={cartItems.length === 0}
+              onClick={() => void handleIssueBill()}
+              disabled={cartItems.length === 0 || isIssuing}
               className="inline-flex items-center gap-2 rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
             >
-              <Receipt className="h-4 w-4" />
-              Issue Receipt
+              {isIssuing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
+              {isIssuing ? 'Issuing Receipt...' : 'Issue Receipt'}
             </button>
           </div>
 
           {feedback && (
-            <p className="rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-900">
-              {feedback}
+            <p
+              className={`rounded-md border px-3.5 py-2 text-xs ${
+                feedback.tone === 'err'
+                  ? 'border-rose-200 bg-rose-50 text-rose-900'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              }`}
+            >
+              {feedback.text}
             </p>
           )}
         </div>

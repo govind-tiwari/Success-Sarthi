@@ -287,11 +287,22 @@ fun NfcReaderScreen(
                             if (state.pendingOfflineTapsCount > 0) {
                                 OutlinedButton(
                                     onClick = onSyncPendingQueue,
+                                    enabled = !state.isSyncingOffline,
                                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_offline_button"),
                                 ) {
-                                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Sync Pending Events (${state.pendingOfflineTapsCount})")
+                                    if (state.isSyncingOffline) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = SarthiColors.Navy,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Syncing...")
+                                    } else {
+                                        Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Sync Pending Events (${state.pendingOfflineTapsCount})")
+                                    }
                                 }
                             }
                         }
@@ -433,10 +444,21 @@ fun NfcReaderScreen(
                                         )
                                     )
                                 },
+                                enabled = !state.nfcProcessingTap && manualCredential.trim().isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("diagnostic_tap_button"),
                             ) {
-                                Text("Submit Test Tap to Backend")
+                                if (state.nfcProcessingTap) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Processing...")
+                                } else {
+                                    Text("Submit Test Tap to Backend")
+                                }
                             }
                         }
                     }

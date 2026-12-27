@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { computeToppers, formatStudentId } from '@/lib/erpHelpers';
+import { computeToppers, formatStudentId, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
@@ -261,47 +261,58 @@ export async function PUT(request: Request) {
   }
 
   if (body?.collection === 'settings' && body.settings) {
+    const tStart = Date.now();
     const authCheck = await requireAdmin(supabase, request, schoolId);
     if (authCheck.errorResponse) return authCheck.errorResponse;
 
     const s = body.settings;
-    const { error } = await supabase.from('school_settings').upsert({
-      school_id: schoolId,
-      school_name: String(s.schoolName || 'Success Sarthi').trim().slice(0, 120),
-      db_provider: s.dbProvider || 'postgres-rest',
-      storage_bucket: String(s.r2BucketName || 'success-sarthi-media').trim().slice(0, 80),
-      storage_public_base_url: String(s.r2PublicBaseUrl || '').trim().slice(0, 240),
-      cutoff_time: String(s.cutoffTime || '08:30').trim().slice(0, 16),
-      school_gstin: String(s.schoolGstin || '').trim().slice(0, 30),
-      student_id_prefix: String(s.studentIdPrefix || 'SS-2026-').trim().slice(0, 24),
-      student_id_next_seq: Math.max(1, Math.floor(Number(s.studentIdNextSeq) || 1)),
-      student_id_padding: Math.min(8, Math.max(1, Math.floor(Number(s.studentIdPadding) || 3))),
-      student_id_suffix: String(s.studentIdSuffix || '').trim().slice(0, 16),
-    });
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    const { error: brandingError } = await supabase.from('erp_records').upsert(
-      {
+    const dbStart = Date.now();
+    const [{ error }, { error: brandingError }] = await Promise.all([
+      supabase.from('school_settings').upsert({
         school_id: schoolId,
-        collection: 'settings',
-        id: 'branding',
-        data: {
-          schoolTagline: String(s.schoolTagline || '').trim().slice(0, 320),
-          academicSession: String(s.academicSession || '2026–27').trim().slice(0, 40),
-          heroBadgeText: String(s.heroBadgeText || '').trim().slice(0, 80),
-          schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
-          schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
-          schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
-          schoolLogoUrl: String(s.schoolLogoUrl || '').trim().slice(0, 40000),
-          showTopperBanner: s.showTopperBanner !== false,
-          featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
-          libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+        school_name: String(s.schoolName || 'Success Sarthi').trim().slice(0, 120),
+        db_provider: s.dbProvider || 'postgres-rest',
+        storage_bucket: String(s.r2BucketName || 'success-sarthi-media').trim().slice(0, 80),
+        storage_public_base_url: String(s.r2PublicBaseUrl || '').trim().slice(0, 240),
+        cutoff_time: String(s.cutoffTime || '08:30').trim().slice(0, 16),
+        school_gstin: String(s.schoolGstin || '').trim().slice(0, 30),
+        student_id_prefix: String(s.studentIdPrefix || 'SS-2026-').trim().slice(0, 24),
+        student_id_next_seq: Math.max(1, Math.floor(Number(s.studentIdNextSeq) || 1)),
+        student_id_padding: Math.min(8, Math.max(1, Math.floor(Number(s.studentIdPadding) || 3))),
+        student_id_suffix: String(s.studentIdSuffix || '').trim().slice(0, 16),
+      }),
+      supabase.from('erp_records').upsert(
+        {
+          school_id: schoolId,
+          collection: 'settings',
+          id: 'branding',
+          data: {
+            schoolTagline: String(s.schoolTagline || '').trim().slice(0, 320),
+            academicSession: String(s.academicSession || '2026–27').trim().slice(0, 40),
+            heroBadgeText: String(s.heroBadgeText || '').trim().slice(0, 80),
+            schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
+            schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
+            schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
+            schoolLogoUrl: String(s.schoolLogoUrl || '').trim().slice(0, 40000),
+            showTopperBanner: s.showTopperBanner !== false,
+            featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
+            libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+          },
+          updated_at: new Date().toISOString(),
         },
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'school_id,collection,id' }
-    );
+        { onConflict: 'school_id,collection,id' }
+      ),
+    ]);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (brandingError) return NextResponse.json({ error: brandingError.message }, { status: 500 });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json(
+      { ok: true },
+      {
+        headers: {
+          'Server-Timing': `db;dur=${Date.now() - dbStart}, total;dur=${Date.now() - tStart}`,
+        },
+      }
+    );
   }
 
   if (!body?.collection || !ALLOWED_COLLECTIONS.has(body.collection) || !Array.isArray(body.records)) {
@@ -321,8 +332,23 @@ export async function PUT(request: Request) {
     return NextResponse.json({ ok: true, count: 0 });
   }
 
+  const dbStart = Date.now();
   const now = new Date().toISOString();
-  const payloadRows = body.records.map((rec) => ({
+  const normalizedRecords =
+    body.collection === 'students' || body.collection === 'staff'
+      ? body.records.map((rec) => {
+          const next = { ...rec };
+          if (typeof next.cardUid === 'string') {
+            next.cardUid = normalizeNfcUid(next.cardUid) || undefined;
+          }
+          if (typeof next.cardCode === 'string') {
+            next.cardCode = next.cardCode.trim().toUpperCase();
+          }
+          return next;
+        })
+      : body.records;
+
+  const payloadRows = normalizedRecords.map((rec) => ({
     school_id: schoolId,
     collection: body.collection,
     id: String(rec.id),
@@ -335,14 +361,16 @@ export async function PUT(request: Request) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   if (body.collection === 'students') {
-    for (const stu of body.records) {
-      const stuLoginId = String(stu.loginId || stu.id || '').trim();
-      if (stuLoginId) {
-        await ensureStudentCredentialInSupabase(supabase, schoolId, String(stu.id), stuLoginId).catch(() => {});
-      }
-    }
+    await Promise.all(
+      normalizedRecords.map((stu) => {
+        const stuLoginId = String(stu.loginId || stu.id || '').trim();
+        return stuLoginId
+          ? ensureStudentCredentialInSupabase(supabase, schoolId, String(stu.id), stuLoginId).catch(() => {})
+          : Promise.resolve();
+      })
+    );
   } else if (body.collection === 'content') {
-    const cmsRows = (body.records as unknown as PublicContentItem[]).map((item) => ({
+    const cmsRows = (normalizedRecords as unknown as PublicContentItem[]).map((item) => ({
       id: item.id,
       school_id: schoolId,
       section: item.section.toLowerCase(),
@@ -358,23 +386,29 @@ export async function PUT(request: Request) {
     }));
     await supabase.from('school_content').upsert(cmsRows);
   } else if (body.collection === 'admissions') {
-    for (const adm of body.records as unknown as AdmissionRecord[]) {
-      await supabase.from('admission_enquiries').upsert({
-        id: adm.id,
-        school_id: schoolId,
-        applicant_name: adm.applicantName,
-        target_class: adm.targetClass,
-        guardian_name: adm.guardianName,
-        phone: adm.phone,
-        email: adm.email,
-        notes: adm.notes,
-        document_key: adm.documentKey ?? null,
-        status: adm.status,
-      });
-    }
+    const admissionRows = (normalizedRecords as unknown as AdmissionRecord[]).map((adm) => ({
+      id: adm.id,
+      school_id: schoolId,
+      applicant_name: adm.applicantName,
+      target_class: adm.targetClass,
+      guardian_name: adm.guardianName,
+      phone: adm.phone,
+      email: adm.email,
+      notes: adm.notes,
+      document_key: adm.documentKey ?? null,
+      status: adm.status,
+    }));
+    await supabase.from('admission_enquiries').upsert(admissionRows);
   }
 
-  return NextResponse.json({ ok: true, count: body.records.length });
+  return NextResponse.json(
+    { ok: true, count: normalizedRecords.length },
+    {
+      headers: {
+        'Server-Timing': `db;dur=${Date.now() - dbStart}`,
+      },
+    }
+  );
 }
 
 export async function POST(request: Request) {
@@ -435,38 +469,39 @@ export async function POST(request: Request) {
     const a = body.audit;
     const id = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const now = new Date().toISOString();
-    const { error } = await supabase.from('audit_logs').insert({
-      id,
-      school_id: schoolId,
-      actor_uid: authCheck.user.internalUserId,
-      actor_name: String(authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff').slice(0, 120),
-      actor_role: authCheck.user.role,
-      action: String(a.action || 'ACTION').slice(0, 80),
-      entity_type: String(a.entityType || 'app').slice(0, 60),
-      entity_id: String(a.entityId || '').slice(0, 80),
-      reason: String(a.reason || '').slice(0, 300),
-    });
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-    await supabase.from('erp_records').upsert(
-      {
-        school_id: schoolId,
-        collection: 'audit_logs',
+    const [{ error }] = await Promise.all([
+      supabase.from('audit_logs').insert({
         id,
-        data: {
+        school_id: schoolId,
+        actor_uid: authCheck.user.internalUserId,
+        actor_name: String(authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff').slice(0, 120),
+        actor_role: authCheck.user.role,
+        action: String(a.action || 'ACTION').slice(0, 80),
+        entity_type: String(a.entityType || 'app').slice(0, 60),
+        entity_id: String(a.entityId || '').slice(0, 80),
+        reason: String(a.reason || '').slice(0, 300),
+      }),
+      supabase.from('erp_records').upsert(
+        {
+          school_id: schoolId,
+          collection: 'audit_logs',
           id,
-          actorName: authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff',
-          actorRole: authCheck.user.role,
-          action: a.action || 'ACTION',
-          entityType: a.entityType || 'app',
-          entityId: a.entityId || '',
-          reason: a.reason || '',
-          createdAt: now.slice(0, 16).replace('T', ' '),
+          data: {
+            id,
+            actorName: authCheck.user.displayName || authCheck.user.email || a.actorName || 'Staff',
+            actorRole: authCheck.user.role,
+            action: a.action || 'ACTION',
+            entityType: a.entityType || 'app',
+            entityId: a.entityId || '',
+            reason: a.reason || '',
+            createdAt: now.slice(0, 16).replace('T', ' '),
+          },
+          updated_at: now,
         },
-        updated_at: now,
-      },
-      { onConflict: 'school_id,collection,id' }
-    );
+        { onConflict: 'school_id,collection,id' }
+      ),
+    ]);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true, id });
   }
 

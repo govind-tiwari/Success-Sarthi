@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, RotateCcw, Sparkles, Upload } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
 import { compressPassportPhotoToDataUrl, formatStudentId } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
@@ -37,7 +37,8 @@ export const CloudStorageSettings: React.FC<Props> = ({
   onResetDemoData,
 }) => {
   const [infra, setInfra] = useState<InfraStatus | null>(null);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
@@ -50,12 +51,16 @@ export const CloudStorageSettings: React.FC<Props> = ({
   const previewStudentId = formatStudentId(settings, settings.studentIdNextSeq);
 
   const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
     setSavedNotice(null);
     try {
       await onSaveSettings(settings);
-      setSavedNotice(`Settings saved to ${backendDisplayName}.`);
+      setSavedNotice({ tone: 'ok', text: `Settings saved to ${backendDisplayName}.` });
     } catch (err) {
-      setSavedNotice(err instanceof Error ? err.message : 'Unable to save settings.');
+      setSavedNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to save settings.' });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -204,7 +209,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                     const dataUrl = await compressPassportPhotoToDataUrl(file, 160, 160);
                     onUpdateSettings({ ...settings, schoolLogoUrl: dataUrl });
                   } catch {
-                    setSavedNotice('Could not read logo image file.');
+                    setSavedNotice({ tone: 'err', text: 'Could not read logo image file.' });
                   }
                   e.target.value = '';
                 }}
@@ -212,14 +217,20 @@ export const CloudStorageSettings: React.FC<Props> = ({
             </label>
             <button
               type="button"
-              onClick={handleSave}
-              className="ml-auto rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
             >
-              Save Branding & Settings
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saving ? 'Saving...' : 'Save Branding & Settings'}
             </button>
           </div>
         </div>
-        {savedNotice && <p className="text-xs text-emerald-800">{savedNotice}</p>}
+        {savedNotice && (
+          <p className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+            {savedNotice.text}
+          </p>
+        )}
       </div>
 
       {/* Database Provider Selector */}
@@ -380,13 +391,19 @@ export const CloudStorageSettings: React.FC<Props> = ({
             <span className="text-xs text-slate-500">Active DB: {backendDisplayName}</span>
             <button
               type="button"
-              onClick={handleSave}
-              className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
             >
-              Save All Settings
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saving ? 'Saving...' : 'Save All Settings'}
             </button>
           </div>
-          {savedNotice && <p className="text-xs text-emerald-800">{savedNotice}</p>}
+          {savedNotice && (
+            <p className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+              {savedNotice.text}
+            </p>
+          )}
         </div>
 
         <div className="lg:col-span-5 space-y-4">
@@ -412,7 +429,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                       onClick={async () => {
                         await onResetDemoData();
                         setConfirmReset(false);
-                        setSavedNotice('Local demo data restored to initial seed.');
+                        setSavedNotice({ tone: 'ok', text: 'Local demo data restored to initial seed.' });
                       }}
                       className="rounded-md bg-rose-700 px-3 py-2 font-medium text-white cursor-pointer"
                     >

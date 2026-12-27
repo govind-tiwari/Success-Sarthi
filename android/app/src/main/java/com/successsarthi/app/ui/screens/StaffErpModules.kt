@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +79,7 @@ import com.successsarthi.app.ui.theme.SarthiColors
 fun NfcAttendanceModule(
     snapshot: ErpSnapshot,
     lastScannedCode: String?,
+    isProcessingTap: Boolean = false,
     isProduction: Boolean = false,
     onOpenReaderMode: () -> Unit = {},
     onOpenVirtualCard: () -> Unit = {},
@@ -132,9 +134,18 @@ fun NfcAttendanceModule(
                 )
                 Button(
                     onClick = { onRecordTap(manualCode, "tap_in") },
+                    enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Submit Tap") }
+                ) {
+                    if (isProcessingTap) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Processing...")
+                    } else {
+                        Text("Submit Tap")
+                    }
+                }
             }
         }
 
@@ -175,8 +186,9 @@ fun NfcAttendanceModule(
 @Composable
 fun BillingModule(
     snapshot: ErpSnapshot,
+    isSaving: Boolean = false,
     canWrite: Boolean,
-    onCreateBill: (StudentRecord, label: String, amount: Double, mode: String) -> Unit,
+    onCreateBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
@@ -221,12 +233,22 @@ fun BillingModule(
                     }
                     Button(
                         onClick = {
-                            onCreateBill(selectedStudent, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode)
-                            amountText = ""
+                            onCreateBill(selectedStudent, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode) { ok ->
+                                if (ok) amountText = ""
+                            }
                         },
+                        enabled = !isSaving && (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && billLabel.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("Record Paid Receipt") }
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Saving Receipt...")
+                        } else {
+                            Text("Record Paid Receipt")
+                        }
+                    }
                 }
             }
         }
@@ -264,14 +286,17 @@ fun BillingModule(
 @Composable
 fun AcademicsModule(
     snapshot: ErpSnapshot,
+    busyKeys: Set<String> = emptySet(),
     schoolId: String,
     currentUserEmail: String?,
     currentUserName: String?,
     currentUserRole: String?,
     canWrite: Boolean,
-    onPublish: (kind: String, className: String, section: String, subject: String, title: String, slot: String) -> Unit,
-    onSubmitMarks: (SubmitMarksRequest) -> Unit,
+    onPublish: (kind: String, className: String, section: String, subject: String, title: String, slot: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSubmitMarks: (SubmitMarksRequest, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val isSubmittingMarks = "marks_submit" in busyKeys
+    val isPublishingAcademic = "academic_publish" in busyKeys
     var subTab by remember { mutableIntStateOf(if (canWrite) 0 else 1) }
 
     val linkedTeacher = remember(snapshot.staff, currentUserEmail, currentUserName) {
@@ -472,12 +497,21 @@ fun AcademicsModule(
                                         notifyClassTeacher = notifyClassTeacher,
                                         entries = entries,
                                     )
-                                )
+                                ) { ok ->
+                                    if (ok) scoreDrafts.clear()
+                                }
                             },
+                            enabled = !isSubmittingMarks,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                         ) {
-                            Text("Submit Marks & Notify")
+                            if (isSubmittingMarks) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Submitting Marks...")
+                            } else {
+                                Text("Submit Marks & Notify")
+                            }
                         }
                     }
                 }
@@ -514,12 +548,25 @@ fun AcademicsModule(
                             onClick = {
                                 val cls = pubClassKey.substringBeforeLast('-')
                                 val sec = pubClassKey.substringAfterLast('-', DEFAULT_SECTIONS.first())
-                                onPublish(kind, cls, sec, pubSubject, title, slot)
-                                title = ""; slot = ""
+                                onPublish(kind, cls, sec, pubSubject, title, slot) { ok ->
+                                    if (ok) {
+                                        title = ""
+                                        slot = ""
+                                    }
+                                }
                             },
+                            enabled = !isPublishingAcademic && title.isNotBlank() && pubSubject.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text("Publish to Class") }
+                        ) {
+                            if (isPublishingAcademic) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Publishing...")
+                            } else {
+                                Text("Publish to Class")
+                            }
+                        }
                     }
                 }
             }
@@ -547,9 +594,10 @@ fun AcademicsModule(
 @Composable
 fun NoticesModule(
     snapshot: ErpSnapshot,
+    isPublishing: Boolean = false,
     currentUserName: String?,
     canWrite: Boolean,
-    onPublish: (title: String, body: String, audience: String, target: String) -> Unit,
+    onPublish: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
@@ -655,13 +703,25 @@ fun NoticesModule(
 
                     Button(
                         onClick = {
-                            onPublish(title, body, audience, targetValue)
-                            title = ""; body = ""
+                            onPublish(title, body, audience, targetValue) { ok ->
+                                if (ok) {
+                                    title = ""
+                                    body = ""
+                                }
+                            }
                         },
-                        enabled = title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()),
+                        enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("Publish Notice") }
+                    ) {
+                        if (isPublishing) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Publishing...")
+                        } else {
+                            Text("Publish Notice")
+                        }
+                    }
                 }
             }
         }
@@ -719,6 +779,7 @@ fun InventoryModule(snapshot: ErpSnapshot) {
 @Composable
 fun AdminUsersModule(
     adminConsole: AdminConsoleData?,
+    busyKeys: Set<String> = emptySet(),
     isOwner: Boolean,
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
 ) {
@@ -746,11 +807,13 @@ fun AdminUsersModule(
                         )
                     }
                     if (isOwner && u.isProtectedAdmin != true) {
+                        val isUpdatingRole = "user_role_${u.id}" in busyKeys
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(AssignableRole.entries) { r ->
                                 FilterChip(
                                     selected = u.role.equals(r.wireValue, ignoreCase = true) && u.approvalStatus == "approved",
                                     onClick = { onUpdateUserRole(u.id, r.wireValue, "approved") },
+                                    enabled = !isUpdatingRole,
                                     label = { Text(r.wireValue.replaceFirstChar { it.uppercase() }) },
                                 )
                             }
@@ -765,9 +828,10 @@ fun AdminUsersModule(
 @Composable
 fun CloudScopeSettingsModule(
     state: SarthiUiState,
+    isSaving: Boolean = false,
     settings: SchoolSettings,
     students: List<StudentRecord>,
-    onSaveSettings: (SchoolSettings) -> Unit,
+    onSaveSettings: (SchoolSettings, onResult: (Boolean) -> Unit) -> Unit,
     onPingHealth: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -889,11 +953,20 @@ fun CloudScopeSettingsModule(
                                 studentIdPrefix = prefix.trim(),
                                 r2BucketName = bucket.trim(),
                             )
-                        )
+                        ) {}
                     },
+                    enabled = !isSaving && schoolName.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Save School Branding & Settings", fontWeight = FontWeight.SemiBold) }
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Saving...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Save School Branding & Settings", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
 

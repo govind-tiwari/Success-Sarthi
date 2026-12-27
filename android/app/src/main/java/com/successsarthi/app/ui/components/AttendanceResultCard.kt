@@ -153,7 +153,7 @@ fun AttendanceResultCard(
                 )
             }
 
-            if (!result.studentName.isNullOrBlank()) {
+            if (!result.studentName.isNullOrBlank() || !result.studentLoginId.isNullOrBlank() || !result.dateKey.isNullOrBlank()) {
                 Surface(
                     color = Color.White.copy(alpha = 0.72f),
                     shape = MaterialTheme.shapes.small,
@@ -166,16 +166,23 @@ fun AttendanceResultCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = result.studentName,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = SarthiColors.Navy,
-                            )
-                            if (!result.className.isNullOrBlank()) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (!result.studentName.isNullOrBlank()) {
                                 Text(
-                                    text = result.className,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = result.studentName,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = SarthiColors.Navy,
+                                )
+                            }
+                            val metaParts = buildList {
+                                if (!result.studentLoginId.isNullOrBlank()) add("ID: ${result.studentLoginId}")
+                                if (!result.className.isNullOrBlank()) add(result.className)
+                                if (!result.dateKey.isNullOrBlank()) add("Date: ${result.dateKey}")
+                            }
+                            if (metaParts.isNotEmpty()) {
+                                Text(
+                                    text = metaParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
                                     color = SarthiColors.InkMuted,
                                 )
                             }

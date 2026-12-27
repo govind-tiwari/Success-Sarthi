@@ -67,6 +67,7 @@ data class NfcTapRequest(
 @Serializable
 data class NfcTapStudentInfo(
     val id: String = "",
+    val loginId: String = "",
     val name: String = "",
     val className: String = "",
     val personType: String = "student",
@@ -107,7 +108,9 @@ data class AttendanceProcessResult(
     val title: String,
     val message: String,
     val studentName: String? = null,
+    val studentLoginId: String? = null,
     val className: String? = null,
+    val dateKey: String? = null,
     val attendanceStatus: String? = null,
     val technology: String = "",
     val credentialType: String = "",

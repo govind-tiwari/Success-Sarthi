@@ -1057,8 +1057,11 @@ export default function App() {
           }}
           attendanceEvents={attendanceEvents}
           onRecordAttendance={(evt) => {
-            setAttendanceEvents((prev) => [evt, ...prev]);
+            setAttendanceEvents((prev) => [evt, ...prev.filter((e) => e.id !== evt.id)]);
             persistOne('attendance', evt, evt.personName);
+          }}
+          onServerAttendanceEvent={(evt) => {
+            setAttendanceEvents((prev) => [evt, ...prev.filter((e) => e.id !== evt.id)]);
           }}
           onUpdateAttendance={(evt) => {
             setAttendanceEvents((prev) => prev.map((e) => (e.id === evt.id ? evt : e)));

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +65,7 @@ import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
@@ -80,6 +82,7 @@ import java.util.Locale
 @Composable
 fun PeopleAndAdmissionsModule(
     snapshot: ErpSnapshot,
+    busyKeys: Set<String> = emptySet(),
     canWriteStudents: Boolean,
     canWriteClasses: Boolean,
     canWriteStaff: Boolean,
@@ -98,10 +101,11 @@ fun PeopleAndAdmissionsModule(
         cardStatus: String,
         photoUrl: String?,
         parentalConsent: Boolean,
+        onResult: (Boolean) -> Unit,
     ) -> Unit,
-    onUpdateStudent: (StudentRecord) -> Unit,
-    onSaveClass: (SchoolClass) -> Unit,
-    onSaveStaff: (StaffRecord) -> Unit,
+    onUpdateStudent: (StudentRecord, onResult: (Boolean) -> Unit) -> Unit,
+    onSaveClass: (SchoolClass, onResult: (Boolean) -> Unit) -> Unit,
+    onSaveStaff: (StaffRecord, onResult: (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
 ) {
     var subTab by remember { mutableIntStateOf(0) }
@@ -125,6 +129,7 @@ fun PeopleAndAdmissionsModule(
         when (subTab) {
             0 -> StudentsSubSection(
                 snapshot = snapshot,
+                busyKeys = busyKeys,
                 canWriteStudents = canWriteStudents,
                 canResetPasswords = canResetPasswords,
                 lastScannedNfcCode = lastScannedNfcCode,
@@ -135,16 +140,19 @@ fun PeopleAndAdmissionsModule(
             )
             1 -> AdmissionsSubSection(
                 snapshot = snapshot,
+                busyKeys = busyKeys,
                 canWriteStudents = canWriteStudents,
                 onUpdateAdmissionStatus = onUpdateAdmissionStatus,
             )
             2 -> ClassesSubSection(
                 snapshot = snapshot,
+                isSaving = "class_save" in busyKeys,
                 canWriteClasses = canWriteClasses,
                 onSaveClass = onSaveClass,
             )
             3 -> StaffSubSection(
                 snapshot = snapshot,
+                isSaving = "staff_save" in busyKeys,
                 canWriteStaff = canWriteStaff,
                 lastScannedNfcCode = lastScannedNfcCode,
                 readerManager = readerManager,
@@ -185,11 +193,12 @@ private fun NfcRegisterStrip(
                     activity = activity,
                     allowDevUidFallback = true,
                 ) { result ->
-                    val uid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
-                    val code = result.credential.ifBlank { uid }
+                    val rawUid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
+                    val uid = ApduProtocol.normalizeNfcIdentifier(rawUid)
+                    val code = result.credential.trim().ifBlank { uid }
                     if (uid.isNotBlank()) {
-                        onUidCaptured(uid.uppercase(Locale.US), code)
-                        statusMsg = "Captured UID: ${uid.uppercase(Locale.US)}"
+                        onUidCaptured(uid, code)
+                        statusMsg = "Captured UID: $uid"
                         readerManager.stopReaderMode(activity)
                         scanning = false
                     } else {
@@ -222,7 +231,8 @@ private fun NfcRegisterStrip(
             if (!lastScannedNfcCode.isNullOrBlank()) {
                 TextButton(
                     onClick = {
-                        onUidCaptured(lastScannedNfcCode.uppercase(Locale.US), cardCode.ifBlank { lastScannedNfcCode })
+                        val normLast = ApduProtocol.normalizeNfcIdentifier(lastScannedNfcCode)
+                        onUidCaptured(normLast, cardCode.ifBlank { normLast })
                         statusMsg = "Applied last scanned code."
                     },
                     modifier = Modifier.height(48.dp),
@@ -250,14 +260,16 @@ private fun NfcRegisterStrip(
 @Composable
 private fun StudentsSubSection(
     snapshot: ErpSnapshot,
+    busyKeys: Set<String>,
     canWriteStudents: Boolean,
     canResetPasswords: Boolean,
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
-    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean) -> Unit,
-    onUpdateStudent: (StudentRecord) -> Unit,
+    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean, (Boolean) -> Unit) -> Unit,
+    onUpdateStudent: (StudentRecord, (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
 ) {
+    val isSavingStudent = "student_save" in busyKeys
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var formOpen by remember { mutableStateOf(false) }
@@ -299,14 +311,14 @@ private fun StudentsSubSection(
     }
 
     val duplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editingStudent) {
-        val normalized = cardUid.trim().uppercase(Locale.US)
+        val normalized = ApduProtocol.normalizeNfcIdentifier(cardUid)
         if (normalized.isBlank()) null
         else {
             snapshot.students.firstOrNull {
-                it.id != editingStudent?.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                it.id != editingStudent?.id && ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalized
             }?.let { "${it.name} (${it.loginId})" }
                 ?: snapshot.staff.firstOrNull {
-                    it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                    ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalized
                 }?.let { "Staff: ${it.name}" }
         }
     }
@@ -500,6 +512,7 @@ private fun StudentsSubSection(
                         Button(
                             onClick = {
                                 val editing = editingStudent
+                                val normUid = ApduProtocol.normalizeNfcIdentifier(cardUid)
                                 if (editing != null) {
                                     onUpdateStudent(
                                         editing.copy(
@@ -509,23 +522,40 @@ private fun StudentsSubSection(
                                             guardianName = guardian.trim(),
                                             guardianPhone = phone.trim(),
                                             cardCode = cardCode.trim(),
-                                            cardUid = cardUid.trim().uppercase(Locale.US).ifBlank { null },
+                                            cardUid = normUid.ifBlank { null },
                                             cardStatus = cardStatus,
                                             photoUrl = photoUrl,
                                             parentalConsent = parentalConsent,
                                         )
-                                    )
+                                    ) { ok ->
+                                        if (ok) {
+                                            resetForm()
+                                            formOpen = false
+                                        }
+                                    }
                                 } else {
-                                    onAddStudent(name, className, section, guardian, phone, cardCode, cardUid, cardStatus, photoUrl, parentalConsent)
+                                    onAddStudent(
+                                        name, className, section, guardian, phone,
+                                        cardCode, normUid, cardStatus, photoUrl, parentalConsent
+                                    ) { ok ->
+                                        if (ok) {
+                                            resetForm()
+                                            formOpen = false
+                                        }
+                                    }
                                 }
-                                resetForm()
-                                formOpen = false
                             },
-                            enabled = duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() && phone.isNotBlank(),
+                            enabled = !isSavingStudent && duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() && phone.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                         ) {
-                            Text(if (editingStudent != null) "Save Student Changes" else "Allocate ID & Save Student")
+                            if (isSavingStudent) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (editingStudent != null) "Saving..." else "Adding Student...")
+                            } else {
+                                Text(if (editingStudent != null) "Save Student Changes" else "Allocate ID & Save Student")
+                            }
                         }
                     }
                 }
@@ -590,8 +620,17 @@ private fun StudentsSubSection(
                         }
                     }
                     if (canResetPasswords) {
-                        OutlinedButton(onClick = { onResetStudentPassword(stu) }, modifier = Modifier.height(48.dp)) {
-                            Text("Reset PW")
+                        val isResetting = "reset_pw_${stu.id}" in busyKeys
+                        OutlinedButton(
+                            onClick = { onResetStudentPassword(stu) },
+                            enabled = !isResetting,
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            if (isResetting) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                            } else {
+                                Text("Reset PW")
+                            }
                         }
                     }
                 }
@@ -604,6 +643,7 @@ private fun StudentsSubSection(
 @Composable
 private fun AdmissionsSubSection(
     snapshot: ErpSnapshot,
+    busyKeys: Set<String>,
     canWriteStudents: Boolean,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
 ) {
@@ -635,9 +675,18 @@ private fun AdmissionsSubSection(
                             )
                         }
                         if (canWriteStudents && adm.status == "pending") {
+                            val isUpdating = "admission_${adm.id}" in busyKeys
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "approved") }, modifier = Modifier.height(48.dp)) { Text("Approve") }
-                                OutlinedButton(onClick = { onUpdateAdmissionStatus(adm, "rejected") }, modifier = Modifier.height(48.dp)) { Text("Reject") }
+                                OutlinedButton(
+                                    onClick = { onUpdateAdmissionStatus(adm, "approved") },
+                                    enabled = !isUpdating,
+                                    modifier = Modifier.height(48.dp),
+                                ) { Text(if (isUpdating) "Saving..." else "Approve") }
+                                OutlinedButton(
+                                    onClick = { onUpdateAdmissionStatus(adm, "rejected") },
+                                    enabled = !isUpdating,
+                                    modifier = Modifier.height(48.dp),
+                                ) { Text("Reject") }
                             }
                         }
                         HorizontalDivider(color = SarthiColors.Border)
@@ -651,8 +700,9 @@ private fun AdmissionsSubSection(
 @Composable
 private fun ClassesSubSection(
     snapshot: ErpSnapshot,
+    isSaving: Boolean,
     canWriteClasses: Boolean,
-    onSaveClass: (SchoolClass) -> Unit,
+    onSaveClass: (SchoolClass, (Boolean) -> Unit) -> Unit,
 ) {
     var editing by remember { mutableStateOf<SchoolClass?>(null) }
     var formOpen by remember { mutableStateOf(false) }
@@ -730,13 +780,25 @@ private fun ClassesSubSection(
                                         teacherName = t?.name.orEmpty(),
                                         monthlyFee = monthlyFee.toDoubleOrNull() ?: 0.0,
                                     )
-                                )
-                                formOpen = false; editing = null
+                                ) { ok ->
+                                    if (ok) {
+                                        formOpen = false
+                                        editing = null
+                                    }
+                                }
                             },
-                            enabled = name.isNotBlank(),
+                            enabled = !isSaving && name.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text(if (editing != null) "Save Class" else "Create Class") }
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Saving...")
+                            } else {
+                                Text(if (editing != null) "Save Class" else "Create Class")
+                            }
+                        }
                     }
                 }
             }
@@ -777,10 +839,11 @@ private fun ClassesSubSection(
 @Composable
 private fun StaffSubSection(
     snapshot: ErpSnapshot,
+    isSaving: Boolean,
     canWriteStaff: Boolean,
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
-    onSaveStaff: (StaffRecord) -> Unit,
+    onSaveStaff: (StaffRecord, (Boolean) -> Unit) -> Unit,
 ) {
     var formOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<StaffRecord?>(null) }
@@ -798,14 +861,14 @@ private fun StaffSubSection(
         snapshot.classes.map { "${it.name}-${it.section}" }.distinct().ifEmpty { listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") }
     }
     val staffDuplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editing) {
-        val normalized = cardUid.trim().uppercase(Locale.US)
+        val normalized = ApduProtocol.normalizeNfcIdentifier(cardUid)
         if (normalized.isBlank()) null
         else {
             snapshot.students.firstOrNull {
-                it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalized
             }?.let { "Student: ${it.name} (${it.loginId})" }
                 ?: snapshot.staff.firstOrNull {
-                    it.id != editing?.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                    it.id != editing?.id && ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalized
                 }?.let { "Staff: ${it.name}" }
         }
     }
@@ -920,6 +983,7 @@ private fun StaffSubSection(
                         )
                         Button(
                             onClick = {
+                                val normUid = ApduProtocol.normalizeNfcIdentifier(cardUid)
                                 onSaveStaff(
                                     (editing ?: StaffRecord()).copy(
                                         name = name.trim(),
@@ -927,17 +991,29 @@ private fun StaffSubSection(
                                         role = role,
                                         phone = phone.trim(),
                                         cardCode = cardCode.trim(),
-                                        cardUid = cardUid.trim().uppercase(Locale.US).ifBlank { null },
+                                        cardUid = normUid.ifBlank { null },
                                         assignedClasses = selectedClasses,
                                         assignedSubjects = selectedSubjects,
                                     )
-                                )
-                                formOpen = false; editing = null
+                                ) { ok ->
+                                    if (ok) {
+                                        formOpen = false
+                                        editing = null
+                                    }
+                                }
                             },
-                            enabled = name.isNotBlank() && staffDuplicateOwner == null,
+                            enabled = !isSaving && name.isNotBlank() && staffDuplicateOwner == null,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
-                        ) { Text(if (editing != null) "Save Staff Changes" else "Save Staff Member") }
+                        ) {
+                            if (isSaving) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Saving...")
+                            } else {
+                                Text(if (editing != null) "Save Staff Changes" else "Save Staff Member")
+                            }
+                        }
                     }
                 }
             }

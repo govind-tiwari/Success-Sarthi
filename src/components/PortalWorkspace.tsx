@@ -108,6 +108,7 @@ interface Props {
   onDeleteReader: (id: string) => void;
   attendanceEvents: AttendanceEvent[];
   onRecordAttendance: (evt: AttendanceEvent) => void;
+  onServerAttendanceEvent?: (evt: AttendanceEvent) => void;
   onUpdateAttendance: (evt: AttendanceEvent) => void;
   onDeleteAttendance: (id: string) => void;
   inventory: InventoryItem[];
@@ -176,7 +177,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   const isParentView = normalizeRole(effectiveRole) === 'parent';
 
   const myStudent = props.students[0];
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const todayPresent = new Set(
     props.attendanceEvents.filter((e) => e.dateKey === todayStr && e.eventType === 'tap_in').map((e) => e.personId)
   ).size;
@@ -524,6 +525,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
           {currentModule === 'attendance' && (
             <NfcAttendanceModule
+              schoolId={props.settings.schoolId}
+              backendKind={props.backendKind}
               students={props.students}
               staff={props.staff}
               readers={props.readers}
@@ -533,6 +536,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onUpdateReader={props.onUpdateReader}
               onDeleteReader={props.onDeleteReader}
               onRecordEvent={props.onRecordAttendance}
+              onServerAttendanceEvent={props.onServerAttendanceEvent}
               onUpdateEvent={props.onUpdateAttendance}
               onDeleteEvent={props.onDeleteAttendance}
               onAddAudit={props.onAddAudit}

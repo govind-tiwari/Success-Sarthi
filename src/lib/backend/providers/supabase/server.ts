@@ -2,9 +2,13 @@ import 'server-only';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { resolveAppEnvironment } from '@/lib/config/environment';
 
+let cachedAdminClient: SupabaseClient | null = null;
+let cachedAdminKey = '';
+
 /**
  * Server-only Supabase admin client using SUPABASE_SERVICE_ROLE_KEY.
  * Strictly guarded by `server-only` and blocked in Production.
+ * Reuses a singleton instance per runtime process to avoid per-request client allocation.
  */
 export function getSupabaseServerAdminClient(): SupabaseClient {
   const appEnv = resolveAppEnvironment();
@@ -20,10 +24,17 @@ export function getSupabaseServerAdminClient(): SupabaseClient {
       'Missing NEXT_PUBLIC_SUPABASE_URL/SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY on server for UAT.'
     );
   }
-  return createClient(url, serviceRoleKey, {
+  const cacheKey = `${url}::${serviceRoleKey}`;
+  if (cachedAdminClient && cachedAdminKey === cacheKey) {
+    return cachedAdminClient;
+  }
+  cachedAdminClient = createClient(url, serviceRoleKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
     },
   });
+  cachedAdminKey = cacheKey;
+  return cachedAdminClient;
 }
+

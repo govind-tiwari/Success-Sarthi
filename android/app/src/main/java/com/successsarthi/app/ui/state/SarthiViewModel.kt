@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.successsarthi.app.AppContainer
+import com.successsarthi.app.attendance.AttendanceOutcome
 import com.successsarthi.app.attendance.AttendanceProcessResult
 import com.successsarthi.app.attendance.AttendanceSessionOption
 import com.successsarthi.app.config.AppEnvironmentConfig
@@ -33,6 +34,7 @@ import com.successsarthi.app.data.session.StoredStaffSession
 import com.successsarthi.app.data.session.StoredStudentSession
 import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
 import com.successsarthi.app.nfc.models.CardReadResult
+import com.successsarthi.app.nfc.protocol.ApduProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,11 +97,15 @@ data class SarthiUiState(
     val availableSessions: List<AttendanceSessionOption> = emptyList(),
     val selectedSessionId: String = "",
     val nfcProcessingTap: Boolean = false,
+    val isSyncingOffline: Boolean = false,
+    val busyKeys: Set<String> = emptySet(),
     val offlineQueueEnabled: Boolean = true,
     val pendingOfflineTapsCount: Int = 0,
     val lastAttendanceResult: AttendanceProcessResult? = null,
     val nfcScanHistory: List<AttendanceProcessResult> = emptyList(),
-)
+) {
+    fun isBusy(key: String): Boolean = key in busyKeys
+}
 
 class SarthiViewModel(
     private val container: AppContainer,
@@ -643,20 +649,29 @@ class SarthiViewModel(
         _uiState.update { it.copy(offlineQueueEnabled = enabled) }
     }
 
+    private fun setBusy(key: String, busy: Boolean) {
+        _uiState.update { current ->
+            current.copy(busyKeys = if (busy) current.busyKeys + key else current.busyKeys - key)
+        }
+    }
+
     fun processNfcCardRead(cardResult: CardReadResult) {
         val state = _uiState.value
         val staff = state.staffSession ?: return
+        if (state.nfcProcessingTap) return
         val reader = state.availableReaders.find { it.id == state.selectedReaderId }
             ?: state.availableReaders.firstOrNull()
         val session = state.availableSessions.find { it.id == state.selectedSessionId }
             ?: state.availableSessions.firstOrNull()
 
         viewModelScope.launch {
+            val scannedDisplay = cardResult.credential.ifBlank { cardResult.rawUidHex }
             _uiState.update {
                 it.copy(
                     nfcProcessingTap = true,
-                    lastScannedNfcCode = cardResult.credential.ifBlank { cardResult.rawUidHex },
+                    lastScannedNfcCode = ApduProtocol.normalizeNfcIdentifier(scannedDisplay).ifBlank { scannedDisplay },
                     errorMessage = null,
+                    statusMessage = null,
                 )
             }
             val token = maybeRefreshStaffToken(staff).idToken
@@ -669,34 +684,81 @@ class SarthiViewModel(
             )
             val pendingCount = attendanceProcessor.getPendingQueue().size
             _uiState.update { current ->
+                val updatedSnapshot = if (result.outcome == AttendanceOutcome.MARKED && current.erpSnapshot != null) {
+                    val eventType = if (result.attendanceStatus.equals("TAP_OUT", ignoreCase = true)) "tap_out" else "tap_in"
+                    val newEvent = AttendanceEvent(
+                        id = result.clientEventId.ifBlank { "evt_${result.timestampMs}" },
+                        schoolId = current.envConfig.schoolId,
+                        cardCode = result.credentialPreview,
+                        readerId = reader?.id.orEmpty(),
+                        personId = result.studentLoginId.orEmpty(),
+                        personName = result.studentName.orEmpty(),
+                        personType = "student",
+                        eventType = eventType,
+                        timestampMs = result.timestampMs,
+                        dateKey = result.dateKey.orEmpty(),
+                        offlineSynced = true,
+                        credentialType = result.credentialType,
+                        technology = result.technology,
+                        sessionId = session?.id,
+                        attendanceStatus = result.attendanceStatus,
+                    )
+                    val existing = current.erpSnapshot.attendance
+                    val alreadyListed = existing.any {
+                        it.id == newEvent.id || (
+                            newEvent.dateKey.isNotBlank() &&
+                                it.dateKey == newEvent.dateKey &&
+                                it.personName.equals(newEvent.personName, ignoreCase = true) &&
+                                it.eventType == newEvent.eventType
+                            )
+                    }
+                    val nextAttendance = if (alreadyListed) existing else listOf(newEvent) + existing
+                    current.erpSnapshot.copy(attendance = nextAttendance)
+                } else {
+                    current.erpSnapshot
+                }
                 current.copy(
                     nfcProcessingTap = false,
                     lastAttendanceResult = result,
                     nfcScanHistory = (listOf(result) + current.nfcScanHistory).take(50),
                     pendingOfflineTapsCount = pendingCount,
+                    erpSnapshot = updatedSnapshot,
                 )
             }
         }
     }
 
     fun syncPendingNfcQueue() {
-        val staff = _uiState.value.staffSession ?: return
+        val state = _uiState.value
+        val staff = state.staffSession ?: return
+        if (state.isSyncingOffline) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingOffline = true, errorMessage = null) }
             try {
                 val token = maybeRefreshStaffToken(staff).idToken
                 val (syncedCount, results) = attendanceProcessor.syncPendingQueue(token)
                 val remaining = attendanceProcessor.getPendingQueue().size
                 _uiState.update { current ->
                     current.copy(
+                        isSyncingOffline = false,
                         pendingOfflineTapsCount = remaining,
                         lastAttendanceResult = results.firstOrNull() ?: current.lastAttendanceResult,
                         nfcScanHistory = (results + current.nfcScanHistory).take(50),
-                        statusMessage = "Synchronized $syncedCount offline tap event(s).",
+                        statusMessage = if (remaining > 0) {
+                            "Synced $syncedCount tap(s). $remaining tap(s) remain queued for retry."
+                        } else {
+                            "Synchronized $syncedCount offline tap event(s)."
+                        },
                     )
                 }
                 loadNfcReaderConfig()
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "Offline sync failed.") }
+                _uiState.update {
+                    it.copy(
+                        isSyncingOffline = false,
+                        errorMessage = e.message ?: "Offline sync failed.",
+                    )
+                }
             }
         }
     }
@@ -755,20 +817,27 @@ class SarthiViewModel(
     fun updateAdmissionStatus(admission: AdmissionRecord, newStatus: String) {
         val session = _uiState.value.staffSession ?: return
         val snapshot = _uiState.value.erpSnapshot ?: return
+        val busyKey = "admission_${admission.id}"
+        if (_uiState.value.isBusy(busyKey)) return
         val updated = admission.copy(status = newStatus)
         viewModelScope.launch {
+            setBusy(busyKey, true)
             try {
                 repo.upsertRecords(session.idToken, "admissions", listOf(updated), AdmissionRecord.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(
-                            admissions = snapshot.admissions.map { a -> if (a.id == updated.id) updated else a }
+                        erpSnapshot = currentSnapshot.copy(
+                            admissions = currentSnapshot.admissions.map { a -> if (a.id == updated.id) updated else a }
                         ),
                         statusMessage = "${admission.applicantName} marked $newStatus.",
+                        errorMessage = null,
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update admission.") }
+            } finally {
+                setBusy(busyKey, false)
             }
         }
     }
@@ -784,27 +853,37 @@ class SarthiViewModel(
         cardStatus: String = "active",
         photoUrl: String? = null,
         parentalConsent: Boolean = false,
+        onResult: (Boolean) -> Unit = {},
     ) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("student_save")) return
         if (name.isBlank() || guardianName.isBlank() || guardianPhone.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and phone.") }
+            onResult(false)
             return
         }
-        val normalizedUid = cardUid.trim().uppercase(Locale.US)
+        val normalizedUid = ApduProtocol.normalizeNfcIdentifier(cardUid)
         if (normalizedUid.isNotBlank()) {
-            val dupStudent = snapshot.students.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
-            val dupStaff = snapshot.staff.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            val dupStudent = snapshot.students.firstOrNull {
+                ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
+            }
+            val dupStaff = snapshot.staff.firstOrNull {
+                ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
+            }
             if (dupStudent != null || dupStaff != null) {
                 val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
                 _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                onResult(false)
                 return
             }
         }
         viewModelScope.launch {
+            setBusy("student_save", true)
             try {
                 val allocated = repo.allocateNextStudentId(session.idToken, snapshot.settings)
                 val studentId = allocated.studentId.ifBlank { "SS-${System.currentTimeMillis() % 10000}" }
+                val cleanedCardCode = cardCode.trim().ifBlank { "NFC-${System.currentTimeMillis() % 100000}" }
                 val student = StudentRecord(
                     id = "stu_${System.currentTimeMillis()}",
                     schoolId = _uiState.value.envConfig.schoolId,
@@ -813,7 +892,7 @@ class SarthiViewModel(
                     className = className.trim().ifBlank { "Grade 1" },
                     section = section.trim().ifBlank { "A" },
                     rollNo = "${snapshot.students.size + 1}",
-                    cardCode = cardCode.trim().ifBlank { "NFC-${System.currentTimeMillis() % 100000}" },
+                    cardCode = cleanedCardCode,
                     cardUid = normalizedUid.ifBlank { null },
                     cardStatus = cardStatus.ifBlank { "active" },
                     photoUrl = photoUrl?.takeIf { it.isNotBlank() },
@@ -826,58 +905,77 @@ class SarthiViewModel(
                 )
                 repo.upsertRecords(session.idToken, "students", listOf(student), StudentRecord.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(
-                            students = listOf(student) + snapshot.students,
-                            settings = snapshot.settings.copy(studentIdNextSeq = allocated.nextSeq),
+                        erpSnapshot = currentSnapshot.copy(
+                            students = listOf(student) + currentSnapshot.students,
+                            settings = currentSnapshot.settings.copy(studentIdNextSeq = allocated.nextSeq),
                         ),
                         statusMessage = "Student added with ID $studentId (default password: password).",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to add student.") }
+                onResult(false)
+            } finally {
+                setBusy("student_save", false)
             }
         }
     }
 
-    fun updateStudent(student: StudentRecord) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
-        val normalizedUid = student.cardUid?.trim()?.uppercase(Locale.US).orEmpty()
+    fun updateStudent(student: StudentRecord, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("student_save")) return
+        val normalizedUid = ApduProtocol.normalizeNfcIdentifier(student.cardUid)
         if (normalizedUid.isNotBlank()) {
             val dupStudent = snapshot.students.firstOrNull {
-                it.id != student.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid
+                it.id != student.id && ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
             }
-            val dupStaff = snapshot.staff.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            val dupStaff = snapshot.staff.firstOrNull {
+                ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
+            }
             if (dupStudent != null || dupStaff != null) {
                 val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
                 _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                onResult(false)
                 return
             }
         }
         val cleaned = student.copy(cardUid = normalizedUid.ifBlank { null })
         viewModelScope.launch {
+            setBusy("student_save", true)
             try {
                 repo.upsertRecords(session.idToken, "students", listOf(cleaned), StudentRecord.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(
-                            students = snapshot.students.map { s -> if (s.id == cleaned.id) cleaned else s }
+                        erpSnapshot = currentSnapshot.copy(
+                            students = currentSnapshot.students.map { s -> if (s.id == cleaned.id) cleaned else s }
                         ),
                         statusMessage = "Updated ${cleaned.name}.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update student.") }
+                onResult(false)
+            } finally {
+                setBusy("student_save", false)
             }
         }
     }
 
-    fun saveSchoolClass(schoolClass: SchoolClass) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun saveSchoolClass(schoolClass: SchoolClass, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("class_save")) return
         if (schoolClass.name.isBlank() || schoolClass.section.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Class name and section are required.") }
+            onResult(false)
             return
         }
         val record = schoolClass.copy(
@@ -885,41 +983,53 @@ class SarthiViewModel(
             schoolId = _uiState.value.envConfig.schoolId,
         )
         viewModelScope.launch {
+            setBusy("class_save", true)
             try {
                 repo.upsertRecords(session.idToken, "classes", listOf(record), SchoolClass.serializer())
-                val updatedList = if (snapshot.classes.any { it.id == record.id }) {
-                    snapshot.classes.map { if (it.id == record.id) record else it }
-                } else {
-                    listOf(record) + snapshot.classes
-                }
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val updatedList = if (currentSnapshot.classes.any { c -> c.id == record.id }) {
+                        currentSnapshot.classes.map { c -> if (c.id == record.id) record else c }
+                    } else {
+                        listOf(record) + currentSnapshot.classes
+                    }
                     it.copy(
-                        erpSnapshot = snapshot.copy(classes = updatedList),
+                        erpSnapshot = currentSnapshot.copy(classes = updatedList),
                         statusMessage = "Saved class ${record.name}-${record.section}.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save class.") }
+                onResult(false)
+            } finally {
+                setBusy("class_save", false)
             }
         }
     }
 
-    fun saveStaffMember(staff: StaffRecord) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun saveStaffMember(staff: StaffRecord, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("staff_save")) return
         if (staff.name.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Staff name is required.") }
+            onResult(false)
             return
         }
-        val normalizedUid = staff.cardUid?.trim()?.uppercase(Locale.US).orEmpty()
+        val normalizedUid = ApduProtocol.normalizeNfcIdentifier(staff.cardUid)
         if (normalizedUid.isNotBlank()) {
-            val dupStudent = snapshot.students.firstOrNull { it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid }
+            val dupStudent = snapshot.students.firstOrNull {
+                ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
+            }
             val dupStaff = snapshot.staff.firstOrNull {
-                it.id != staff.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalizedUid
+                it.id != staff.id && ApduProtocol.normalizeNfcIdentifier(it.cardUid) == normalizedUid
             }
             if (dupStudent != null || dupStaff != null) {
                 val owner = dupStudent?.name ?: dupStaff?.name ?: "another user"
                 _uiState.update { it.copy(errorMessage = "NFC UID $normalizedUid is already mapped to $owner.") }
+                onResult(false)
                 return
             }
         }
@@ -930,63 +1040,80 @@ class SarthiViewModel(
             cardUid = normalizedUid.ifBlank { null },
         )
         viewModelScope.launch {
+            setBusy("staff_save", true)
             try {
                 repo.upsertRecords(session.idToken, "staff", listOf(record), StaffRecord.serializer())
-                val updatedList = if (snapshot.staff.any { it.id == record.id }) {
-                    snapshot.staff.map { if (it.id == record.id) record else it }
-                } else {
-                    listOf(record) + snapshot.staff
-                }
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val updatedList = if (currentSnapshot.staff.any { s -> s.id == record.id }) {
+                        currentSnapshot.staff.map { s -> if (s.id == record.id) record else s }
+                    } else {
+                        listOf(record) + currentSnapshot.staff
+                    }
                     it.copy(
-                        erpSnapshot = snapshot.copy(staff = updatedList),
+                        erpSnapshot = currentSnapshot.copy(staff = updatedList),
                         statusMessage = "Saved staff member ${record.name}.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save staff member.") }
+                onResult(false)
+            } finally {
+                setBusy("staff_save", false)
             }
         }
     }
 
-    fun submitExamMarks(request: SubmitMarksRequest) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun submitExamMarks(request: SubmitMarksRequest, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("marks_submit")) return
         if (request.entries.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "Enter at least one student mark.") }
+            onResult(false)
             return
         }
         viewModelScope.launch {
+            setBusy("marks_submit", true)
             try {
                 val resp = repo.submitExamMarks(session.idToken, request)
                 val updatedMap = resp.updatedStudents.associateBy { it.id }
-                val mergedStudents = if (updatedMap.isNotEmpty()) {
-                    snapshot.students.map { updatedMap[it.id] ?: it }
-                } else {
-                    snapshot.students
-                }
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val mergedStudents = if (updatedMap.isNotEmpty()) {
+                        currentSnapshot.students.map { s -> updatedMap[s.id] ?: s }
+                    } else {
+                        currentSnapshot.students
+                    }
                     it.copy(
-                        erpSnapshot = snapshot.copy(
+                        erpSnapshot = currentSnapshot.copy(
                             students = mergedStudents,
-                            notices = resp.createdNotices + snapshot.notices,
-                            audit_logs = listOfNotNull(resp.auditEntry) + snapshot.audit_logs,
+                            notices = resp.createdNotices + currentSnapshot.notices,
+                            audit_logs = listOfNotNull(resp.auditEntry) + currentSnapshot.audit_logs,
                         ),
                         statusMessage = "Submitted ${resp.updatedCount} mark(s) for ${request.subject} (${request.examName}). Notified ${resp.notifiedCount} student(s).",
                         errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to submit marks.") }
+                onResult(false)
+            } finally {
+                setBusy("marks_submit", false)
             }
         }
     }
 
-    fun upsertContentItem(item: PublicContentItem) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun upsertContentItem(item: PublicContentItem, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("cms_save")) return
         if (item.title.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Content title is required.") }
+            onResult(false)
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -996,22 +1123,29 @@ class SarthiViewModel(
             updatedAt = today,
         )
         viewModelScope.launch {
+            setBusy("cms_save", true)
             try {
                 repo.upsertRecords(session.idToken, "content", listOf(record), PublicContentItem.serializer())
-                val updated = if (snapshot.content.any { it.id == record.id }) {
-                    snapshot.content.map { if (it.id == record.id) record else it }
-                } else {
-                    listOf(record) + snapshot.content
-                }
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val updated = if (currentSnapshot.content.any { c -> c.id == record.id }) {
+                        currentSnapshot.content.map { c -> if (c.id == record.id) record else c }
+                    } else {
+                        listOf(record) + currentSnapshot.content
+                    }
                     it.copy(
-                        erpSnapshot = snapshot.copy(content = updated),
+                        erpSnapshot = currentSnapshot.copy(content = updated),
                         publicContent = updated,
                         statusMessage = "Saved website item '${record.title}'.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save website content.") }
+                onResult(false)
+            } finally {
+                setBusy("cms_save", false)
             }
         }
     }
@@ -1019,44 +1153,65 @@ class SarthiViewModel(
     fun deleteContentItem(id: String) {
         val session = _uiState.value.staffSession ?: return
         val snapshot = _uiState.value.erpSnapshot ?: return
+        val busyKey = "cms_del_$id"
+        if (_uiState.value.isBusy(busyKey)) return
         viewModelScope.launch {
+            setBusy(busyKey, true)
             try {
                 repo.deleteRecord(session.idToken, "content", id)
-                val updated = snapshot.content.filterNot { it.id == id }
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val updated = currentSnapshot.content.filterNot { c -> c.id == id }
                     it.copy(
-                        erpSnapshot = snapshot.copy(content = updated),
+                        erpSnapshot = currentSnapshot.copy(content = updated),
                         publicContent = updated,
                         statusMessage = "Removed website content item.",
+                        errorMessage = null,
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to delete content item.") }
+            } finally {
+                setBusy(busyKey, false)
             }
         }
     }
 
     fun resetStudentPassword(student: StudentRecord) {
         val session = _uiState.value.staffSession ?: return
+        val busyKey = "reset_pw_${student.id}"
+        if (_uiState.value.isBusy(busyKey)) return
         viewModelScope.launch {
+            setBusy(busyKey, true)
             try {
                 val defaultPw = repo.resetStudentPassword(session.idToken, student.id, student.loginId)
                 _uiState.update {
                     it.copy(
-                        statusMessage = "Reset ${student.loginId} password to '$defaultPw'. Must change on next login."
+                        statusMessage = "Reset ${student.loginId} password to '$defaultPw'. Must change on next login.",
+                        errorMessage = null,
                     )
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Could not reset password.") }
+            } finally {
+                setBusy(busyKey, false)
             }
         }
     }
 
-    fun createQuickBill(student: StudentRecord, label: String, amount: Double, paymentMode: String) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun createQuickBill(
+        student: StudentRecord,
+        label: String,
+        amount: Double,
+        paymentMode: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("bill_save")) return
         if (amount <= 0.0 || label.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Enter a valid bill label and amount.") }
+            onResult(false)
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -1076,25 +1231,40 @@ class SarthiViewModel(
             createdAt = today,
         )
         viewModelScope.launch {
+            setBusy("bill_save", true)
             try {
                 repo.upsertRecords(session.idToken, "bills", listOf(bill), FeeBill.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(bills = listOf(bill) + snapshot.bills),
+                        erpSnapshot = currentSnapshot.copy(bills = listOf(bill) + currentSnapshot.bills),
                         statusMessage = "Saved receipt ${bill.billNumber}.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save bill.") }
+                onResult(false)
+            } finally {
+                setBusy("bill_save", false)
             }
         }
     }
 
-    fun publishNotice(title: String, body: String, audience: String, targetValue: String) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun publishNotice(
+        title: String,
+        body: String,
+        audience: String,
+        targetValue: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("notice_publish")) return
         if (title.isBlank() || body.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Notice title and message are required.") }
+            onResult(false)
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
@@ -1122,25 +1292,42 @@ class SarthiViewModel(
             senderRole = session.role,
         )
         viewModelScope.launch {
+            setBusy("notice_publish", true)
             try {
                 repo.upsertRecords(session.idToken, "notices", listOf(notice), NoticeRecord.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(notices = listOf(notice) + snapshot.notices),
+                        erpSnapshot = currentSnapshot.copy(notices = listOf(notice) + currentSnapshot.notices),
                         statusMessage = "Notice published.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish notice.") }
+                onResult(false)
+            } finally {
+                setBusy("notice_publish", false)
             }
         }
     }
 
-    fun publishAcademicItem(kind: String, className: String, section: String, subject: String, title: String, slot: String) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun publishAcademicItem(
+        kind: String,
+        className: String,
+        section: String,
+        subject: String,
+        title: String,
+        slot: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("academic_publish")) return
         if (title.isBlank() || subject.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Subject and title are required.") }
+            onResult(false)
             return
         }
         val item = AcademicItem(
@@ -1155,48 +1342,68 @@ class SarthiViewModel(
             published = true,
         )
         viewModelScope.launch {
+            setBusy("academic_publish", true)
             try {
                 repo.upsertRecords(session.idToken, "academics", listOf(item), AcademicItem.serializer())
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(academics = listOf(item) + snapshot.academics),
+                        erpSnapshot = currentSnapshot.copy(academics = listOf(item) + currentSnapshot.academics),
                         statusMessage = "Academic entry published.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish academic item.") }
+                onResult(false)
+            } finally {
+                setBusy("academic_publish", false)
             }
         }
     }
 
     fun updateUserRole(targetUserId: String, role: String, approvalStatus: String) {
         val session = _uiState.value.staffSession ?: return
+        val busyKey = "user_role_$targetUserId"
+        if (_uiState.value.isBusy(busyKey)) return
         viewModelScope.launch {
+            setBusy(busyKey, true)
             try {
                 repo.updateUserAccess(session.idToken, targetUserId, role, approvalStatus)
-                _uiState.update { it.copy(statusMessage = "Updated user role to $role ($approvalStatus).") }
+                _uiState.update { it.copy(statusMessage = "Updated user role to $role ($approvalStatus).", errorMessage = null) }
                 refreshStaffWorkspace(session.idToken)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Could not update user access.") }
+            } finally {
+                setBusy(busyKey, false)
             }
         }
     }
 
-    fun saveSchoolSettings(settings: SchoolSettings) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun saveSchoolSettings(settings: SchoolSettings, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("settings_save")) return
         viewModelScope.launch {
+            setBusy("settings_save", true)
             try {
                 repo.saveSettings(session.idToken, settings)
                 _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
                     it.copy(
-                        erpSnapshot = snapshot.copy(settings = settings),
+                        erpSnapshot = currentSnapshot.copy(settings = settings),
                         publicSettings = settings,
                         statusMessage = "School branding & settings saved to backend.",
+                        errorMessage = null,
                     )
                 }
+                onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save settings.") }
+                onResult(false)
+            } finally {
+                setBusy("settings_save", false)
             }
         }
     }

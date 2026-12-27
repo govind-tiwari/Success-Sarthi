@@ -16,6 +16,7 @@ interface MarkSubmissionEntry {
  * to each student plus logging a class-teacher notification/audit record.
  */
 export async function POST(request: Request) {
+  const tStart = Date.now();
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
@@ -34,7 +35,9 @@ export async function POST(request: Request) {
   } | null;
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
+  const authStart = Date.now();
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  const authMs = Date.now() - authStart;
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
   const role = normalizeRole(authCheck.user.role);
@@ -60,11 +63,13 @@ export async function POST(request: Request) {
     );
   }
 
+  const dbStart = Date.now();
   const { data: rows, error } = await supabase
     .from('erp_records')
     .select('collection, id, data')
     .eq('school_id', schoolId)
     .in('collection', ['students', 'staff', 'classes']);
+  const dbReadMs = Date.now() - dbStart;
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -222,21 +227,30 @@ export async function POST(request: Request) {
     updated_at: nowIso,
   });
 
+  const writeStart = Date.now();
   const { error: writeErr } = await supabase
     .from('erp_records')
     .upsert(upsertRows, { onConflict: 'school_id,collection,id' });
+  const dbWriteMs = Date.now() - writeStart;
 
   if (writeErr) {
     return NextResponse.json({ error: writeErr.message }, { status: 500 });
   }
 
-  return NextResponse.json({
-    ok: true,
-    updatedCount: updatedStudents.length,
-    notifiedCount: createdNotices.length,
-    classTeacherName: classTeacherLabel,
-    updatedStudents,
-    createdNotices,
-    auditEntry,
-  });
+  return NextResponse.json(
+    {
+      ok: true,
+      updatedCount: updatedStudents.length,
+      notifiedCount: createdNotices.length,
+      classTeacherName: classTeacherLabel,
+      updatedStudents,
+      createdNotices,
+      auditEntry,
+    },
+    {
+      headers: {
+        'Server-Timing': `auth;dur=${authMs}, db;dur=${dbReadMs + dbWriteMs}, total;dur=${Date.now() - tStart}`,
+      },
+    }
+  );
 }

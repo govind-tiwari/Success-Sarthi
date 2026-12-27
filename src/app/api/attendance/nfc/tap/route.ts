@@ -4,6 +4,7 @@ import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth'
 import { processNfcAttendanceTap, type NfcTapInput } from '@/lib/server/nfcAttendance';
 
 export async function POST(request: Request) {
+  const tStart = Date.now();
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
@@ -12,7 +13,9 @@ export async function POST(request: Request) {
     body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
   ).slice(0, 64);
 
+  const authStart = Date.now();
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  const authMs = Date.now() - authStart;
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
   if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, 'attendance')) {
@@ -35,7 +38,14 @@ export async function POST(request: Request) {
       actorName: authCheck.user.displayName || authCheck.user.email || 'Staff',
       actorRole: authCheck.user.role,
     });
-    return NextResponse.json(result.body, { status: result.httpStatus });
+    const totalMs = Date.now() - tStart;
+    return NextResponse.json(result.body, {
+      status: result.httpStatus,
+      headers: {
+        'Server-Timing': `auth;dur=${authMs}, db;dur=${result.dbMs}, total;dur=${totalMs}`,
+        'Cache-Control': 'no-store',
+      },
+    });
   } catch (err) {
     return NextResponse.json(
       {

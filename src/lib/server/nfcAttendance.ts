@@ -1,6 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import {
   INITIAL_CLASSES,
   INITIAL_READERS,
@@ -48,6 +49,7 @@ export interface NfcTapResponse {
   message: string;
   student?: {
     id: string;
+    loginId?: string;
     name: string;
     className: string;
     personType: 'student' | 'teacher';
@@ -65,11 +67,43 @@ export interface NfcTapResponse {
   clientEventId?: string;
 }
 
+export interface NfcStudentProjection {
+  id: string;
+  loginId?: string;
+  name: string;
+  className: string;
+  section: string;
+  cardCode?: string;
+  cardUid?: string;
+  virtualCardToken?: string;
+  cardStatus?: StudentRecord['cardStatus'];
+}
+
+export interface NfcStaffProjection {
+  id: string;
+  name: string;
+  department: string;
+  cardCode?: string;
+  cardUid?: string;
+}
+
 interface RevokedCredentialRecord {
   id: string;
   credential: string;
   reason?: string;
   revokedAt?: string;
+}
+
+export interface NfcLoadedState {
+  readers: CardReaderDevice[];
+  students: NfcStudentProjection[];
+  staff: NfcStaffProjection[];
+  attendance: AttendanceEvent[];
+  classes: SchoolClass[];
+  revocations: RevokedCredentialRecord[];
+  cutoffTime: string;
+  schoolName: string;
+  dbMs: number;
 }
 
 function normalizeCredentialType(raw: string | undefined | null): NfcCredentialType | null {
@@ -90,49 +124,172 @@ function isLateAgainstCutoff(timestampMs: number, cutoffTime: string): boolean {
   return currentMinutes > cutoffMinutes;
 }
 
-function toIstDateKey(timestampMs: number): string {
-  return new Date(timestampMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+function formatIstClock(timestampMs: number): string {
+  const istDate = new Date(timestampMs + 5.5 * 60 * 60 * 1000);
+  const hh = String(istDate.getUTCHours()).padStart(2, '0');
+  const mm = String(istDate.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} IST`;
 }
 
-export async function loadSchoolErpCollectionsForNfc(supabase: SupabaseClient, schoolId: string) {
-  const [{ data: rows, error }, { data: settingsRow }] = await Promise.all([
-    supabase
-      .from('erp_records')
-      .select('collection, id, data')
-      .eq('school_id', schoolId)
-      .in('collection', ['readers', 'students', 'staff', 'attendance', 'classes', 'nfc_revocations']),
-    supabase
-      .from('school_settings')
-      .select('school_name, cutoff_time')
-      .eq('school_id', schoolId)
-      .maybeSingle(),
-  ]);
+function matchesCredential(
+  rawCandidate: string | undefined | null,
+  rawNormalized: string,
+  compactUid: string,
+  allowCompactMatch: boolean
+): boolean {
+  if (!rawCandidate) return false;
+  const candUpper = rawCandidate.trim().toUpperCase();
+  if (!candUpper) return false;
+  if (candUpper === rawNormalized) return true;
+  if (allowCompactMatch && compactUid.length >= 4 && normalizeNfcUid(candUpper) === compactUid) {
+    return true;
+  }
+  return false;
+}
 
-  if (error) {
-    throw new Error(error.message);
+/**
+ * Loads only the minimal fields required for NFC attendance processing:
+ * - Excludes heavy Base64 student photos, marks, and achievements via JSONB projection
+ * - Scopes attendance rows to the target IST dateKey(s) (+ optional clientEventId/recent limit)
+ */
+export async function loadSchoolErpCollectionsForNfc(
+  supabase: SupabaseClient,
+  schoolId: string,
+  options?: {
+    dateKeys?: string[];
+    recentLimit?: number;
+    includeAttendance?: boolean;
+  }
+): Promise<NfcLoadedState> {
+  const startedAt = Date.now();
+  const targetDates =
+    options?.dateKeys && options.dateKeys.length > 0
+      ? Array.from(new Set(options.dateKeys))
+      : [toIstDateKey(Date.now())];
+
+  const attendanceQuery =
+    options?.includeAttendance === false
+      ? Promise.resolve({ data: [] as { data: AttendanceEvent }[], error: null })
+      : options?.recentLimit
+      ? supabase
+          .from('erp_records')
+          .select('data')
+          .eq('school_id', schoolId)
+          .eq('collection', 'attendance')
+          .order('updated_at', { ascending: false })
+          .limit(options.recentLimit)
+      : supabase
+          .from('erp_records')
+          .select('data')
+          .eq('school_id', schoolId)
+          .eq('collection', 'attendance')
+          .in('data->>dateKey', targetDates);
+
+  const [readersRes, studentsRes, staffRes, attendanceRes, classesRes, revocationsRes, settingsRes] =
+    await Promise.all([
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'readers'),
+      supabase
+        .from('erp_records')
+        .select(
+          'id, data_id:data->>id, loginId:data->>loginId, name:data->>name, className:data->>className, section:data->>section, cardCode:data->>cardCode, cardUid:data->>cardUid, virtualCardToken:data->>virtualCardToken, cardStatus:data->>cardStatus'
+        )
+        .eq('school_id', schoolId)
+        .eq('collection', 'students'),
+      supabase
+        .from('erp_records')
+        .select(
+          'id, data_id:data->>id, name:data->>name, department:data->>department, cardCode:data->>cardCode, cardUid:data->>cardUid'
+        )
+        .eq('school_id', schoolId)
+        .eq('collection', 'staff'),
+      attendanceQuery,
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'classes'),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'nfc_revocations'),
+      supabase
+        .from('school_settings')
+        .select('school_name, cutoff_time')
+        .eq('school_id', schoolId)
+        .maybeSingle(),
+    ]);
+
+  const firstError =
+    readersRes.error ||
+    studentsRes.error ||
+    staffRes.error ||
+    attendanceRes.error ||
+    classesRes.error ||
+    revocationsRes.error;
+  if (firstError) {
+    throw new Error(firstError.message);
   }
 
-  const grouped: Record<string, unknown[]> = {};
-  for (const row of rows ?? []) {
-    const key = String(row.collection);
-    if (!grouped[key]) grouped[key] = [];
-    grouped[key].push(row.data);
-  }
-
-  const pick = <T>(key: string, fallback: T[]): T[] => {
-    const list = grouped[key];
-    return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
-  };
+  const readersRaw = (readersRes.data ?? []).map((r) => r.data as CardReaderDevice);
+  const studentsProjected: NfcStudentProjection[] = (studentsRes.data ?? []).map((r) => ({
+    id: String((r as Record<string, unknown>).data_id || r.id || ''),
+    loginId: r.loginId ? String(r.loginId) : undefined,
+    name: String(r.name || ''),
+    className: String(r.className || ''),
+    section: String(r.section || ''),
+    cardCode: r.cardCode ? String(r.cardCode) : undefined,
+    cardUid: r.cardUid ? String(r.cardUid) : undefined,
+    virtualCardToken: r.virtualCardToken ? String(r.virtualCardToken) : undefined,
+    cardStatus: (r.cardStatus as StudentRecord['cardStatus']) || 'active',
+  }));
+  const staffProjected: NfcStaffProjection[] = (staffRes.data ?? []).map((r) => ({
+    id: String((r as Record<string, unknown>).data_id || r.id || ''),
+    name: String(r.name || ''),
+    department: String(r.department || ''),
+    cardCode: r.cardCode ? String(r.cardCode) : undefined,
+    cardUid: r.cardUid ? String(r.cardUid) : undefined,
+  }));
+  const classesRaw = (classesRes.data ?? []).map((r) => r.data as SchoolClass);
+  const revocationsRaw = (revocationsRes.data ?? []).map((r) => r.data as RevokedCredentialRecord);
+  const attendanceRaw = (attendanceRes.data ?? []).map((r) => r.data as AttendanceEvent);
 
   return {
-    readers: pick<CardReaderDevice>('readers', INITIAL_READERS),
-    students: pick<StudentRecord>('students', INITIAL_STUDENTS),
-    staff: pick<StaffRecord>('staff', INITIAL_STAFF),
-    attendance: (grouped.attendance ?? []) as AttendanceEvent[],
-    classes: pick<SchoolClass>('classes', INITIAL_CLASSES),
-    revocations: (grouped.nfc_revocations ?? []) as RevokedCredentialRecord[],
-    cutoffTime: String(settingsRow?.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
-    schoolName: String(settingsRow?.school_name ?? INITIAL_SETTINGS.schoolName),
+    readers: readersRaw.length > 0 ? readersRaw : INITIAL_READERS,
+    students:
+      studentsProjected.length > 0
+        ? studentsProjected
+        : INITIAL_STUDENTS.map((s) => ({
+            id: s.id,
+            loginId: s.loginId,
+            name: s.name,
+            className: s.className,
+            section: s.section,
+            cardCode: s.cardCode,
+            cardUid: s.cardUid,
+            virtualCardToken: s.virtualCardToken,
+            cardStatus: s.cardStatus,
+          })),
+    staff:
+      staffProjected.length > 0
+        ? staffProjected
+        : INITIAL_STAFF.map((t: StaffRecord) => ({
+            id: t.id,
+            name: t.name,
+            department: t.department,
+            cardCode: t.cardCode,
+            cardUid: t.cardUid,
+          })),
+    attendance: attendanceRaw,
+    classes: classesRaw.length > 0 ? classesRaw : INITIAL_CLASSES,
+    revocations: revocationsRaw,
+    cutoffTime: String(settingsRes.data?.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
+    schoolName: String(settingsRes.data?.school_name ?? INITIAL_SETTINGS.schoolName),
+    dbMs: Date.now() - startedAt,
   };
 }
 
@@ -167,7 +324,7 @@ async function persistAttendanceEvent(
   actorUid: string,
   actorName: string,
   actorRole: string
-) {
+): Promise<{ conflictDuplicate: boolean }> {
   const nowIso = new Date().toISOString();
   const { error } = await supabase.from('erp_records').upsert(
     {
@@ -180,17 +337,19 @@ async function persistAttendanceEvent(
     { onConflict: 'school_id,collection,id' }
   );
   if (error) {
+    // 23505 = unique violation from uq_erp_attendance_tap_in_daily (concurrent tap guard)
+    if (error.code === '23505' || /duplicate key/i.test(error.message || '')) {
+      return { conflictDuplicate: true };
+    }
     throw new Error(error.message);
   }
 
   // Non-blocking audit record for rejected/revoked/unauthorized taps
-  if (
-    event.eventType === 'rejected_blocked' ||
-    event.eventType === 'rejected_unknown'
-  ) {
+  if (event.eventType === 'rejected_blocked' || event.eventType === 'rejected_unknown') {
     const auditId = `aud_nfc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    try {
-      await supabase.from('audit_logs').insert({
+    void supabase
+      .from('audit_logs')
+      .insert({
         id: auditId,
         school_id: schoolId,
         actor_uid: actorUid.slice(0, 128),
@@ -200,11 +359,56 @@ async function persistAttendanceEvent(
         entity_type: 'nfc_attendance',
         entity_id: event.cardCode.slice(0, 80),
         reason: String(event.reason || 'NFC tap rejected').slice(0, 300),
-      });
-    } catch {
-      // Non-blocking audit trail write
-    }
+      })
+      .then(
+        () => undefined,
+        () => undefined
+      );
   }
+
+  return { conflictDuplicate: false };
+}
+
+async function findExistingEventByClientId(
+  supabase: SupabaseClient,
+  schoolId: string,
+  clientEventId: string
+): Promise<AttendanceEvent | null> {
+  const sanitizedId = `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`;
+  const safeFilterValue = clientEventId.replace(/[^a-zA-Z0-9_.:-]/g, '');
+  const orClause = safeFilterValue
+    ? `id.eq.${sanitizedId},data->>clientEventId.eq.${safeFilterValue}`
+    : `id.eq.${sanitizedId}`;
+  const { data, error } = await supabase
+    .from('erp_records')
+    .select('data')
+    .eq('school_id', schoolId)
+    .eq('collection', 'attendance')
+    .or(orClause)
+    .limit(1)
+    .maybeSingle();
+  if (error || !data?.data) return null;
+  return data.data as AttendanceEvent;
+}
+
+async function findExistingTapIn(
+  supabase: SupabaseClient,
+  schoolId: string,
+  personId: string,
+  dateKey: string
+): Promise<AttendanceEvent | null> {
+  const { data, error } = await supabase
+    .from('erp_records')
+    .select('data')
+    .eq('school_id', schoolId)
+    .eq('collection', 'attendance')
+    .eq('data->>personId', personId)
+    .eq('data->>dateKey', dateKey)
+    .eq('data->>eventType', 'tap_in')
+    .limit(1)
+    .maybeSingle();
+  if (error || !data?.data) return null;
+  return data.data as AttendanceEvent;
 }
 
 export async function processNfcAttendanceTap(params: {
@@ -214,16 +418,21 @@ export async function processNfcAttendanceTap(params: {
   actorUid: string;
   actorName: string;
   actorRole: string;
-  preloaded?: Awaited<ReturnType<typeof loadSchoolErpCollectionsForNfc>>;
-}): Promise<{ httpStatus: number; body: NfcTapResponse }> {
+  preloaded?: NfcLoadedState;
+}): Promise<{ httpStatus: number; body: NfcTapResponse; dbMs: number }> {
   const { supabase, schoolId, input, actorUid, actorName, actorRole } = params;
+  const dbStart = Date.now();
   const appEnv = resolveAppEnvironment();
   const isProd = appEnv === 'production';
 
   const credentialType = normalizeCredentialType(input.credentialType);
   const technology = String(input.technology || credentialType || 'UNKNOWN').trim().slice(0, 48);
-  const credential = String(input.credential || '').trim();
-  const normalizedCredential = credential.toUpperCase();
+  const rawCredential = String(input.credential || '').trim();
+  const normalizedCredential = rawCredential.toUpperCase();
+  const compactUid = normalizeNfcUid(rawCredential);
+  // Canonical stored value: strip separators for hardware RAW_UID, preserve token format otherwise
+  const storedCredential =
+    credentialType === 'RAW_UID' && compactUid.length >= 4 ? compactUid : normalizedCredential;
   const readerId = String(input.readerId || '').trim().slice(0, 80);
   const sessionId = String(input.sessionId || `morning-gate-${toIstDateKey(Date.now())}`).trim().slice(0, 80);
   const clientEventId = input.clientEventId ? String(input.clientEventId).trim().slice(0, 100) : undefined;
@@ -235,6 +444,7 @@ export async function processNfcAttendanceTap(params: {
   if (!credentialType) {
     return {
       httpStatus: 400,
+      dbMs: 0,
       body: {
         success: false,
         status: 'UNSUPPORTED_CARD',
@@ -246,9 +456,10 @@ export async function processNfcAttendanceTap(params: {
     };
   }
 
-  if (!credential || credential.length < 4 || credential.length > 256) {
+  if (!rawCredential || compactUid.length < 4 || rawCredential.length > 256) {
     return {
       httpStatus: 400,
+      dbMs: 0,
       body: {
         success: false,
         status: 'INVALID_CARD',
@@ -263,6 +474,7 @@ export async function processNfcAttendanceTap(params: {
   if (isProd && credentialType === 'RAW_UID') {
     return {
       httpStatus: 400,
+      dbMs: 0,
       body: {
         success: false,
         status: 'INVALID_CARD',
@@ -277,6 +489,7 @@ export async function processNfcAttendanceTap(params: {
   if (isProd && normalizedCredential === DEV_TEST_HCE_TOKEN) {
     return {
       httpStatus: 403,
+      dbMs: 0,
       body: {
         success: false,
         status: 'INVALID_CARD',
@@ -288,13 +501,16 @@ export async function processNfcAttendanceTap(params: {
     };
   }
 
-  const state = params.preloaded ?? (await loadSchoolErpCollectionsForNfc(supabase, schoolId));
+  const state =
+    params.preloaded ??
+    (await loadSchoolErpCollectionsForNfc(supabase, schoolId, { dateKeys: [dateKey] }));
 
-  // Idempotency check (for retries and offline sync queue)
+  // Idempotency check (for retries and offline sync queue, including previous-day offline taps)
   if (clientEventId) {
-    const existing = state.attendance.find(
-      (e) => e.clientEventId === clientEventId || e.id === `att_${clientEventId}`
-    );
+    const sanitizedEventId = `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`;
+    const existing =
+      state.attendance.find((e) => e.clientEventId === clientEventId || e.id === sanitizedEventId) ??
+      (await findExistingEventByClientId(supabase, schoolId, clientEventId));
     if (existing) {
       const outcomeStatus: NfcTapOutcome =
         existing.eventType === 'duplicate_ignored'
@@ -304,8 +520,12 @@ export async function processNfcAttendanceTap(params: {
           : existing.eventType === 'rejected_unknown'
           ? 'UNKNOWN_CARD'
           : 'MARKED';
+      const studentMatch = existing.personId
+        ? state.students.find((s) => s.id === existing.personId)
+        : undefined;
       return {
         httpStatus: 200,
+        dbMs: Date.now() - dbStart,
         body: {
           success: outcomeStatus === 'MARKED',
           status: outcomeStatus,
@@ -313,8 +533,9 @@ export async function processNfcAttendanceTap(params: {
           student: existing.personId
             ? {
                 id: existing.personId,
+                loginId: studentMatch?.loginId || existing.personId,
                 name: existing.personName,
-                className: '',
+                className: studentMatch ? `${studentMatch.className}-${studentMatch.section}` : '',
                 personType: existing.personType === 'teacher' ? 'teacher' : 'student',
               }
             : undefined,
@@ -341,13 +562,13 @@ export async function processNfcAttendanceTap(params: {
 
   const eventId = clientEventId
     ? `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`
-    : `att_${nowMs}_${Math.floor(Math.random() * 1000)}`;
+    : `att_${nowMs}_${Math.floor(Math.random() * 10000)}`;
 
   if (!reader || !reader.approved) {
     const blockedEvt: AttendanceEvent = {
       id: eventId,
       schoolId,
-      cardCode: normalizedCredential,
+      cardCode: storedCredential,
       readerId: readerId || 'unregistered',
       personId: '',
       personName: 'Unregistered Device',
@@ -367,6 +588,7 @@ export async function processNfcAttendanceTap(params: {
     state.attendance.unshift(blockedEvt);
     return {
       httpStatus: 403,
+      dbMs: Date.now() - dbStart,
       body: {
         success: false,
         status: 'READER_UNAUTHORIZED',
@@ -386,14 +608,14 @@ export async function processNfcAttendanceTap(params: {
   }
 
   // Revocation check against dedicated revocation list in erp_records
-  const isRevokedInList = state.revocations.some(
-    (r) => r.credential?.trim().toUpperCase() === normalizedCredential
+  const isRevokedInList = state.revocations.some((r) =>
+    matchesCredential(r.credential, normalizedCredential, compactUid, true)
   );
   if (isRevokedInList) {
     const revokedEvt: AttendanceEvent = {
       id: eventId,
       schoolId,
-      cardCode: normalizedCredential,
+      cardCode: storedCredential,
       readerId: reader.id,
       personId: '',
       personName: 'Revoked Card',
@@ -401,7 +623,7 @@ export async function processNfcAttendanceTap(params: {
       eventType: 'rejected_unknown',
       timestampMs: nowMs,
       dateKey,
-      reason: `Credential ${normalizedCredential} has been revoked by Admin.`,
+      reason: `Credential ${storedCredential} has been revoked by Admin.`,
       offlineSynced: Boolean(input.fromOfflineSync),
       credentialType,
       technology,
@@ -413,6 +635,7 @@ export async function processNfcAttendanceTap(params: {
     state.attendance.unshift(revokedEvt);
     return {
       httpStatus: 403,
+      dbMs: Date.now() - dbStart,
       body: {
         success: false,
         status: 'CARD_REVOKED',
@@ -424,11 +647,12 @@ export async function processNfcAttendanceTap(params: {
     };
   }
 
-  // Resolve student or staff from existing records (cardCode, hardware cardUid, or virtual HCE token)
-  let matchedStudent: StudentRecord | undefined = state.students.find((s) => {
-    if (s.cardCode?.trim().toUpperCase() === normalizedCredential) return true;
-    if (s.cardUid?.trim().toUpperCase() === normalizedCredential) return true;
-    if (s.virtualCardToken?.trim().toUpperCase() === normalizedCredential) return true;
+  // Resolve student or staff using consistent normalization across cardUid, cardCode, and HCE token
+  const allowCompactCardCode = credentialType === 'RAW_UID';
+  let matchedStudent: NfcStudentProjection | undefined = state.students.find((s) => {
+    if (matchesCredential(s.cardUid, normalizedCredential, compactUid, true)) return true;
+    if (matchesCredential(s.cardCode, normalizedCredential, compactUid, allowCompactCardCode)) return true;
+    if (matchesCredential(s.virtualCardToken, normalizedCredential, compactUid, false)) return true;
     return false;
   });
 
@@ -439,19 +663,19 @@ export async function processNfcAttendanceTap(params: {
     usedDevTestMapping = Boolean(matchedStudent);
   }
 
-  const matchedStaff: StaffRecord | undefined = matchedStudent
+  const matchedStaff: NfcStaffProjection | undefined = matchedStudent
     ? undefined
     : state.staff.find(
         (t) =>
-          t.cardCode?.trim().toUpperCase() === normalizedCredential ||
-          t.cardUid?.trim().toUpperCase() === normalizedCredential
+          matchesCredential(t.cardUid, normalizedCredential, compactUid, true) ||
+          matchesCredential(t.cardCode, normalizedCredential, compactUid, allowCompactCardCode)
       );
 
   if (!matchedStudent && !matchedStaff) {
     const unknownEvt: AttendanceEvent = {
       id: eventId,
       schoolId,
-      cardCode: normalizedCredential,
+      cardCode: storedCredential,
       readerId: reader.id,
       personId: '',
       personName: 'Unknown Card',
@@ -459,7 +683,7 @@ export async function processNfcAttendanceTap(params: {
       eventType: 'rejected_unknown',
       timestampMs: nowMs,
       dateKey,
-      reason: `Credential (${credentialType}) not linked to any enrolled student or staff record.`,
+      reason: `Card (${storedCredential}) is not linked to any enrolled student or staff record.`,
       offlineSynced: Boolean(input.fromOfflineSync),
       credentialType,
       technology,
@@ -471,6 +695,7 @@ export async function processNfcAttendanceTap(params: {
     state.attendance.unshift(unknownEvt);
     return {
       httpStatus: 404,
+      dbMs: Date.now() - dbStart,
       body: {
         success: false,
         status: 'UNKNOWN_CARD',
@@ -493,7 +718,7 @@ export async function processNfcAttendanceTap(params: {
     const revokedEvt: AttendanceEvent = {
       id: eventId,
       schoolId,
-      cardCode: normalizedCredential,
+      cardCode: storedCredential,
       readerId: reader.id,
       personId: matchedStudent.id,
       personName: matchedStudent.name,
@@ -513,12 +738,14 @@ export async function processNfcAttendanceTap(params: {
     state.attendance.unshift(revokedEvt);
     return {
       httpStatus: 403,
+      dbMs: Date.now() - dbStart,
       body: {
         success: false,
         status: 'CARD_REVOKED',
         message: revokedEvt.reason || 'This student card has been revoked.',
         student: {
           id: matchedStudent.id,
+          loginId: matchedStudent.loginId || matchedStudent.id,
           name: matchedStudent.name,
           className: `${matchedStudent.className}-${matchedStudent.section}`,
           personType: 'student',
@@ -531,13 +758,45 @@ export async function processNfcAttendanceTap(params: {
   }
 
   const personId = matchedStudent ? matchedStudent.id : matchedStaff!.id;
+  const personLoginId = matchedStudent ? matchedStudent.loginId || matchedStudent.id : matchedStaff!.id;
   const personName = matchedStudent ? matchedStudent.name : matchedStaff!.name;
   const personType: 'student' | 'teacher' = matchedStudent ? 'student' : 'teacher';
   const className = matchedStudent
     ? `${matchedStudent.className}-${matchedStudent.section}`
     : matchedStaff!.department;
 
-  // Duplicate prevention (2-minute cooldown window matching existing web module)
+  const buildAlreadyMarkedResponse = (existing: AttendanceEvent) => {
+    const existingStatus = existing.attendanceStatus || (existing.eventType === 'tap_out' ? 'TAP_OUT' : 'PRESENT');
+    const existingClock = formatIstClock(existing.timestampMs);
+    return {
+      httpStatus: 200,
+      dbMs: Date.now() - dbStart,
+      body: {
+        success: false,
+        status: 'ALREADY_MARKED' as NfcTapOutcome,
+        message: `ALREADY PRESENT TODAY — ${personName} (${personLoginId}) was already marked ${existingStatus} at ${existingClock}. No duplicate record created.`,
+        student: {
+          id: personId,
+          loginId: personLoginId,
+          name: personName,
+          className,
+          personType,
+        },
+        attendance: {
+          id: existing.id,
+          status: existingStatus,
+          eventType: existing.eventType,
+          dateKey: existing.dateKey,
+          timestampMs: existing.timestampMs,
+        },
+        credentialType,
+        technology,
+        clientEventId,
+      },
+    };
+  };
+
+  // Duplicate prevention (2-minute cooldown window): return existing record WITHOUT creating a duplicate row
   const recentSame = state.attendance.find(
     (e) =>
       e.personId === personId &&
@@ -547,53 +806,14 @@ export async function processNfcAttendanceTap(params: {
   );
 
   if (recentSame) {
-    const dupEvt: AttendanceEvent = {
-      id: eventId,
-      schoolId,
-      cardCode: matchedStudent?.cardCode || normalizedCredential,
-      readerId: reader.id,
-      personId,
-      personName,
-      personType,
-      eventType: 'duplicate_ignored',
-      timestampMs: nowMs,
-      dateKey,
-      reason: `Already marked recently (${personName}). Duplicate tap ignored within 2 minutes.`,
-      offlineSynced: Boolean(input.fromOfflineSync),
-      credentialType,
-      technology,
-      sessionId,
-      clientEventId,
-      attendanceStatus: 'DUPLICATE',
-    };
-    await persistAttendanceEvent(supabase, schoolId, dupEvt, actorUid, actorName, actorRole);
-    state.attendance.unshift(dupEvt);
-    return {
-      httpStatus: 200,
-      body: {
-        success: false,
-        status: 'ALREADY_MARKED',
-        message: dupEvt.reason || 'Already marked.',
-        student: { id: personId, name: personName, className, personType },
-        attendance: {
-          id: dupEvt.id,
-          status: 'DUPLICATE',
-          eventType: dupEvt.eventType,
-          dateKey,
-          timestampMs: nowMs,
-        },
-        credentialType,
-        technology,
-        clientEventId,
-      },
-    };
+    return buildAlreadyMarkedResponse(recentSame);
   }
 
-  // Server decides tap_in vs tap_out and PRESENT vs LATE using cutoff time
-  const hasTapInToday = state.attendance.some(
+  // Server decides tap_in vs tap_out and PRESENT vs LATE using IST cutoff time
+  const existingTapInToday = state.attendance.find(
     (e) => e.personId === personId && e.dateKey === dateKey && e.eventType === 'tap_in'
   );
-  const eventType: AttendanceEvent['eventType'] = hasTapInToday ? 'tap_out' : 'tap_in';
+  const eventType: AttendanceEvent['eventType'] = existingTapInToday ? 'tap_out' : 'tap_in';
   const attendanceStatus: 'PRESENT' | 'LATE' | 'TAP_OUT' =
     eventType === 'tap_out'
       ? 'TAP_OUT'
@@ -611,7 +831,7 @@ export async function processNfcAttendanceTap(params: {
   const newEvent: AttendanceEvent = {
     id: eventId,
     schoolId,
-    cardCode: matchedStudent?.cardCode || normalizedCredential,
+    cardCode: matchedStudent?.cardCode || storedCredential,
     readerId: reader.id,
     personId,
     personName,
@@ -629,19 +849,39 @@ export async function processNfcAttendanceTap(params: {
     attendanceStatus,
   };
 
-  await persistAttendanceEvent(supabase, schoolId, newEvent, actorUid, actorName, actorRole);
+  const { conflictDuplicate } = await persistAttendanceEvent(
+    supabase,
+    schoolId,
+    newEvent,
+    actorUid,
+    actorName,
+    actorRole
+  );
+
+  // Concurrent request lost the unique tap_in race: return the winning DB record as ALREADY_MARKED
+  if (conflictDuplicate) {
+    const winningRow = await findExistingTapIn(supabase, schoolId, personId, dateKey);
+    if (winningRow) {
+      state.attendance.unshift(winningRow);
+      return buildAlreadyMarkedResponse(winningRow);
+    }
+    return buildAlreadyMarkedResponse(newEvent);
+  }
+
   state.attendance.unshift(newEvent);
 
   return {
     httpStatus: 200,
+    dbMs: Date.now() - dbStart,
     body: {
       success: true,
       status: 'MARKED',
-      message: `${personName} marked ${attendanceStatus === 'TAP_OUT' ? 'Tap-Out' : attendanceStatus}${
+      message: `${personName} (${personLoginId}) marked ${attendanceStatus === 'TAP_OUT' ? 'Tap-Out' : attendanceStatus}${
         usedDevTestMapping ? ' (dev HCE test card)' : ''
       }.`,
       student: {
         id: personId,
+        loginId: personLoginId,
         name: personName,
         className,
         personType,

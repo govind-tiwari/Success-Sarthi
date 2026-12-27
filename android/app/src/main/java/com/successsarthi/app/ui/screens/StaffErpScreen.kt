@@ -86,19 +86,20 @@ fun StaffErpScreen(
         cardStatus: String,
         photoUrl: String?,
         parentalConsent: Boolean,
+        onResult: (Boolean) -> Unit,
     ) -> Unit,
-    onUpdateStudent: (StudentRecord) -> Unit,
-    onSaveClass: (SchoolClass) -> Unit,
-    onSaveStaff: (StaffRecord) -> Unit,
+    onUpdateStudent: (StudentRecord, onResult: (Boolean) -> Unit) -> Unit,
+    onSaveClass: (SchoolClass, onResult: (Boolean) -> Unit) -> Unit,
+    onSaveStaff: (StaffRecord, onResult: (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
-    onCreateQuickBill: (StudentRecord, label: String, amount: Double, mode: String) -> Unit,
-    onPublishNotice: (title: String, body: String, audience: String, target: String) -> Unit,
-    onPublishAcademic: (kind: String, className: String, section: String, subject: String, title: String, slot: String) -> Unit,
-    onSubmitExamMarks: (SubmitMarksRequest) -> Unit,
-    onUpsertContentItem: (PublicContentItem) -> Unit,
+    onCreateQuickBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
+    onPublishNotice: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
+    onPublishAcademic: (kind: String, className: String, section: String, subject: String, title: String, slot: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSubmitExamMarks: (SubmitMarksRequest, onResult: (Boolean) -> Unit) -> Unit,
+    onUpsertContentItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteContentItem: (String) -> Unit,
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
-    onSaveSettings: (SchoolSettings) -> Unit,
+    onSaveSettings: (SchoolSettings, onResult: (Boolean) -> Unit) -> Unit,
     onPingHealth: () -> Unit,
 ) {
     val staff = state.staffSession
@@ -279,6 +280,7 @@ fun StaffErpScreen(
                     item {
                         PeopleAndAdmissionsModule(
                             snapshot = snapshot,
+                            busyKeys = state.busyKeys,
                             canWriteStudents = Permissions.canWriteCollection(role, approval, "students"),
                             canWriteClasses = Permissions.canWriteCollection(role, approval, "classes"),
                             canWriteStaff = Permissions.canWriteCollection(role, approval, "staff"),
@@ -299,6 +301,7 @@ fun StaffErpScreen(
                         NfcAttendanceModule(
                             snapshot = snapshot,
                             lastScannedCode = state.lastScannedNfcCode,
+                            isProcessingTap = state.nfcProcessingTap,
                             isProduction = state.envConfig.isProduction,
                             onOpenReaderMode = onOpenNfcReaderMode,
                             onOpenVirtualCard = onOpenVirtualCardMode,
@@ -310,6 +313,7 @@ fun StaffErpScreen(
                     item {
                         BillingModule(
                             snapshot = snapshot,
+                            isSaving = "bill_save" in state.busyKeys,
                             canWrite = Permissions.canWriteCollection(role, approval, "bills"),
                             onCreateBill = onCreateQuickBill,
                         )
@@ -319,6 +323,7 @@ fun StaffErpScreen(
                     item {
                         AcademicsModule(
                             snapshot = snapshot,
+                            busyKeys = state.busyKeys,
                             schoolId = state.envConfig.schoolId,
                             currentUserEmail = staff?.email,
                             currentUserName = staff?.displayName,
@@ -333,6 +338,7 @@ fun StaffErpScreen(
                     item {
                         NoticesModule(
                             snapshot = snapshot,
+                            isPublishing = "notice_publish" in state.busyKeys,
                             currentUserName = staff?.displayName,
                             canWrite = Permissions.canWriteCollection(role, approval, "notices"),
                             onPublish = onPublishNotice,
@@ -346,6 +352,7 @@ fun StaffErpScreen(
                     item {
                         WebsiteCmsModule(
                             snapshot = snapshot,
+                            busyKeys = state.busyKeys,
                             onUpsertItem = onUpsertContentItem,
                             onDeleteItem = onDeleteContentItem,
                         )
@@ -355,6 +362,7 @@ fun StaffErpScreen(
                     item {
                         AdminUsersModule(
                             adminConsole = state.adminConsole,
+                            busyKeys = state.busyKeys,
                             isOwner = Permissions.isOwner(role),
                             onUpdateUserRole = onUpdateUserRole,
                         )
@@ -364,6 +372,7 @@ fun StaffErpScreen(
                     item {
                         CloudScopeSettingsModule(
                             state = state,
+                            isSaving = "settings_save" in state.busyKeys,
                             settings = snapshot.settings,
                             students = snapshot.students,
                             onSaveSettings = onSaveSettings,

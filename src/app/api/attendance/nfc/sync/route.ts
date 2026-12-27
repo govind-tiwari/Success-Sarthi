@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { canWriteCollection } from '@/lib/auth/permissions';
+import { toIstDateKey } from '@/lib/erpHelpers';
 import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
 import {
   loadSchoolErpCollectionsForNfc,
@@ -9,6 +10,7 @@ import {
 } from '@/lib/server/nfcAttendance';
 
 export async function POST(request: Request) {
+  const tStart = Date.now();
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
@@ -21,7 +23,9 @@ export async function POST(request: Request) {
     body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
   ).slice(0, 64);
 
+  const authStart = Date.now();
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  const authMs = Date.now() - authStart;
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
   if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, 'attendance')) {
@@ -37,7 +41,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const preloaded = await loadSchoolErpCollectionsForNfc(supabase, schoolId);
+    const dateKeys = events.map((evt) => {
+      const parsed = evt.timestamp ? Date.parse(evt.timestamp) : NaN;
+      return toIstDateKey(Number.isFinite(parsed) ? parsed : Date.now());
+    });
+    const preloaded = await loadSchoolErpCollectionsForNfc(supabase, schoolId, { dateKeys });
     const results: NfcTapResponse[] = [];
     for (const evt of events) {
       const processed = await processNfcAttendanceTap({
@@ -52,11 +60,20 @@ export async function POST(request: Request) {
       results.push(processed.body);
     }
 
-    return NextResponse.json({
-      ok: true,
-      syncedCount: results.filter((r) => r.success || r.idempotentReplay).length,
-      results,
-    });
+    const totalMs = Date.now() - tStart;
+    return NextResponse.json(
+      {
+        ok: true,
+        syncedCount: results.filter((r) => r.success || r.idempotentReplay).length,
+        results,
+      },
+      {
+        headers: {
+          'Server-Timing': `auth;dur=${authMs}, db;dur=${preloaded.dbMs}, total;dur=${totalMs}`,
+          'Cache-Control': 'no-store',
+        },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Offline synchronization failed.' },

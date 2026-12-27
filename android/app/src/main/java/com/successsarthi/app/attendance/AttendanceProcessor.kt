@@ -5,6 +5,7 @@ import com.successsarthi.app.data.network.ApiException
 import com.successsarthi.app.data.repository.SchoolRepository
 import com.successsarthi.app.data.session.SessionStore
 import com.successsarthi.app.nfc.models.CardReadResult
+import com.successsarthi.app.nfc.protocol.ApduProtocol
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,11 +82,16 @@ class AttendanceProcessor(
         }
 
         // 3. Build backend request payload (authoritative attendance decision happens on server)
+        val normalizedCredential = if (cardResult.credentialType.equals("RAW_UID", ignoreCase = true)) {
+            ApduProtocol.normalizeNfcIdentifier(cardResult.credential)
+        } else {
+            cardResult.credential.trim()
+        }
         val request = NfcTapRequest(
             schoolId = schoolId,
             readerId = reader.id,
             credentialType = cardResult.credentialType,
-            credential = cardResult.credential,
+            credential = normalizedCredential,
             technology = cardResult.technology,
             sessionId = session?.id?.ifBlank { defaultSessionId() } ?: defaultSessionId(),
             clientEventId = clientEventId,
@@ -138,11 +144,14 @@ class AttendanceProcessor(
                 nowMs = System.currentTimeMillis(),
             )
         }
-        // Keep only events that failed with transient/network errors
+        // Keep events that were not returned or failed with transient SERVER_ERROR / NETWORK_ERROR
         val remaining = if (syncResp.results.isEmpty()) {
             pending
         } else {
-            emptyList()
+            pending.filterIndexed { idx, _ ->
+                val outcome = mapped.getOrNull(idx)?.outcome
+                outcome == null || outcome == AttendanceOutcome.NETWORK_ERROR
+            }
         }
         sessionStore.savePendingNfcTaps(remaining)
         return syncResp.syncedCount to mapped
@@ -199,10 +208,21 @@ class AttendanceProcessor(
             else -> if (resp.success) AttendanceOutcome.MARKED else AttendanceOutcome.NETWORK_ERROR
         }
 
-        val title = if (resp.status.equals("SERVER_ERROR", ignoreCase = true)) {
-            "Server Error"
-        } else {
-            outcome.label
+        val title = when {
+            resp.status.equals("SERVER_ERROR", ignoreCase = true) -> "Server Error"
+            outcome == AttendanceOutcome.ALREADY_MARKED -> "ALREADY PRESENT TODAY"
+            outcome == AttendanceOutcome.MARKED -> {
+                when (resp.attendance?.status?.uppercase()) {
+                    "TAP_OUT" -> "Tap-Out Recorded"
+                    "LATE" -> "Attendance Marked: LATE"
+                    else -> "Attendance Marked: PRESENT"
+                }
+            }
+            else -> outcome.label
+        }
+
+        val studentLoginId = resp.student?.let { s ->
+            s.loginId.ifBlank { s.id.ifBlank { null } }
         }
 
         return AttendanceProcessResult(
@@ -210,7 +230,9 @@ class AttendanceProcessor(
             title = title,
             message = resp.message.ifBlank { resp.error ?: title },
             studentName = resp.student?.name?.ifBlank { null },
+            studentLoginId = studentLoginId,
             className = resp.student?.className?.ifBlank { null },
+            dateKey = resp.attendance?.dateKey?.ifBlank { null },
             attendanceStatus = resp.attendance?.status?.ifBlank { null },
             technology = resp.technology.ifBlank { cardResult.technology },
             credentialType = resp.credentialType.ifBlank { cardResult.credentialType },

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, Edit3, Eye, EyeOff, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Edit3, Eye, EyeOff, Loader2, Plus, Trash2, Upload, X } from 'lucide-react';
 import { uploadAssetToR2 } from '../../lib/storage/r2';
 import type { ContentSection, PublicContentItem } from '../../types/erp';
 
@@ -30,7 +30,9 @@ export const CmsManagerModule: React.FC<Props> = ({
   const [category, setCategory] = useState('Academics');
   const [file, setFile] = useState<File | null>(null);
   const [consentVerified, setConsentVerified] = useState(true);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   const [editing, setEditing] = useState<PublicContentItem | null>(null);
   const [editFile, setEditFile] = useState<File | null>(null);
@@ -42,57 +44,77 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-    let mediaUrl = '';
-    let r2Key: string | undefined;
+    if (!title.trim() || isSubmitting) return;
+    setIsSubmitting(true);
+    setMsg(null);
+    try {
+      let mediaUrl = '';
+      let r2Key: string | undefined;
 
-    if (file) {
-      const folder = section === 'banner' ? 'banners' : section === 'catalog' ? 'catalog' : 'gallery';
-      const uploaded = await uploadAssetToR2(file, folder, schoolId);
-      mediaUrl = uploaded.url;
-      r2Key = uploaded.key;
-      setMsg(
-        uploaded.mode === 'cloudflare-r2'
-          ? `Uploaded image to Cloudflare R2 (${uploaded.key}).`
-          : `Added with preview image. Set R2 credentials to persist remotely (${uploaded.key}).`
-      );
+      if (file) {
+        const folder = section === 'banner' ? 'banners' : section === 'catalog' ? 'catalog' : 'gallery';
+        const uploaded = await uploadAssetToR2(file, folder, schoolId);
+        mediaUrl = uploaded.url;
+        r2Key = uploaded.key;
+        setMsg({
+          tone: 'ok',
+          text:
+            uploaded.mode === 'cloudflare-r2'
+              ? `Uploaded image to Cloudflare R2 (${uploaded.key}).`
+              : `Added with preview image. Set R2 credentials to persist remotely (${uploaded.key}).`,
+        });
+      } else {
+        setMsg({ tone: 'ok', text: `Published "${title.trim()}" to ${section}.` });
+      }
+
+      const newItem: PublicContentItem = {
+        id: `cnt-${Date.now()}`,
+        schoolId,
+        section,
+        title: title.trim(),
+        subtitle: subtitle.trim(),
+        category: category.trim() || 'General',
+        mediaUrl,
+        r2Key,
+        visible: true,
+        sortOrder: filtered.length + 1,
+        consentVerified: section === 'gallery' ? consentVerified : true,
+        updatedAt: new Date().toISOString().slice(0, 10),
+      };
+
+      onAddItem(newItem);
+      onAddAudit('CMS_ADD_CONTENT', 'public_content', newItem.id, `Added ${section}: ${newItem.title}`);
+      setTitle('');
+      setSubtitle('');
+      setFile(null);
+    } catch (err) {
+      setMsg({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to publish entry.' });
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const newItem: PublicContentItem = {
-      id: `cnt-${Date.now()}`,
-      schoolId,
-      section,
-      title: title.trim(),
-      subtitle: subtitle.trim(),
-      category: category.trim() || 'General',
-      mediaUrl,
-      r2Key,
-      visible: true,
-      sortOrder: filtered.length + 1,
-      consentVerified: section === 'gallery' ? consentVerified : true,
-      updatedAt: new Date().toISOString().slice(0, 10),
-    };
-
-    onAddItem(newItem);
-    onAddAudit('CMS_ADD_CONTENT', 'public_content', newItem.id, `Added ${section}: ${newItem.title}`);
-    setTitle('');
-    setSubtitle('');
-    setFile(null);
   };
 
   const handleSaveEdit = async () => {
-    if (!editing || !editing.title.trim()) return;
-    let next = { ...editing, updatedAt: new Date().toISOString().slice(0, 10) };
-    if (editFile) {
-      const folder = editing.section === 'banner' ? 'banners' : editing.section === 'catalog' ? 'catalog' : 'gallery';
-      const uploaded = await uploadAssetToR2(editFile, folder, schoolId);
-      next = { ...next, mediaUrl: uploaded.url, r2Key: uploaded.key };
-      setMsg(`Updated image (${uploaded.key}).`);
+    if (!editing || !editing.title.trim() || isSavingEdit) return;
+    setIsSavingEdit(true);
+    setMsg(null);
+    try {
+      let next = { ...editing, updatedAt: new Date().toISOString().slice(0, 10) };
+      if (editFile) {
+        const folder = editing.section === 'banner' ? 'banners' : editing.section === 'catalog' ? 'catalog' : 'gallery';
+        const uploaded = await uploadAssetToR2(editFile, folder, schoolId);
+        next = { ...next, mediaUrl: uploaded.url, r2Key: uploaded.key };
+        setMsg({ tone: 'ok', text: `Updated image (${uploaded.key}).` });
+      }
+      onUpdateItem(next);
+      onAddAudit('CMS_UPDATE_CONTENT', 'public_content', next.id, `Updated ${next.section}: ${next.title}`);
+      setEditing(null);
+      setEditFile(null);
+    } catch (err) {
+      setMsg({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to save changes.' });
+    } finally {
+      setIsSavingEdit(false);
     }
-    onUpdateItem(next);
-    onAddAudit('CMS_UPDATE_CONTENT', 'public_content', next.id, `Updated ${next.section}: ${next.title}`);
-    setEditing(null);
-    setEditFile(null);
   };
 
   const toggleVisibility = (item: PublicContentItem) => {
@@ -183,13 +205,18 @@ export const CmsManagerModule: React.FC<Props> = ({
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+            disabled={isSubmitting}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
           >
-            <Plus className="h-3.5 w-3.5" />
-            Publish Entry
+            {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+            {isSubmitting ? 'Publishing...' : 'Publish Entry'}
           </button>
         </div>
-        {msg && <p className="text-xs text-emerald-800">{msg}</p>}
+        {msg && (
+          <p className={`text-xs ${msg.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+            {msg.text}
+          </p>
+        )}
       </form>
 
       <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
@@ -341,8 +368,14 @@ export const CmsManagerModule: React.FC<Props> = ({
               <button type="button" onClick={() => setEditing(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">
                 Cancel
               </button>
-              <button type="button" onClick={handleSaveEdit} className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer">
-                Save Changes
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => void handleSaveEdit()}
+                className="inline-flex items-center gap-1.5 rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-60 cursor-pointer"
+              >
+                {isSavingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isSavingEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
           </div>

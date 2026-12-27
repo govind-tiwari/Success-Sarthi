@@ -1,11 +1,27 @@
 'use client';
 
-import React, { useState } from 'react';
-import { CheckCircle2, Edit3, Nfc, Plus, RefreshCw, ShieldAlert, Smartphone, Trash2, WifiOff, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Edit3,
+  Loader2,
+  Nfc,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+  Trash2,
+  WifiOff,
+  X,
+} from 'lucide-react';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
+import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import type { AttendanceEvent, CardReaderDevice, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface Props {
+  schoolId?: string;
+  backendKind?: 'local' | 'supabase' | 'aws';
   students: StudentRecord[];
   staff: StaffRecord[];
   readers: CardReaderDevice[];
@@ -15,12 +31,78 @@ interface Props {
   onUpdateReader: (reader: CardReaderDevice) => void;
   onDeleteReader: (readerId: string) => void;
   onRecordEvent: (event: AttendanceEvent) => void;
+  onServerAttendanceEvent?: (event: AttendanceEvent) => void;
   onUpdateEvent: (event: AttendanceEvent) => void;
   onDeleteEvent: (eventId: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
 }
 
+interface TapApiResponse {
+  success: boolean;
+  status:
+    | 'MARKED'
+    | 'ALREADY_MARKED'
+    | 'UNKNOWN_CARD'
+    | 'INVALID_CARD'
+    | 'READER_UNAUTHORIZED'
+    | 'CARD_REVOKED'
+    | 'UNSUPPORTED_CARD'
+    | 'SERVER_ERROR';
+  message: string;
+  student?: {
+    id: string;
+    loginId?: string;
+    name: string;
+    className: string;
+    personType: 'student' | 'teacher';
+  };
+  attendance?: {
+    id: string;
+    status: 'PRESENT' | 'LATE' | 'TAP_OUT' | 'DUPLICATE' | 'REJECTED';
+    eventType: AttendanceEvent['eventType'];
+    dateKey: string;
+    timestampMs: number;
+  };
+  idempotentReplay?: boolean;
+  credentialType?: string;
+  technology?: string;
+  clientEventId?: string;
+  error?: string;
+}
+
+interface TapResultBanner {
+  tone: 'ok' | 'warn' | 'err';
+  badge: string;
+  title: string;
+  message: string;
+  studentName?: string;
+  studentLoginId?: string;
+  className?: string;
+  dateKey?: string;
+  timestampMs?: number;
+  serverConfirmed: boolean;
+  timingMs?: number;
+}
+
+interface QueuedTapRecord extends AttendanceEvent {
+  rawCredential?: string;
+  queueCredentialType?: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID';
+}
+
+function makeClientEventId(): string {
+  return `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function formatIstClock(timestampMs: number): string {
+  const ist = new Date(timestampMs + 5.5 * 60 * 60 * 1000);
+  const hh = String(ist.getUTCHours()).padStart(2, '0');
+  const mm = String(ist.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} IST`;
+}
+
 export const NfcAttendanceModule: React.FC<Props> = ({
+  schoolId = 'success-sarthi',
+  backendKind = 'local',
   students,
   staff,
   readers,
@@ -30,15 +112,18 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   onUpdateReader,
   onDeleteReader,
   onRecordEvent,
+  onServerAttendanceEvent,
   onUpdateEvent,
   onDeleteEvent,
   onAddAudit,
 }) => {
   const isOnline = useOnlineStatus();
-  const [selectedReaderId, setSelectedReaderId] = useState(readers[0]?.id || '');
+  const [selectedReaderId, setSelectedReaderId] = useState(
+    readers.find((r) => r.approved)?.id || readers[0]?.id || ''
+  );
   const [cardInput, setCardInput] = useState('');
   const [simulateOffline, setSimulateOffline] = useState(false);
-  const [offlineQueue, setOfflineQueue] = useState<AttendanceEvent[]>(() => {
+  const [offlineQueue, setOfflineQueue] = useState<QueuedTapRecord[]>(() => {
     if (typeof window === 'undefined') return [];
     try {
       return JSON.parse(localStorage.getItem('sarthi_offline_taps') || '[]');
@@ -46,10 +131,18 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       return [];
     }
   });
-  const [lastFeedback, setLastFeedback] = useState<{ tone: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [lastFeedback, setLastFeedback] = useState<TapResultBanner | null>(null);
+  const [isProcessingTap, setIsProcessingTap] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isScannerActive, setIsScannerActive] = useState(false);
+  const [isSavingReader, setIsSavingReader] = useState(false);
+  const [isSavingManual, setIsSavingManual] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const nfcAbortRef = useRef<AbortController | null>(null);
 
   // Manual correction form
-  const [manualName, setManualName] = useState(students[0]?.name || '');
+  const [manualStudentId, setManualStudentId] = useState(students[0]?.id || '');
   const [manualReason, setManualReason] = useState('');
 
   // Reader CRUD state
@@ -63,7 +156,25 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   // Edit Attendance event modal
   const [editingEvent, setEditingEvent] = useState<AttendanceEvent | null>(null);
 
-  const persistOffline = (next: AttendanceEvent[]) => {
+  useEffect(() => {
+    if (!selectedReaderId && readers.length > 0) {
+      setSelectedReaderId(readers.find((r) => r.approved)?.id || readers[0].id);
+    }
+  }, [readers, selectedReaderId]);
+
+  useEffect(() => {
+    if (!manualStudentId && students.length > 0) {
+      setManualStudentId(students[0].id);
+    }
+  }, [students, manualStudentId]);
+
+  useEffect(() => {
+    return () => {
+      nfcAbortRef.current?.abort();
+    };
+  }, []);
+
+  const persistOffline = (next: QueuedTapRecord[]) => {
     setOfflineQueue(next);
     if (typeof window !== 'undefined') {
       localStorage.setItem('sarthi_offline_taps', JSON.stringify(next));
@@ -78,219 +189,647 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     setRdrKind('nfc-reader');
   };
 
-  const handleSaveReader = (e: React.FormEvent) => {
+  const handleSaveReader = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rdrName.trim() || !rdrCode.trim()) return;
-    if (editingReaderId) {
-      const existing = readers.find((r) => r.id === editingReaderId);
-      if (!existing) return;
-      const updated: CardReaderDevice = {
-        ...existing,
-        name: rdrName.trim(),
-        deviceCode: rdrCode.trim().toUpperCase(),
-        gate: rdrGate.trim() || 'Main Gate',
-        kind: rdrKind,
-      };
-      onUpdateReader(updated);
-      onAddAudit('UPDATE_READER', 'reader', updated.deviceCode, `Updated reader ${updated.name}`);
-    } else {
-      const created: CardReaderDevice = {
-        id: `rdr-${Date.now()}`,
-        name: rdrName.trim(),
-        deviceCode: rdrCode.trim().toUpperCase(),
-        gate: rdrGate.trim() || 'Main Gate',
-        kind: rdrKind,
-        approved: true,
-        lastSeen: 'Just added',
-      };
-      onAddReader(created);
-      onAddAudit('ADD_READER', 'reader', created.deviceCode, `Registered reader ${created.name}`);
+    if (!rdrName.trim() || !rdrCode.trim() || isSavingReader) return;
+    setIsSavingReader(true);
+    try {
+      if (editingReaderId) {
+        const existing = readers.find((r) => r.id === editingReaderId);
+        if (!existing) return;
+        const updated: CardReaderDevice = {
+          ...existing,
+          name: rdrName.trim(),
+          deviceCode: rdrCode.trim().toUpperCase(),
+          gate: rdrGate.trim() || 'Main Gate',
+          kind: rdrKind,
+        };
+        onUpdateReader(updated);
+        onAddAudit('UPDATE_READER', 'reader', updated.deviceCode, `Updated reader ${updated.name}`);
+      } else {
+        const created: CardReaderDevice = {
+          id: `rdr-${Date.now()}`,
+          name: rdrName.trim(),
+          deviceCode: rdrCode.trim().toUpperCase(),
+          gate: rdrGate.trim() || 'Main Gate',
+          kind: rdrKind,
+          approved: true,
+          lastSeen: 'Just added',
+        };
+        onAddReader(created);
+        onAddAudit('ADD_READER', 'reader', created.deviceCode, `Registered reader ${created.name}`);
+      }
+      resetReaderForm();
+    } finally {
+      setIsSavingReader(false);
     }
-    resetReaderForm();
   };
 
-  const processTap = (rawCode: string, fromOfflineSync = false) => {
-    const cardCode = rawCode.trim().toUpperCase();
-    if (!cardCode) return;
+  const matchLocalPerson = (rawUpper: string, compactUid: string) => {
+    const stu = students.find((s) => {
+      if (s.cardUid && compactUid.length >= 4 && normalizeNfcUid(s.cardUid) === compactUid) return true;
+      if (s.cardCode && s.cardCode.trim().toUpperCase() === rawUpper) return true;
+      if (s.cardCode && compactUid.length >= 4 && normalizeNfcUid(s.cardCode) === compactUid) return true;
+      if (s.virtualCardToken && s.virtualCardToken.trim().toUpperCase() === rawUpper) return true;
+      return false;
+    });
+    const tch = stu
+      ? undefined
+      : staff.find((t) => {
+          if (t.cardUid && compactUid.length >= 4 && normalizeNfcUid(t.cardUid) === compactUid) return true;
+          if (t.cardCode && t.cardCode.trim().toUpperCase() === rawUpper) return true;
+          if (t.cardCode && compactUid.length >= 4 && normalizeNfcUid(t.cardCode) === compactUid) return true;
+          return false;
+        });
+    return { stu, tch };
+  };
 
-    const reader = readers.find((r) => r.id === selectedReaderId);
-    const today = new Date().toISOString().slice(0, 10);
+  const emitServerConfirmedEvent = (evt: AttendanceEvent) => {
+    if (onServerAttendanceEvent) {
+      onServerAttendanceEvent(evt);
+    } else {
+      onRecordEvent(evt);
+    }
+  };
+
+  const processTap = async (
+    rawCode: string,
+    options?: { credentialType?: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID'; technology?: string }
+  ) => {
+    const trimmed = rawCode.trim();
+    if (!trimmed || isProcessingTap) return;
+
+    const rawUpper = trimmed.toUpperCase();
+    const compactUid = normalizeNfcUid(trimmed);
+    if (compactUid.length < 4) {
+      setLastFeedback({
+        tone: 'err',
+        badge: 'INVALID CARD',
+        title: 'Invalid NFC Identifier',
+        message: 'Card identifier is too short. Please tap or enter a valid NFC card UID or code.',
+        serverConfirmed: false,
+      });
+      return;
+    }
+
     const now = Date.now();
+    const todayIst = toIstDateKey(now);
+    const reader = readers.find((r) => r.id === selectedReaderId);
+    const inferredType: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID' =
+      options?.credentialType ??
+      (rawUpper === 'TEST-CARD-1001'
+        ? 'HCE_TOKEN'
+        : /^[0-9A-F:\-\s]{8,}$/.test(rawUpper)
+        ? 'RAW_UID'
+        : 'NDEF');
+    const credentialToSend = inferredType === 'RAW_UID' ? compactUid : rawUpper;
+    const clientEventId = makeClientEventId();
 
-    if (!reader || !reader.approved) {
-      const evt: AttendanceEvent = {
-        id: `att-${now}`,
-        schoolId: 'success-sarthi',
-        cardCode,
-        readerId: selectedReaderId || 'unknown',
+    // Offline queueing path (never claim PRESENT before backend confirmation)
+    if (!isOnline || simulateOffline) {
+      const queuedEvt: QueuedTapRecord = {
+        id: `att_${clientEventId}`,
+        schoolId,
+        cardCode: credentialToSend,
+        rawCredential: credentialToSend,
+        queueCredentialType: inferredType,
+        readerId: reader?.id || selectedReaderId || 'unknown',
         personId: '',
-        personName: 'Unregistered Device',
+        personName: 'Pending Sync',
         personType: 'unknown',
-        eventType: 'rejected_blocked',
+        eventType: 'tap_in',
         timestampMs: now,
-        dateKey: today,
-        reason: 'Tap rejected: reader/phone is not approved by Admin.',
-        offlineSynced: fromOfflineSync,
+        dateKey: todayIst,
+        reason: 'Queued offline — awaiting backend verification.',
+        offlineSynced: false,
+        credentialType: inferredType,
+        technology: options?.technology || inferredType,
+        clientEventId,
       };
-      onRecordEvent(evt);
-      setLastFeedback({ tone: 'err', text: `Rejected: reader "${reader?.name || selectedReaderId}" is not approved.` });
+      persistOffline([queuedEvt, ...offlineQueue]);
+      setLastFeedback({
+        tone: 'warn',
+        badge: 'QUEUED OFFLINE',
+        title: 'Saved to Offline Queue',
+        message: `Card ${credentialToSend} queued locally (${todayIst}). Attendance will be confirmed after syncing to the server.`,
+        dateKey: todayIst,
+        timestampMs: now,
+        serverConfirmed: false,
+      });
       return;
     }
 
-    const stu = students.find((s) => s.cardCode.toUpperCase() === cardCode);
-    const tch = staff.find((t) => t.cardCode.toUpperCase() === cardCode);
+    // Backend source-of-truth path (Supabase UAT)
+    if (backendKind === 'supabase') {
+      setIsProcessingTap(true);
+      const reqStart = performance.now();
+      try {
+        const headers = await getFirebaseAuthHeaders();
+        const res = await fetch('/api/attendance/nfc/tap', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            schoolId,
+            readerId: selectedReaderId || reader?.deviceCode || '',
+            credentialType: inferredType,
+            credential: credentialToSend,
+            technology: options?.technology || inferredType,
+            sessionId: `morning-gate-${todayIst}`,
+            clientEventId,
+            timestamp: new Date(now).toISOString(),
+          }),
+        });
+        const timingMs = Math.round(performance.now() - reqStart);
+        const data = (await res.json().catch(() => null)) as TapApiResponse | null;
 
-    if (!stu && !tch) {
-      const evt: AttendanceEvent = {
-        id: `att-${now}`,
-        schoolId: 'success-sarthi',
-        cardCode,
-        readerId: reader.id,
-        personId: '',
-        personName: 'Unknown Card',
-        personType: 'unknown',
-        eventType: 'rejected_unknown',
-        timestampMs: now,
-        dateKey: today,
-        reason: 'Card code not linked to any enrolled student or staff member.',
-        offlineSynced: fromOfflineSync,
-      };
-      onRecordEvent(evt);
-      setLastFeedback({ tone: 'err', text: `Unknown card ${cardCode} rejected and logged.` });
+        if (!data) {
+          setLastFeedback({
+            tone: 'err',
+            badge: 'ERROR',
+            title: 'Invalid Server Response',
+            message: `HTTP ${res.status}. Please retry the tap.`,
+            serverConfirmed: false,
+            timingMs,
+          });
+          return;
+        }
+
+        if (data.status === 'MARKED' && data.attendance) {
+          const confirmedEvent: AttendanceEvent = {
+            id: data.attendance.id,
+            schoolId,
+            cardCode: credentialToSend,
+            readerId: selectedReaderId || reader?.id || 'unknown',
+            personId: data.student?.id || '',
+            personName: data.student?.name || 'Student',
+            personType: data.student?.personType || 'student',
+            eventType: data.attendance.eventType,
+            timestampMs: data.attendance.timestampMs,
+            dateKey: data.attendance.dateKey,
+            reason: data.message,
+            offlineSynced: false,
+            parentAlertSent: data.student?.personType === 'student',
+            credentialType: data.credentialType || inferredType,
+            technology: data.technology || inferredType,
+            clientEventId: data.clientEventId || clientEventId,
+            attendanceStatus: data.attendance.status,
+          };
+          emitServerConfirmedEvent(confirmedEvent);
+          setCardInput('');
+          setLastFeedback({
+            tone: 'ok',
+            badge: data.attendance.status,
+            title:
+              data.attendance.status === 'TAP_OUT'
+                ? 'Tap-Out Recorded'
+                : data.attendance.status === 'LATE'
+                ? 'Marked Late'
+                : 'Attendance Marked: PRESENT',
+            message: data.message,
+            studentName: data.student?.name,
+            studentLoginId: data.student?.loginId || data.student?.id,
+            className: data.student?.className,
+            dateKey: data.attendance.dateKey,
+            timestampMs: data.attendance.timestampMs,
+            serverConfirmed: true,
+            timingMs,
+          });
+          return;
+        }
+
+        if (data.status === 'ALREADY_MARKED') {
+          setLastFeedback({
+            tone: 'warn',
+            badge: 'ALREADY PRESENT TODAY',
+            title: 'ALREADY PRESENT TODAY',
+            message: data.message,
+            studentName: data.student?.name,
+            studentLoginId: data.student?.loginId || data.student?.id,
+            className: data.student?.className,
+            dateKey: data.attendance?.dateKey || todayIst,
+            timestampMs: data.attendance?.timestampMs,
+            serverConfirmed: true,
+            timingMs,
+          });
+          return;
+        }
+
+        // Log server-rejected events into recent list without duplicating
+        if (data.attendance && (data.status === 'UNKNOWN_CARD' || data.status === 'READER_UNAUTHORIZED')) {
+          emitServerConfirmedEvent({
+            id: data.attendance.id,
+            schoolId,
+            cardCode: credentialToSend,
+            readerId: selectedReaderId || 'unknown',
+            personId: data.student?.id || '',
+            personName:
+              data.student?.name ||
+              (data.status === 'READER_UNAUTHORIZED' ? 'Unregistered Device' : 'Unknown Card'),
+            personType: data.student?.personType || 'unknown',
+            eventType: data.attendance.eventType,
+            timestampMs: data.attendance.timestampMs,
+            dateKey: data.attendance.dateKey,
+            reason: data.message,
+            offlineSynced: false,
+            attendanceStatus: 'REJECTED',
+          });
+        }
+
+        setLastFeedback({
+          tone: 'err',
+          badge: data.status.replace(/_/g, ' '),
+          title:
+            data.status === 'UNKNOWN_CARD'
+              ? 'Unregistered NFC Card'
+              : data.status === 'READER_UNAUTHORIZED'
+              ? 'Reader Unauthorized'
+              : data.status === 'CARD_REVOKED'
+              ? 'Card Revoked'
+              : 'Attendance Rejected',
+          message: data.message || data.error || `Server rejected tap (HTTP ${res.status}).`,
+          studentName: data.student?.name,
+          studentLoginId: data.student?.loginId,
+          dateKey: data.attendance?.dateKey || todayIst,
+          serverConfirmed: true,
+          timingMs,
+        });
+      } catch (err) {
+        setLastFeedback({
+          tone: 'err',
+          badge: 'NETWORK ERROR',
+          title: 'Could Not Reach Attendance Server',
+          message:
+            err instanceof Error
+              ? `${err.message}. Your card input was kept so you can safely retry.`
+              : 'Network error processing tap. Please retry.',
+          serverConfirmed: false,
+        });
+      } finally {
+        setIsProcessingTap(false);
+      }
       return;
     }
 
-    const personId = stu ? stu.id : tch!.id;
-    const personName = stu ? stu.name : tch!.name;
-    const personType = stu ? 'student' : 'teacher';
+    // Local preview mode (uses identical normalization, IST date, personId dedupe & revocation checks)
+    setIsProcessingTap(true);
+    try {
+      if (!reader || !reader.approved) {
+        const evt: AttendanceEvent = {
+          id: `att_${clientEventId}`,
+          schoolId,
+          cardCode: credentialToSend,
+          readerId: selectedReaderId || 'unknown',
+          personId: '',
+          personName: 'Unregistered Device',
+          personType: 'unknown',
+          eventType: 'rejected_blocked',
+          timestampMs: now,
+          dateKey: todayIst,
+          reason: 'Tap rejected: reader/phone is not approved by Admin.',
+          offlineSynced: false,
+          attendanceStatus: 'REJECTED',
+        };
+        onRecordEvent(evt);
+        setLastFeedback({
+          tone: 'err',
+          badge: 'READER UNAUTHORIZED',
+          title: 'Reader Unauthorized',
+          message: `Rejected: reader "${reader?.name || selectedReaderId}" is not approved.`,
+          dateKey: todayIst,
+          serverConfirmed: false,
+        });
+        return;
+      }
 
-    const recentSame = events.find(
-      (e) =>
-        e.cardCode.toUpperCase() === cardCode &&
-        e.dateKey === today &&
-        (e.eventType === 'tap_in' || e.eventType === 'tap_out') &&
-        now - e.timestampMs < 2 * 60 * 1000
-    );
+      const { stu, tch } = matchLocalPerson(rawUpper, compactUid);
+      if (!stu && !tch) {
+        const evt: AttendanceEvent = {
+          id: `att_${clientEventId}`,
+          schoolId,
+          cardCode: credentialToSend,
+          readerId: reader.id,
+          personId: '',
+          personName: 'Unknown Card',
+          personType: 'unknown',
+          eventType: 'rejected_unknown',
+          timestampMs: now,
+          dateKey: todayIst,
+          reason: `Card (${credentialToSend}) not linked to any enrolled student or staff member.`,
+          offlineSynced: false,
+          attendanceStatus: 'REJECTED',
+        };
+        onRecordEvent(evt);
+        setLastFeedback({
+          tone: 'err',
+          badge: 'UNKNOWN CARD',
+          title: 'Unregistered NFC Card',
+          message: `Unknown card ${credentialToSend} rejected and logged.`,
+          dateKey: todayIst,
+          serverConfirmed: false,
+        });
+        return;
+      }
 
-    if (recentSame) {
-      const evt: AttendanceEvent = {
-        id: `att-${now}`,
-        schoolId: 'success-sarthi',
-        cardCode,
+      if (stu?.cardStatus === 'revoked') {
+        setLastFeedback({
+          tone: 'err',
+          badge: 'CARD REVOKED',
+          title: 'Card Revoked',
+          message: `Card revoked for ${stu.name}. Contact school admin for reissue.`,
+          studentName: stu.name,
+          studentLoginId: stu.loginId,
+          dateKey: todayIst,
+          serverConfirmed: false,
+        });
+        return;
+      }
+
+      const personId = stu ? stu.id : tch!.id;
+      const personLoginId = stu ? stu.loginId : tch!.loginId;
+      const personName = stu ? stu.name : tch!.name;
+      const personType: 'student' | 'teacher' = stu ? 'student' : 'teacher';
+      const personClass = stu ? `${stu.className}-${stu.section}` : tch!.department;
+
+      const recentSame = events.find(
+        (e) =>
+          e.personId === personId &&
+          e.dateKey === todayIst &&
+          (e.eventType === 'tap_in' || e.eventType === 'tap_out') &&
+          Math.abs(now - e.timestampMs) < 2 * 60 * 1000
+      );
+
+      if (recentSame) {
+        setLastFeedback({
+          tone: 'warn',
+          badge: 'ALREADY PRESENT TODAY',
+          title: 'ALREADY PRESENT TODAY',
+          message: `${personName} (${personLoginId}) was already marked ${recentSame.attendanceStatus || 'PRESENT'} at ${formatIstClock(recentSame.timestampMs)}. No duplicate record created.`,
+          studentName: personName,
+          studentLoginId: personLoginId,
+          className: personClass,
+          dateKey: recentSame.dateKey,
+          timestampMs: recentSame.timestampMs,
+          serverConfirmed: false,
+        });
+        return;
+      }
+
+      const hasTapInToday = events.some(
+        (e) => e.personId === personId && e.dateKey === todayIst && e.eventType === 'tap_in'
+      );
+      const eventType: AttendanceEvent['eventType'] = hasTapInToday ? 'tap_out' : 'tap_in';
+      const attendanceStatus: 'PRESENT' | 'TAP_OUT' = eventType === 'tap_out' ? 'TAP_OUT' : 'PRESENT';
+
+      const newEvent: AttendanceEvent = {
+        id: `att_${clientEventId}`,
+        schoolId,
+        cardCode: stu?.cardCode || credentialToSend,
         readerId: reader.id,
         personId,
         personName,
         personType,
-        eventType: 'duplicate_ignored',
+        eventType,
         timestampMs: now,
-        dateKey: today,
-        reason: 'Repeat tap within 2 minutes ignored per attendance policy.',
-        offlineSynced: fromOfflineSync,
+        dateKey: todayIst,
+        offlineSynced: false,
+        parentAlertSent: personType === 'student',
+        credentialType: inferredType,
+        clientEventId,
+        attendanceStatus,
       };
-      onRecordEvent(evt);
-      setLastFeedback({ tone: 'warn', text: `Ignored duplicate tap for ${personName} (within 2 minutes).` });
-      return;
-    }
-
-    const hasTapInToday = events.some(
-      (e) => e.cardCode.toUpperCase() === cardCode && e.dateKey === today && e.eventType === 'tap_in'
-    );
-    const eventType: AttendanceEvent['eventType'] = hasTapInToday ? 'tap_out' : 'tap_in';
-
-    const newEvent: AttendanceEvent = {
-      id: `att-${now}-${Math.floor(Math.random() * 100)}`,
-      schoolId: 'success-sarthi',
-      cardCode,
-      readerId: reader.id,
-      personId,
-      personName,
-      personType,
-      eventType,
-      timestampMs: now,
-      dateKey: today,
-      offlineSynced: fromOfflineSync,
-      parentAlertSent: personType === 'student',
-    };
-
-    if ((!isOnline || simulateOffline) && !fromOfflineSync) {
-      persistOffline([newEvent, ...offlineQueue]);
+      onRecordEvent(newEvent);
+      setCardInput('');
       setLastFeedback({
-        tone: 'warn',
-        text: `Saved offline for ${personName} (${eventType === 'tap_in' ? 'Tap-In' : 'Tap-Out'}). Queue ready to sync.`,
+        tone: 'ok',
+        badge: attendanceStatus,
+        title: attendanceStatus === 'TAP_OUT' ? 'Tap-Out Recorded (Local Demo)' : 'Attendance Marked: PRESENT (Local Demo)',
+        message: `${personName} (${personLoginId}) marked ${attendanceStatus}.`,
+        studentName: personName,
+        studentLoginId: personLoginId,
+        className: personClass,
+        dateKey: todayIst,
+        timestampMs: now,
+        serverConfirmed: false,
       });
+    } finally {
+      setIsProcessingTap(false);
+    }
+  };
+
+  const handleSyncOfflineQueue = async () => {
+    if (offlineQueue.length === 0 || isSyncing) return;
+    setIsSyncing(true);
+    try {
+      if (backendKind === 'supabase') {
+        const headers = await getFirebaseAuthHeaders();
+        const res = await fetch('/api/attendance/nfc/sync', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            schoolId,
+            events: offlineQueue.map((q) => ({
+              readerId: q.readerId,
+              credentialType: q.queueCredentialType || q.credentialType || 'NDEF',
+              credential: q.rawCredential || q.cardCode,
+              technology: q.technology || q.queueCredentialType || 'NDEF',
+              sessionId: q.sessionId || `morning-gate-${q.dateKey}`,
+              clientEventId: q.clientEventId || q.id.replace(/^att_/, ''),
+              timestamp: new Date(q.timestampMs).toISOString(),
+            })),
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          syncedCount?: number;
+          results?: TapApiResponse[];
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.ok || !Array.isArray(data.results)) {
+          setLastFeedback({
+            tone: 'err',
+            badge: 'SYNC FAILED',
+            title: 'Offline Sync Failed',
+            message: data?.error || `HTTP ${res.status}. Queued items were preserved safely for retry.`,
+            serverConfirmed: false,
+          });
+          return;
+        }
+        const remaining: QueuedTapRecord[] = [];
+        let markedCount = 0;
+        offlineQueue.forEach((q, idx) => {
+          const outcome = data.results?.[idx];
+          if (!outcome || outcome.status === 'SERVER_ERROR') {
+            remaining.push(q);
+            return;
+          }
+          if (outcome.status === 'MARKED' && outcome.attendance) {
+            markedCount += 1;
+            emitServerConfirmedEvent({
+              id: outcome.attendance.id,
+              schoolId,
+              cardCode: q.rawCredential || q.cardCode,
+              readerId: q.readerId,
+              personId: outcome.student?.id || '',
+              personName: outcome.student?.name || 'Student',
+              personType: outcome.student?.personType || 'student',
+              eventType: outcome.attendance.eventType,
+              timestampMs: outcome.attendance.timestampMs,
+              dateKey: outcome.attendance.dateKey,
+              reason: outcome.message,
+              offlineSynced: true,
+              attendanceStatus: outcome.attendance.status,
+            });
+          }
+        });
+        persistOffline(remaining);
+        setLastFeedback({
+          tone: remaining.length > 0 ? 'warn' : 'ok',
+          badge: remaining.length > 0 ? 'PARTIAL SYNC' : 'SYNC COMPLETE',
+          title: `Synced ${markedCount} Record(s)`,
+          message:
+            remaining.length > 0
+              ? `${remaining.length} event(s) kept in queue due to transient errors.`
+              : `All queued offline events processed by server without duplicates.`,
+          serverConfirmed: true,
+        });
+        return;
+      }
+
+      // Local demo sync
+      let synced = 0;
+      offlineQueue.forEach((evt) => {
+        const exists = events.some((e) => e.id === evt.id || (evt.clientEventId && e.clientEventId === evt.clientEventId));
+        if (!exists) {
+          onRecordEvent({ ...evt, offlineSynced: true });
+          synced += 1;
+        }
+      });
+      persistOffline([]);
+      setLastFeedback({
+        tone: 'ok',
+        badge: 'SYNC COMPLETE',
+        title: `Synced ${synced} Offline Record(s)`,
+        message: 'Local demo queue cleared without duplicates.',
+        serverConfirmed: false,
+      });
+    } catch (err) {
+      setLastFeedback({
+        tone: 'err',
+        badge: 'SYNC ERROR',
+        title: 'Offline Sync Interrupted',
+        message: err instanceof Error ? err.message : 'Unable to reach server. Queue preserved.',
+        serverConfirmed: false,
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleTogglePhoneNfc = async () => {
+    if (isScannerActive) {
+      nfcAbortRef.current?.abort();
+      nfcAbortRef.current = null;
+      setIsScannerActive(false);
       return;
     }
-
-    onRecordEvent(newEvent);
-    setLastFeedback({
-      tone: 'ok',
-      text: `${personName} marked ${eventType === 'tap_in' ? 'Tap-In (Present)' : 'Tap-Out'}${
-        personType === 'student' ? ' · Parent alert dispatched' : ''
-      }.`,
-    });
-  };
-
-  const handleSyncOfflineQueue = () => {
-    let synced = 0;
-    offlineQueue.forEach((evt) => {
-      const exists = events.some((e) => e.id === evt.id);
-      if (!exists) {
-        onRecordEvent({ ...evt, offlineSynced: true });
-        synced += 1;
-      }
-    });
-    persistOffline([]);
-    setLastFeedback({ tone: 'ok', text: `Synced ${synced} offline tap record(s) without duplicates.` });
-  };
-
-  const handleStartPhoneNfc = async () => {
     const win = window as unknown as {
-      NDEFReader?: new () => { scan: () => Promise<void>; onreading: ((e: { serialNumber?: string }) => void) | null };
+      NDEFReader?: new () => {
+        scan: (opts?: { signal?: AbortSignal }) => Promise<void>;
+        onreading: ((e: { serialNumber?: string }) => void) | null;
+      };
     };
     if (!win.NDEFReader) {
       setLastFeedback({
         tone: 'warn',
-        text: 'Web NFC is available on NFC-enabled Android Chrome handsets (NTAG213 / 13.56 MHz). Use the tap buttons below to test on desktop.',
+        badge: 'UNSUPPORTED',
+        title: 'Web NFC Not Available',
+        message:
+          'Web NFC works on NFC-enabled Android Chrome handsets (NTAG213 / 13.56 MHz). Use the tap input or quick-tap buttons on desktop.',
+        serverConfirmed: false,
       });
       return;
     }
     try {
+      const controller = new AbortController();
+      nfcAbortRef.current = controller;
       const ndef = new win.NDEFReader();
-      await ndef.scan();
+      await ndef.scan({ signal: controller.signal });
+      setIsScannerActive(true);
       ndef.onreading = (reading) => {
-        if (reading.serialNumber) processTap(reading.serialNumber);
+        if (reading.serialNumber) {
+          const normalized = normalizeNfcUid(reading.serialNumber);
+          void processTap(normalized, { credentialType: 'RAW_UID', technology: 'WEB_NFC' });
+        }
       };
-      setLastFeedback({ tone: 'ok', text: 'Android phone scan mode active. Tap an NTAG213 card against the back of the device.' });
+      setLastFeedback({
+        tone: 'ok',
+        badge: 'SCANNER ACTIVE',
+        title: 'Android Phone Scan Mode Active',
+        message: 'Tap an NTAG213 card against the back of the device. Tap "Stop Scanner" when done.',
+        serverConfirmed: false,
+      });
     } catch (err) {
-      setLastFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to start NFC scan mode.' });
+      nfcAbortRef.current = null;
+      setIsScannerActive(false);
+      setLastFeedback({
+        tone: 'err',
+        badge: 'SCANNER ERROR',
+        title: 'Unable to Start NFC Scanner',
+        message: err instanceof Error ? err.message : 'Unable to start NFC scan mode.',
+        serverConfirmed: false,
+      });
     }
   };
 
-  const handleManualCorrection = (e: React.FormEvent) => {
+  const handleManualCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualName || manualReason.trim().length < 5) {
-      setLastFeedback({ tone: 'err', text: 'Manual corrections require a clear reason (min 5 characters).' });
+    if (isSavingManual) return;
+    const stu = students.find((s) => s.id === manualStudentId);
+    if (!stu || manualReason.trim().length < 5) {
+      setLastFeedback({
+        tone: 'err',
+        badge: 'VALIDATION',
+        title: 'Reason Required',
+        message: 'Manual corrections require a student selection and a clear reason (min 5 characters).',
+        serverConfirmed: false,
+      });
       return;
     }
-    const stu = students.find((s) => s.name === manualName);
-    const now = Date.now();
-    onRecordEvent({
-      id: `att-man-${now}`,
-      schoolId: 'success-sarthi',
-      cardCode: stu?.cardCode || 'MANUAL',
-      readerId: 'admin-override',
-      personId: stu?.id || '',
-      personName: manualName,
-      personType: 'student',
-      eventType: 'manual_correction',
-      timestampMs: now,
-      dateKey: new Date().toISOString().slice(0, 10),
-      reason: manualReason.trim(),
-      offlineSynced: false,
-    });
-    onAddAudit('MANUAL_ATTENDANCE_CORRECTION', 'student', stu?.loginId || manualName, manualReason.trim());
-    setManualReason('');
-    setLastFeedback({ tone: 'ok', text: `Manual correction recorded for ${manualName} and logged in Audit Log.` });
+    setIsSavingManual(true);
+    try {
+      const now = Date.now();
+      const todayIst = toIstDateKey(now);
+      onRecordEvent({
+        id: `att-man-${now}`,
+        schoolId,
+        cardCode: stu.cardUid || stu.cardCode || 'MANUAL',
+        readerId: 'admin-override',
+        personId: stu.id,
+        personName: stu.name,
+        personType: 'student',
+        eventType: 'manual_correction',
+        timestampMs: now,
+        dateKey: todayIst,
+        reason: manualReason.trim(),
+        offlineSynced: false,
+        attendanceStatus: 'PRESENT',
+      });
+      onAddAudit('MANUAL_ATTENDANCE_CORRECTION', 'student', stu.loginId || stu.name, manualReason.trim());
+      setManualReason('');
+      setLastFeedback({
+        tone: 'ok',
+        badge: 'RECORDED',
+        title: 'Manual Correction Saved',
+        message: `Manual correction recorded for ${stu.name} (${stu.loginId}) on ${todayIst} and logged in Audit Log.`,
+        studentName: stu.name,
+        studentLoginId: stu.loginId,
+        dateKey: todayIst,
+        timestampMs: now,
+        serverConfirmed: false,
+      });
+    } finally {
+      setIsSavingManual(false);
+    }
   };
 
   return (
@@ -299,7 +838,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">NFC / RFID Card Attendance</h2>
           <p className="mt-1 text-sm text-slate-600">
-            13.56 MHz NTAG213 cards · Cut-off <span className="font-mono">{cutoffTime}</span> · Full reader & log CRUD with audit trail
+            13.56 MHz NTAG213 cards · Cut-off <span className="font-mono">{cutoffTime} IST</span> ·{' '}
+            {backendKind === 'supabase' ? 'Server-verified attendance' : 'Local preview mode'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -317,11 +857,13 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={handleStartPhoneNfc}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+            onClick={() => void handleTogglePhoneNfc()}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-white cursor-pointer ${
+              isScannerActive ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0F2942] hover:bg-[#1A3D5C]'
+            }`}
           >
             <Smartphone className="h-3.5 w-3.5" />
-            Phone Scanner Mode
+            {isScannerActive ? 'Stop Scanner' : 'Phone Scanner Mode'}
           </button>
         </div>
       </div>
@@ -334,7 +876,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               <select
                 value={selectedReaderId}
                 onChange={(e) => setSelectedReaderId(e.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                disabled={isProcessingTap}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60"
               >
                 {readers.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -344,53 +887,79 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               </select>
             </div>
             <div className="flex-1">
-              <label className="block text-xs font-medium text-slate-700">Tap / Enter Card Code</label>
-              <div className="mt-1 flex gap-2">
+              <label className="block text-xs font-medium text-slate-700">Tap / Enter Card UID or Code</label>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void processTap(cardInput);
+                }}
+                className="mt-1 flex gap-2"
+              >
                 <input
                   type="text"
                   value={cardInput}
                   onChange={(e) => setCardInput(e.target.value)}
-                  placeholder="NTAG-04A2-8811"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs focus:border-[#0F2942] focus:outline-none"
+                  disabled={isProcessingTap}
+                  placeholder="04A28811 or NTAG-04A2"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs focus:border-[#0F2942] focus:outline-none disabled:opacity-60"
                 />
                 <button
-                  type="button"
-                  onClick={() => processTap(cardInput)}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] whitespace-nowrap cursor-pointer"
+                  type="submit"
+                  disabled={isProcessingTap || !cardInput.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
-                  <Nfc className="h-3.5 w-3.5" />
-                  Tap
+                  {isProcessingTap ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Nfc className="h-3.5 w-3.5" />}
+                  {isProcessingTap ? 'Processing...' : 'Tap'}
                 </button>
-              </div>
+              </form>
             </div>
           </div>
 
           <div>
-            <p className="text-xs font-medium text-slate-500">Quick tap linked cards (separate from login IDs):</p>
+            <p className="text-xs font-medium text-slate-500">Quick tap linked cards (uses UID when registered):</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              {students.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => processTap(s.cardCode)}
-                  className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white cursor-pointer"
-                >
-                  {s.name} · <span className="font-mono text-slate-500">{s.cardCode}</span>
-                </button>
-              ))}
+              {students.map((s) => {
+                const tapToken = s.cardUid ? normalizeNfcUid(s.cardUid) : s.cardCode;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    disabled={isProcessingTap}
+                    onClick={() =>
+                      void processTap(tapToken, {
+                        credentialType: s.cardUid ? 'RAW_UID' : 'NDEF',
+                        technology: 'QUICK_TAP',
+                      })
+                    }
+                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {s.name} · <span className="font-mono text-slate-500">{tapToken}</span>
+                  </button>
+                );
+              })}
               {staff[0] && (
                 <button
                   type="button"
-                  onClick={() => processTap(staff[0].cardCode)}
-                  className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white cursor-pointer"
+                  disabled={isProcessingTap}
+                  onClick={() =>
+                    void processTap(staff[0].cardUid ? normalizeNfcUid(staff[0].cardUid) : staff[0].cardCode, {
+                      credentialType: staff[0].cardUid ? 'RAW_UID' : 'NDEF',
+                      technology: 'QUICK_TAP',
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white disabled:opacity-50 cursor-pointer"
                 >
-                  {staff[0].name} (Teacher) · <span className="font-mono text-slate-500">{staff[0].cardCode}</span>
+                  {staff[0].name} (Teacher) ·{' '}
+                  <span className="font-mono text-slate-500">
+                    {staff[0].cardUid ? normalizeNfcUid(staff[0].cardUid) : staff[0].cardCode}
+                  </span>
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => processTap('UNKNOWN-9999')}
-                className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800 hover:bg-rose-100 cursor-pointer"
+                disabled={isProcessingTap}
+                onClick={() => void processTap('UNKNOWN-9999', { credentialType: 'NDEF', technology: 'QUICK_TAP' })}
+                className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
               >
                 Test Unknown Card
               </button>
@@ -399,20 +968,65 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
           {lastFeedback && (
             <div
-              className={`flex items-start gap-2 rounded-md border px-3.5 py-2.5 text-xs ${
+              className={`rounded-md border p-4 text-xs space-y-1.5 ${
                 lastFeedback.tone === 'ok'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
                   : lastFeedback.tone === 'warn'
-                  ? 'border-amber-200 bg-amber-50 text-amber-900'
-                  : 'border-rose-200 bg-rose-50 text-rose-900'
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-rose-300 bg-rose-50 text-rose-950'
               }`}
             >
-              {lastFeedback.tone === 'ok' ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <ShieldAlert className="h-4 w-4 shrink-0" />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  {lastFeedback.tone === 'ok' ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                  ) : (
+                    <ShieldAlert
+                      className={`h-4 w-4 shrink-0 ${
+                        lastFeedback.tone === 'warn' ? 'text-amber-700' : 'text-rose-700'
+                      }`}
+                    />
+                  )}
+                  <span>{lastFeedback.title}</span>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold tracking-wide ${
+                    lastFeedback.tone === 'ok'
+                      ? 'bg-emerald-700 text-white'
+                      : lastFeedback.tone === 'warn'
+                      ? 'bg-amber-700 text-white'
+                      : 'bg-rose-700 text-white'
+                  }`}
+                >
+                  {lastFeedback.badge}
+                </span>
+              </div>
+              {(lastFeedback.studentName || lastFeedback.studentLoginId || lastFeedback.dateKey) && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1 text-[11px] font-mono opacity-90">
+                  {lastFeedback.studentName && (
+                    <div>
+                      <span className="opacity-70">Name:</span> <strong>{lastFeedback.studentName}</strong>
+                    </div>
+                  )}
+                  {lastFeedback.studentLoginId && (
+                    <div>
+                      <span className="opacity-70">ID:</span> <strong>{lastFeedback.studentLoginId}</strong>
+                    </div>
+                  )}
+                  {lastFeedback.dateKey && (
+                    <div>
+                      <span className="opacity-70">Date:</span> <strong>{lastFeedback.dateKey}</strong>
+                      {lastFeedback.timestampMs ? ` · ${formatIstClock(lastFeedback.timestampMs)}` : ''}
+                    </div>
+                  )}
+                </div>
               )}
-              <span>{lastFeedback.text}</span>
+              <p className="opacity-90">{lastFeedback.message}</p>
+              {lastFeedback.timingMs !== undefined && (
+                <p className="text-[10px] font-mono opacity-70">
+                  {lastFeedback.serverConfirmed ? 'Backend verified' : 'Local'} · {lastFeedback.timingMs} ms
+                </p>
+              )}
             </div>
           )}
 
@@ -421,26 +1035,28 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               <span>{offlineQueue.length} tap event(s) buffered offline.</span>
               <button
                 type="button"
-                onClick={handleSyncOfflineQueue}
-                className="inline-flex items-center gap-1 rounded bg-amber-900 px-3 py-1 text-white hover:bg-amber-800 cursor-pointer"
+                disabled={isSyncing}
+                onClick={() => void handleSyncOfflineQueue()}
+                className="inline-flex items-center gap-1 rounded bg-amber-900 px-3 py-1 text-white hover:bg-amber-800 disabled:opacity-60 cursor-pointer"
               >
-                <RefreshCw className="h-3 w-3" />
-                Sync Now
+                <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                {isSyncing ? 'Syncing...' : 'Sync Now'}
               </button>
             </div>
           )}
 
-          <form onSubmit={handleManualCorrection} className="border-t border-slate-200 pt-4 space-y-2.5">
+          <form onSubmit={(e) => void handleManualCorrection(e)} className="border-t border-slate-200 pt-4 space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#0F2942]">Manual Attendance Correction</h3>
             <div className="flex flex-wrap gap-2">
               <select
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
+                value={manualStudentId}
+                onChange={(e) => setManualStudentId(e.target.value)}
+                disabled={isSavingManual}
                 className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
               >
                 {students.map((s) => (
-                  <option key={s.id} value={s.name}>
-                    {s.name} ({s.className}-{s.section})
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.loginId} · {s.className}-{s.section})
                   </option>
                 ))}
               </select>
@@ -448,14 +1064,17 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 type="text"
                 value={manualReason}
                 onChange={(e) => setManualReason(e.target.value)}
+                disabled={isSavingManual}
                 placeholder="Reason (required for audit log)..."
                 className="flex-1 min-w-[180px] rounded-md border border-slate-300 px-3 py-1.5 text-xs"
               />
               <button
                 type="submit"
-                className="rounded-md border border-[#0F2942] bg-white px-3 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                disabled={isSavingManual}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942] bg-white px-3 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
-                Record Correction
+                {isSavingManual && <Loader2 className="h-3 w-3 animate-spin" />}
+                {isSavingManual ? 'Saving...' : 'Record Correction'}
               </button>
             </div>
           </form>
@@ -467,6 +1086,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           <div className="divide-y divide-slate-100">
             {readers.map((r) => {
               const delKey = `rdr:${r.id}`;
+              const isRowBusy = busyKey === delKey || busyKey === `tog:${r.id}`;
               return (
                 <div key={r.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
                   <div className="min-w-0">
@@ -478,12 +1098,23 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      disabled={isRowBusy}
                       onClick={() => {
-                        const next = { ...r, approved: !r.approved };
-                        onUpdateReader(next);
-                        onAddAudit('TOGGLE_READER_APPROVAL', 'reader', r.deviceCode, `Approved set to ${next.approved}`);
+                        setBusyKey(`tog:${r.id}`);
+                        try {
+                          const next = { ...r, approved: !r.approved };
+                          onUpdateReader(next);
+                          onAddAudit(
+                            'TOGGLE_READER_APPROVAL',
+                            'reader',
+                            r.deviceCode,
+                            `Approved set to ${next.approved}`
+                          );
+                        } finally {
+                          setBusyKey(null);
+                        }
                       }}
-                      className={`rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                      className={`rounded-md px-2 py-1 text-[11px] font-medium disabled:opacity-50 cursor-pointer ${
                         r.approved
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : 'bg-slate-100 text-slate-700 border border-slate-300'
@@ -501,6 +1132,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         setRdrKind(r.kind);
                       }}
                       className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      aria-label={`Edit ${r.name}`}
                     >
                       <Edit3 className="h-3.5 w-3.5" />
                     </button>
@@ -508,16 +1140,26 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                       <span className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          disabled={isRowBusy}
                           onClick={() => {
-                            onDeleteReader(r.id);
-                            onAddAudit('DELETE_READER', 'reader', r.deviceCode, `Removed reader ${r.name}`);
-                            setConfirmDeleteKey(null);
+                            setBusyKey(delKey);
+                            try {
+                              onDeleteReader(r.id);
+                              onAddAudit('DELETE_READER', 'reader', r.deviceCode, `Removed reader ${r.name}`);
+                              setConfirmDeleteKey(null);
+                            } finally {
+                              setBusyKey(null);
+                            }
                           }}
-                          className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                          className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white disabled:opacity-50 cursor-pointer"
                         >
                           Del
                         </button>
-                        <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(null)}
+                          className="text-[10px] text-slate-500 cursor-pointer"
+                        >
                           No
                         </button>
                       </span>
@@ -526,6 +1168,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         type="button"
                         onClick={() => setConfirmDeleteKey(delKey)}
                         className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        aria-label={`Delete ${r.name}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -536,27 +1179,59 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             })}
           </div>
 
-          <form onSubmit={handleSaveReader} className="border-t border-slate-200 pt-3 space-y-2 text-xs">
+          <form onSubmit={(e) => void handleSaveReader(e)} className="border-t border-slate-200 pt-3 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <p className="font-semibold text-[#0F2942]">{editingReaderId ? 'Edit Reader' : 'Register New Reader / Phone'}</p>
+              <p className="font-semibold text-[#0F2942]">
+                {editingReaderId ? 'Edit Reader' : 'Register New Reader / Phone'}
+              </p>
               {editingReaderId && (
                 <button type="button" onClick={resetReaderForm} className="text-slate-500 hover:underline cursor-pointer">
                   Cancel
                 </button>
               )}
             </div>
-            <input required value={rdrName} onChange={(e) => setRdrName(e.target.value)} placeholder="Reader name" className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
+            <input
+              required
+              disabled={isSavingReader}
+              value={rdrName}
+              onChange={(e) => setRdrName(e.target.value)}
+              placeholder="Reader name"
+              className="w-full rounded border border-slate-300 px-2.5 py-1.5"
+            />
             <div className="grid grid-cols-2 gap-2">
-              <input required value={rdrCode} onChange={(e) => setRdrCode(e.target.value)} placeholder="Device code" className="rounded border border-slate-300 px-2.5 py-1.5 font-mono" />
-              <input value={rdrGate} onChange={(e) => setRdrGate(e.target.value)} placeholder="Gate location" className="rounded border border-slate-300 px-2.5 py-1.5" />
+              <input
+                required
+                disabled={isSavingReader}
+                value={rdrCode}
+                onChange={(e) => setRdrCode(e.target.value)}
+                placeholder="Device code"
+                className="rounded border border-slate-300 px-2.5 py-1.5 font-mono"
+              />
+              <input
+                disabled={isSavingReader}
+                value={rdrGate}
+                onChange={(e) => setRdrGate(e.target.value)}
+                placeholder="Gate location"
+                className="rounded border border-slate-300 px-2.5 py-1.5"
+              />
             </div>
             <div className="flex gap-2">
-              <select value={rdrKind} onChange={(e) => setRdrKind(e.target.value as CardReaderDevice['kind'])} className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1.5">
+              <select
+                disabled={isSavingReader}
+                value={rdrKind}
+                onChange={(e) => setRdrKind(e.target.value as CardReaderDevice['kind'])}
+                className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1.5"
+              >
                 <option value="nfc-reader">NFC Hardware Reader</option>
                 <option value="android-phone">Android Phone Scanner</option>
               </select>
-              <button type="submit" className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-3 py-1.5 text-white cursor-pointer">
-                <Plus className="h-3.5 w-3.5" /> {editingReaderId ? 'Save' : 'Add'}
+              <button
+                type="submit"
+                disabled={isSavingReader}
+                className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-3 py-1.5 text-white disabled:opacity-60 cursor-pointer"
+              >
+                {isSavingReader ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                {isSavingReader ? 'Saving...' : editingReaderId ? 'Save' : 'Add'}
               </button>
             </div>
           </form>
@@ -572,7 +1247,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Time</th>
+                <th className="px-4 py-2.5 font-medium">Date / Time</th>
                 <th className="px-4 py-2.5 font-medium">Person</th>
                 <th className="px-4 py-2.5 font-medium">Card Code</th>
                 <th className="px-4 py-2.5 font-medium">Outcome</th>
@@ -586,14 +1261,18 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 return (
                   <tr key={evt.id} className="hover:bg-slate-50">
                     <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                      {new Date(evt.timestampMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      {evt.dateKey} · {formatIstClock(evt.timestampMs)}
                     </td>
                     <td className="px-4 py-2.5 font-medium text-slate-900">
                       {evt.personName} <span className="text-slate-400">· {evt.personType}</span>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-slate-600">{evt.cardCode}</td>
                     <td className="px-4 py-2.5 font-medium whitespace-nowrap">
-                      {evt.eventType === 'tap_in' && <span className="text-emerald-700">Tap-In (Present)</span>}
+                      {evt.eventType === 'tap_in' && (
+                        <span className="text-emerald-700">
+                          {evt.attendanceStatus === 'LATE' ? 'Tap-In (Late)' : 'Tap-In (Present)'}
+                        </span>
+                      )}
                       {evt.eventType === 'tap_out' && <span className="text-sky-700">Tap-Out</span>}
                       {evt.eventType === 'duplicate_ignored' && <span className="text-amber-700">Duplicate Ignored</span>}
                       {evt.eventType === 'rejected_unknown' && <span className="text-rose-700">Rejected Unknown</span>}
@@ -610,6 +1289,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                           type="button"
                           onClick={() => setEditingEvent({ ...evt })}
                           className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          aria-label={`Edit attendance entry for ${evt.personName}`}
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -619,14 +1299,23 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                               type="button"
                               onClick={() => {
                                 onDeleteEvent(evt.id);
-                                onAddAudit('DELETE_ATTENDANCE_EVENT', 'attendance', evt.id, `Removed log for ${evt.personName}`);
+                                onAddAudit(
+                                  'DELETE_ATTENDANCE_EVENT',
+                                  'attendance',
+                                  evt.id,
+                                  `Removed log for ${evt.personName}`
+                                );
                                 setConfirmDeleteKey(null);
                               }}
                               className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
                             >
                               Del
                             </button>
-                            <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="text-[10px] text-slate-500 cursor-pointer"
+                            >
                               No
                             </button>
                           </span>
@@ -635,6 +1324,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                             type="button"
                             onClick={() => setConfirmDeleteKey(delKey)}
                             className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            aria-label={`Delete attendance entry for ${evt.personName}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -654,18 +1344,28 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Attendance Entry</h3>
-              <button type="button" onClick={() => setEditingEvent(null)} className="rounded p-1 hover:bg-slate-100 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setEditingEvent(null)}
+                className="rounded p-1 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close modal"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
-              <p className="font-medium text-slate-700">{editingEvent.personName} · {editingEvent.cardCode}</p>
+              <p className="font-medium text-slate-700">
+                {editingEvent.personName} · {editingEvent.cardCode}
+              </p>
               <div>
                 <label className="block font-medium text-slate-600">Outcome</label>
                 <select
                   value={editingEvent.eventType}
                   onChange={(e) =>
-                    setEditingEvent({ ...editingEvent, eventType: e.target.value as AttendanceEvent['eventType'] })
+                    setEditingEvent({
+                      ...editingEvent,
+                      eventType: e.target.value as AttendanceEvent['eventType'],
+                    })
                   }
                   className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                 >
@@ -688,19 +1388,35 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingEvent(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setEditingEvent(null)}
+                className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer"
+              >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={isSavingEdit}
                 onClick={() => {
-                  onUpdateEvent(editingEvent);
-                  onAddAudit('UPDATE_ATTENDANCE_EVENT', 'attendance', editingEvent.id, editingEvent.reason || 'Admin updated log outcome');
-                  setEditingEvent(null);
+                  setIsSavingEdit(true);
+                  try {
+                    onUpdateEvent(editingEvent);
+                    onAddAudit(
+                      'UPDATE_ATTENDANCE_EVENT',
+                      'attendance',
+                      editingEvent.id,
+                      editingEvent.reason || 'Admin updated log outcome'
+                    );
+                    setEditingEvent(null);
+                  } finally {
+                    setIsSavingEdit(false);
+                  }
                 }}
-                className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-60 cursor-pointer"
               >
-                Save Entry
+                {isSavingEdit && <Loader2 className="h-3 w-3 animate-spin" />}
+                {isSavingEdit ? 'Saving...' : 'Save Entry'}
               </button>
             </div>
           </div>

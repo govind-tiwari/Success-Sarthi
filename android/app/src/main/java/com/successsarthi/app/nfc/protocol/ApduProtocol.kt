@@ -100,4 +100,13 @@ object ApduProtocol {
     fun bytesToHex(bytes: ByteArray): String {
         return bytes.joinToString("") { "%02X".format(it) }
     }
+
+    /**
+     * Normalizes hardware NFC UIDs identically to Web/Backend: strips ':', '-', and whitespace,
+     * and converts to uppercase hex (e.g., "04:a2:88:11" -> "04A28811").
+     */
+    fun normalizeNfcIdentifier(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.replace(Regex("[:\\-\\s]+"), "").uppercase()
+    }
 }

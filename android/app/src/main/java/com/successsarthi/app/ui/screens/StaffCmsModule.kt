@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,9 +53,11 @@ import com.successsarthi.app.ui.theme.SarthiColors
 @Composable
 fun WebsiteCmsModule(
     snapshot: ErpSnapshot,
-    onUpsertItem: (PublicContentItem) -> Unit,
+    busyKeys: Set<String> = emptySet(),
+    onUpsertItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteItem: (String) -> Unit,
 ) {
+    val isSavingCms = "cms_save" in busyKeys
     val context = LocalContext.current
     var formOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<PublicContentItem?>(null) }
@@ -154,13 +157,25 @@ fun WebsiteCmsModule(
                                             mediaUrl = mediaUrl.trim(),
                                             visible = visible,
                                         )
-                                    )
-                                    formOpen = false; editing = null
+                                    ) { ok ->
+                                        if (ok) {
+                                            formOpen = false
+                                            editing = null
+                                        }
+                                    }
                                 },
-                                enabled = title.isNotBlank(),
+                                enabled = !isSavingCms && title.isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                            ) { Text(if (editing != null) "Update Item" else "Publish Item") }
+                            ) {
+                                if (isSavingCms) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Saving...")
+                                } else {
+                                    Text(if (editing != null) "Update Item" else "Publish Item")
+                                }
+                            }
                         }
                     }
                 }
@@ -204,8 +219,13 @@ fun WebsiteCmsModule(
                         }) {
                             Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
                         }
-                        IconButton(onClick = { onDeleteItem(item.id) }) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete content item", tint = SarthiColors.DangerText)
+                        val isDeleting = "cms_del_${item.id}" in busyKeys
+                        IconButton(onClick = { onDeleteItem(item.id) }, enabled = !isDeleting) {
+                            if (isDeleting) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete content item", tint = SarthiColors.DangerText)
+                            }
                         }
                     }
                     HorizontalDivider(color = SarthiColors.Border)

@@ -187,3 +187,22 @@ export function downloadJsonFile(data: unknown, filename: string) {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+/**
+ * Normalizes hardware NFC UIDs consistently across Web NFC (colon-separated lowercase)
+ * and Android NfcAdapter (continuous uppercase hex). Strips ':', '-', and whitespace.
+ */
+export function normalizeNfcUid(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.replace(/[:\-\s]+/g, '').toUpperCase();
+}
+
+/**
+ * Converts a Unix millisecond timestamp to an IST (UTC+05:30) YYYY-MM-DD attendance date key.
+ * Matches backend and Android campus local timezone rules.
+ */
+export function toIstDateKey(timestampMs: number = Date.now()): string {
+  const safeMs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+  return new Date(safeMs + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
