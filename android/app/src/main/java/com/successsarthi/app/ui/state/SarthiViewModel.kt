@@ -102,6 +102,7 @@ data class SarthiUiState(
     val offlineQueueEnabled: Boolean = true,
     val pendingOfflineTapsCount: Int = 0,
     val lastAttendanceResult: AttendanceProcessResult? = null,
+    val attendancePopupResult: AttendanceProcessResult? = null,
     val nfcScanHistory: List<AttendanceProcessResult> = emptyList(),
 ) {
     fun isBusy(key: String): Boolean = key in busyKeys
@@ -508,7 +509,14 @@ class SarthiViewModel(
                         staffSession = updatedSession,
                         erpSnapshot = snapshot,
                         adminConsole = adminData,
+                        availableReaders = it.availableReaders.ifEmpty { snapshot.readers },
+                        selectedReaderId = it.selectedReaderId.takeIf { id ->
+                            snapshot.readers.any { r -> r.id == id && r.approved }
+                        } ?: snapshot.readers.firstOrNull { r -> r.approved }?.id ?: it.selectedReaderId,
                     )
+                }
+                if (Permissions.canAccessModule(updatedSession.role, updatedSession.approvalStatus, PortalModuleKey.ATTENDANCE)) {
+                    loadNfcReaderConfig()
                 }
             } catch (e: Exception) {
                 _uiState.update {
@@ -540,6 +548,7 @@ class SarthiViewModel(
                     adminConsole = null,
                     voluntaryPasswordChangeOpen = false,
                     lastAttendanceResult = null,
+                    attendancePopupResult = null,
                     nfcScanHistory = emptyList(),
                     statusMessage = "Signed out.",
                     errorMessage = null,
@@ -569,21 +578,16 @@ class SarthiViewModel(
     }
 
     fun openVirtualCardMode() {
-        val current = _uiState.value.route
-        val state = _uiState.value
-        if (state.studentSession == null && state.staffSession == null) {
-            openLoginModal()
-            return
-        }
         _uiState.update {
             it.copy(
-                previousRouteBeforeNfc = if (current != AppRoute.NFC_READER && current != AppRoute.VIRTUAL_CARD) current else it.previousRouteBeforeNfc,
-                route = AppRoute.VIRTUAL_CARD,
+                statusMessage = "Virtual ID card is currently disabled. Please tap a physical RFID/NFC card.",
                 errorMessage = null,
-                statusMessage = null,
             )
         }
-        refreshVirtualCard()
+    }
+
+    fun dismissAttendancePopup() {
+        _uiState.update { it.copy(attendancePopupResult = null) }
     }
 
     fun closeNfcSubScreen() {
@@ -609,8 +613,8 @@ class SarthiViewModel(
                     state.copy(
                         availableReaders = cfg.readers,
                         selectedReaderId = state.selectedReaderId.takeIf { id ->
-                            cfg.readers.any { it.id == id }
-                        } ?: cfg.defaultReaderId,
+                            cfg.readers.any { it.id == id && it.approved }
+                        } ?: cfg.readers.firstOrNull { it.approved }?.id ?: cfg.defaultReaderId,
                         availableSessions = cfg.sessions,
                         selectedSessionId = state.selectedSessionId.takeIf { id ->
                             cfg.sessions.any { it.id == id }
@@ -660,7 +664,10 @@ class SarthiViewModel(
         val staff = state.staffSession ?: return
         if (state.nfcProcessingTap) return
         val reader = state.availableReaders.find { it.id == state.selectedReaderId }
+            ?: state.availableReaders.firstOrNull { it.approved }
+            ?: state.erpSnapshot?.readers?.firstOrNull { it.approved }
             ?: state.availableReaders.firstOrNull()
+            ?: state.erpSnapshot?.readers?.firstOrNull()
         val session = state.availableSessions.find { it.id == state.selectedSessionId }
             ?: state.availableSessions.firstOrNull()
 
@@ -720,6 +727,7 @@ class SarthiViewModel(
                 current.copy(
                     nfcProcessingTap = false,
                     lastAttendanceResult = result,
+                    attendancePopupResult = result,
                     nfcScanHistory = (listOf(result) + current.nfcScanHistory).take(50),
                     pendingOfflineTapsCount = pendingCount,
                     erpSnapshot = updatedSnapshot,
@@ -911,10 +919,11 @@ class SarthiViewModel(
                             students = listOf(student) + currentSnapshot.students,
                             settings = currentSnapshot.settings.copy(studentIdNextSeq = allocated.nextSeq),
                         ),
-                        statusMessage = "Student added with ID $studentId (default password: password).",
+                        statusMessage = "Student added with ID $studentId (default password: password). Tap their RFID/NFC card now to mark attendance.",
                         errorMessage = null,
                     )
                 }
+                container.nfcReaderManager.resetDebounce()
                 onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to add student.") }
@@ -955,10 +964,11 @@ class SarthiViewModel(
                         erpSnapshot = currentSnapshot.copy(
                             students = currentSnapshot.students.map { s -> if (s.id == cleaned.id) cleaned else s }
                         ),
-                        statusMessage = "Updated ${cleaned.name}.",
+                        statusMessage = "Updated ${cleaned.name}. Tap their RFID/NFC card anytime to mark attendance.",
                         errorMessage = null,
                     )
                 }
+                container.nfcReaderManager.resetDebounce()
                 onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update student.") }

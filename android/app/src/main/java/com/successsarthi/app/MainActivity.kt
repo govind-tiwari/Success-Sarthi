@@ -14,7 +14,6 @@ import com.successsarthi.app.ui.screens.PublicHomeScreen
 import com.successsarthi.app.ui.screens.SignInDialog
 import com.successsarthi.app.ui.screens.StaffErpScreen
 import com.successsarthi.app.ui.screens.StudentPortalScreen
-import com.successsarthi.app.ui.screens.VirtualCardScreen
 import com.successsarthi.app.ui.state.AppRoute
 import com.successsarthi.app.ui.state.SarthiViewModel
 import com.successsarthi.app.ui.theme.SuccessSarthiTheme
@@ -76,16 +75,6 @@ class MainActivity : ComponentActivity() {
                             onToggleOfflineQueue = viewModel::setOfflineQueueEnabled,
                             onCardRead = viewModel::processNfcCardRead,
                             onSyncPendingQueue = viewModel::syncPendingNfcQueue,
-                            onOpenVirtualCard = viewModel::openVirtualCardMode,
-                        )
-                    }
-                    state.route == AppRoute.VIRTUAL_CARD -> {
-                        VirtualCardScreen(
-                            state = state,
-                            readerManager = appContainer.nfcReaderManager,
-                            onBack = viewModel::closeNfcSubScreen,
-                            onRefreshCard = viewModel::refreshVirtualCard,
-                            onToggleEnabled = viewModel::setVirtualCardEnabled,
                         )
                     }
                     state.route == AppRoute.STUDENT_PORTAL -> {
@@ -93,12 +82,11 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onRefresh = { viewModel.refreshStudentPortal() },
                             onChangePassword = viewModel::openVoluntaryPasswordChange,
-                            onOpenVirtualCard = viewModel::openVirtualCardMode,
                             onBackHome = viewModel::navigateToHome,
                             onSignOut = viewModel::signOut,
                         )
                     }
-                    state.route == AppRoute.STAFF_PORTAL -> {
+                    state.route == AppRoute.STAFF_PORTAL || state.route == AppRoute.VIRTUAL_CARD -> {
                         StaffErpScreen(
                             state = state,
                             readerManager = appContainer.nfcReaderManager,
@@ -106,7 +94,8 @@ class MainActivity : ComponentActivity() {
                             onBackHome = viewModel::navigateToHome,
                             onSignOut = viewModel::signOut,
                             onOpenNfcReaderMode = viewModel::openNfcReaderMode,
-                            onOpenVirtualCardMode = viewModel::openVirtualCardMode,
+                            onGlobalNfcCardRead = viewModel::processNfcCardRead,
+                            onDismissAttendancePopup = viewModel::dismissAttendancePopup,
                             onRecordNfcTap = viewModel::recordNfcTap,
                             onUpdateAdmissionStatus = viewModel::updateAdmissionStatus,
                             onAddStudent = viewModel::addStudent,

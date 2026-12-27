@@ -77,7 +77,6 @@ fun StudentPortalScreen(
     state: SarthiUiState,
     onRefresh: () -> Unit,
     onChangePassword: () -> Unit,
-    onOpenVirtualCard: () -> Unit,
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -471,28 +470,27 @@ fun StudentPortalScreen(
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "Virtual Student ID Card (HCE)",
+                                    "Physical RFID / NFC Attendance Card",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = Color.White,
                                 )
                                 Text(
-                                    "Emulate your NFC attendance card on this phone for tap-in testing.",
+                                    text = if (!student.cardUid.isNullOrBlank()) {
+                                        "Linked Card UID: ${student.cardUid}"
+                                    } else {
+                                        "Linked Card Code: ${student.cardCode.ifBlank { "Not Assigned" }}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.Gold,
+                                )
+                                Text(
+                                    "Tap your physical school RFID/NFC card on the authorized gate or admin handset to mark daily attendance.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.85f),
                                 )
-                                Button(
-                                    onClick = onOpenVirtualCard,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = SarthiColors.Gold,
-                                        contentColor = SarthiColors.Navy,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                                ) {
-                                    Text("Open Virtual Student Card", fontWeight = FontWeight.SemiBold)
-                                }
                             }
                         }
                     }

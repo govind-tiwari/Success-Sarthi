@@ -80,9 +80,7 @@ fun NfcAttendanceModule(
     snapshot: ErpSnapshot,
     lastScannedCode: String?,
     isProcessingTap: Boolean = false,
-    isProduction: Boolean = false,
     onOpenReaderMode: () -> Unit = {},
-    onOpenVirtualCard: () -> Unit = {},
     onRecordTap: (cardCode: String, eventType: String) -> Unit,
 ) {
     var manualCode by remember(lastScannedCode) { mutableStateOf(lastScannedCode.orEmpty()) }
@@ -95,10 +93,10 @@ fun NfcAttendanceModule(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Nfc, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("NFC Attendance Console", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    Text("RFID / NFC Attendance Console", style = MaterialTheme.typography.titleSmall, color = Color.White)
                 }
                 Text(
-                    text = "Launch dedicated Reader Mode (enableReaderMode) for HCE phones, NTAG213/215/216 NDEF cards, and ISO-DEP smartcards.",
+                    text = "Tap any registered 13.56 MHz RFID/NFC card directly on this phone anytime while inside the Admin app, or open the dedicated scanner view.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.85f),
                 )
@@ -106,14 +104,7 @@ fun NfcAttendanceModule(
                     onClick = onOpenReaderMode,
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.Navy),
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Launch NFC Reader Mode (Mode A)", fontWeight = FontWeight.SemiBold) }
-                if (!isProduction) {
-                    OutlinedButton(
-                        onClick = onOpenVirtualCard,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("Open Virtual Test Card (Mode B / HCE)", color = Color.White) }
-                }
+                ) { Text("Open Dedicated NFC Scanner", fontWeight = FontWeight.SemiBold) }
             }
         }
 

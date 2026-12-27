@@ -105,7 +105,6 @@ fun NfcReaderScreen(
     onToggleOfflineQueue: (Boolean) -> Unit,
     onCardRead: (CardReadResult) -> Unit,
     onSyncPendingQueue: () -> Unit,
-    onOpenVirtualCard: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -114,8 +113,8 @@ fun NfcReaderScreen(
     var nfcStatus by remember { mutableStateOf(readerManager.getHardwareStatus()) }
     var readerActive by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
-    var manualCredential by remember { mutableStateOf(ApduProtocol.DEV_TEST_CREDENTIAL) }
-    var manualCredType by remember { mutableStateOf(CredentialTypes.HCE_TOKEN) }
+    var manualCredential by remember { mutableStateOf("") }
+    var manualCredType by remember { mutableStateOf(CredentialTypes.RAW_UID) }
 
     val allowDevUidFallback = !state.envConfig.isProduction
     val selectedReader = state.availableReaders.find { it.id == state.selectedReaderId }
@@ -382,16 +381,11 @@ fun NfcReaderScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.Start,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
-                                Text(if (showDiagnostics) "Hide Diagnostics" else "Test / Diagnostics")
-                            }
-                            if (!state.envConfig.isProduction) {
-                                TextButton(onClick = onOpenVirtualCard) {
-                                    Text("Switch to Virtual Card →")
-                                }
+                                Text(if (showDiagnostics) "Hide Diagnostics" else "Manual RFID / UID Test")
                             }
                         }
                     }
@@ -411,12 +405,12 @@ fun NfcReaderScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                "Manual Credential Test (uses same AttendanceProcessor)",
+                                "Manual RFID / NFC Card Test",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SarthiColors.Navy,
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(listOf(CredentialTypes.HCE_TOKEN, CredentialTypes.NDEF, CredentialTypes.PHYSICAL_ISO_DEP)) { type ->
+                                items(listOf(CredentialTypes.RAW_UID, CredentialTypes.NDEF, CredentialTypes.PHYSICAL_ISO_DEP)) { type ->
                                     FilterChip(
                                         selected = manualCredType == type,
                                         onClick = { manualCredType = type },
@@ -622,9 +616,9 @@ private fun ScanningStatusCard(
                     )
                     Text(
                         text = when {
-                            readerActive -> "Hold HCE phone or 13.56 MHz card near NFC antenna. AID: ${ApduProtocol.DEFAULT_AID_HEX}"
+                            readerActive -> "Hold a registered physical RFID/NFC card near the back NFC antenna."
                             nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "Enable NFC in device settings to scan cards."
-                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "Use diagnostics below to test backend attendance flow."
+                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "Use Manual RFID / UID Test below to verify attendance API."
                             else -> "Reader: $readerName"
                         },
                         style = MaterialTheme.typography.bodySmall,

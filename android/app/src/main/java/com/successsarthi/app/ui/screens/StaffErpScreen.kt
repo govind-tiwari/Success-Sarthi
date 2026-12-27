@@ -1,5 +1,6 @@
 package com.successsarthi.app.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,8 +23,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -31,20 +35,29 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.successsarthi.app.R
 import com.successsarthi.app.data.model.AdmissionRecord
 import com.successsarthi.app.data.model.Permissions
@@ -55,10 +68,14 @@ import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.nfc.models.CardReadResult
+import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
+import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.formatInr
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
@@ -72,7 +89,8 @@ fun StaffErpScreen(
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
     onOpenNfcReaderMode: () -> Unit,
-    onOpenVirtualCardMode: () -> Unit,
+    onGlobalNfcCardRead: (CardReadResult) -> Unit,
+    onDismissAttendancePopup: () -> Unit,
     onRecordNfcTap: (cardCode: String, eventType: String) -> Unit,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
     onAddStudent: (
@@ -112,6 +130,71 @@ fun StaffErpScreen(
         mutableStateOf(allowedModules.firstOrNull() ?: PortalModuleKey.OVERVIEW)
     }
     val snapshot = state.erpSnapshot
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val canScanAttendance = remember(role, approval) {
+        Permissions.canAccessModule(role, approval, PortalModuleKey.ATTENDANCE)
+    }
+    var nfcReady by remember { mutableStateOf(false) }
+    var registrationScanCallback by remember { mutableStateOf<((CardReadResult) -> Unit)?>(null) }
+    val latestRegistrationCallback by rememberUpdatedState(registrationScanCallback)
+    val latestGlobalTapHandler by rememberUpdatedState(onGlobalNfcCardRead)
+    val allowUidFallback = !state.envConfig.isProduction
+
+    // Single-owner lifecycle-aware RFID/NFC Reader Mode across all Admin/Staff screens.
+    // Routes taps to student registration ONLY while "Tap NFC to Register" is active;
+    // otherwise marks attendance immediately and displays the confirmation popup.
+    DisposableEffect(lifecycleOwner, activity, readerManager, canScanAttendance, allowUidFallback) {
+        fun startAdminReader() {
+            if (activity == null || readerManager == null || !canScanAttendance) {
+                nfcReady = false
+                return
+            }
+            val hw = readerManager.getHardwareStatus()
+            nfcReady = if (hw == NfcHardwareStatus.AVAILABLE_ENABLED) {
+                readerManager.startReaderMode(
+                    activity = activity,
+                    allowDevUidFallback = allowUidFallback,
+                ) { result ->
+                    val regCb = latestRegistrationCallback
+                    if (regCb != null) {
+                        regCb(result)
+                    } else {
+                        latestGlobalTapHandler(result)
+                    }
+                }
+            } else {
+                false
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> startAdminReader()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (activity != null && readerManager != null) {
+                        readerManager.stopReaderMode(activity)
+                    }
+                    nfcReady = false
+                }
+                else -> Unit
+            }
+        }
+
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            startAdminReader()
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (activity != null && readerManager != null) {
+                readerManager.stopReaderMode(activity)
+            }
+            nfcReady = false
+        }
+    }
 
     Scaffold(
         containerColor = SarthiColors.Canvas,
@@ -138,6 +221,13 @@ fun StaffErpScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 EnvironmentBadge(isProduction = state.envConfig.isProduction)
+                                if (canScanAttendance && nfcReady) {
+                                    StatusPill(
+                                        text = if (registrationScanCallback != null) "NFC Register" else "NFC Ready",
+                                        containerColor = if (registrationScanCallback != null) SarthiColors.GoldSoft else SarthiColors.SuccessBg,
+                                        contentColor = if (registrationScanCallback != null) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                                    )
+                                }
                             }
                             Text(
                                 text = "${staff?.displayName ?: "Staff"} · ${Permissions.roleDisplayLabel(role)}",
@@ -252,24 +342,37 @@ fun StaffErpScreen(
                                     color = SarthiColors.InkSubtle,
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
-                                if (Permissions.canAccessModule(role, approval, PortalModuleKey.ATTENDANCE)) {
-                                    androidx.compose.material3.Button(
+                                if (canScanAttendance) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(bottom = 4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Contactless,
+                                            contentDescription = null,
+                                            tint = if (nfcReady) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = if (nfcReady) {
+                                                "RFID/NFC auto-scan is active — tap any student card anytime to mark attendance."
+                                            } else {
+                                                "Enable NFC in phone settings to tap student RFID/NFC cards directly here."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (nfcReady) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                        )
+                                    }
+                                    Button(
                                         onClick = onOpenNfcReaderMode,
-                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        colors = ButtonDefaults.buttonColors(
                                             containerColor = SarthiColors.Navy,
                                             contentColor = Color.White,
                                         ),
                                         modifier = Modifier.fillMaxWidth().height(48.dp),
                                     ) {
-                                        Text("Open NFC Reader Mode (Mode A)")
-                                    }
-                                }
-                                if (!state.envConfig.isProduction) {
-                                    androidx.compose.material3.OutlinedButton(
-                                        onClick = onOpenVirtualCardMode,
-                                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                                    ) {
-                                        Text("Virtual Student Card — HCE Test (Mode B)")
+                                        Text("Open Dedicated NFC Scanner")
                                     }
                                 }
                             }
@@ -287,6 +390,7 @@ fun StaffErpScreen(
                             canResetPasswords = Permissions.canWriteCollection(role, approval, "students"),
                             lastScannedNfcCode = state.lastScannedNfcCode,
                             readerManager = readerManager,
+                            onRegistrationScanChanged = { cb -> registrationScanCallback = cb },
                             onUpdateAdmissionStatus = onUpdateAdmissionStatus,
                             onAddStudent = onAddStudent,
                             onUpdateStudent = onUpdateStudent,
@@ -302,9 +406,7 @@ fun StaffErpScreen(
                             snapshot = snapshot,
                             lastScannedCode = state.lastScannedNfcCode,
                             isProcessingTap = state.nfcProcessingTap,
-                            isProduction = state.envConfig.isProduction,
                             onOpenReaderMode = onOpenNfcReaderMode,
-                            onOpenVirtualCard = onOpenVirtualCardMode,
                             onRecordTap = onRecordNfcTap,
                         )
                     }
@@ -378,6 +480,70 @@ fun StaffErpScreen(
                             onSaveSettings = onSaveSettings,
                             onPingHealth = onPingHealth,
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    // Immediate feedback while verifying a tapped RFID/NFC card with the server
+    if (state.nfcProcessingTap) {
+        Dialog(onDismissRequest = {}) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    CircularProgressIndicator(color = SarthiColors.Navy, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                    Column {
+                        Text("Checking RFID / NFC Card...", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        Text("Confirming attendance with server", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal attendance confirmation popup shown over any Admin tab after tapping a card
+    val popupResult = state.attendancePopupResult
+    if (popupResult != null && !state.nfcProcessingTap) {
+        Dialog(onDismissRequest = onDismissAttendancePopup) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AttendanceResultCard(result = popupResult)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (canScanAttendance && activeModule != PortalModuleKey.ATTENDANCE) {
+                            OutlinedButton(
+                                onClick = {
+                                    activeModule = PortalModuleKey.ATTENDANCE
+                                    onDismissAttendancePopup()
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Text("View Logs")
+                            }
+                        }
+                        Button(
+                            onClick = onDismissAttendancePopup,
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) {
+                            Text("OK", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

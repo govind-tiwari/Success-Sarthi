@@ -27,9 +27,9 @@ enum class NfcHardwareStatus {
 
 /**
  * Lifecycle-aware NFC Reader Mode manager using NfcAdapter.enableReaderMode().
- * - Supports NFC-A, NFC-B, NFC-V (13.56 MHz) plus ISO-DEP (HCE + physical) and NDEF (NTAG213/215/216).
+ * - Supports physical RFID/NFC-A, NFC-B, NFC-V (13.56 MHz) plus NDEF (NTAG213/215/216) and ISO-DEP smartcards.
  * - Debounces repeated taps of the same tag while resting on the back of the phone.
- * - Starts scanning strictly while the Reader screen is active & resumed.
+ * - Can run continuously on Admin ERP screens and temporarily route reads to student card registration.
  */
 class NfcReaderManager(
     private val context: Context,
@@ -99,6 +99,11 @@ class NfcReaderManager(
         }
     }
 
+    fun resetDebounce() {
+        lastTagSignature = ""
+        lastTagTimestampMs = 0L
+    }
+
     private fun handleDiscoveredTag(
         tag: Tag,
         allowDevUidFallback: Boolean,
@@ -137,47 +142,42 @@ class NfcReaderManager(
         val hasIsoDep = techList.contains(IsoDep::class.java.name)
         val hasNdef = techList.contains(Ndef::class.java.name)
 
-        // 1. ISO-DEP transport (could be Android HCE virtual card or physical ISO-DEP / DESFire)
-        if (hasIsoDep) {
-            val hceResult = HceCardReader(tag).readCard()
-            if (hceResult.success) return hceResult
-            if (hceResult.formatHint == "IOException" || hceResult.formatHint == "TagLostException") {
-                return hceResult
-            }
-
-            // If NDEF is also exposed on the tag, try NDEF before reporting ISO-DEP failure
-            if (hasNdef) {
-                val ndefResult = NdefCardReader(tag).readCard()
-                if (ndefResult.success) return ndefResult
-            }
-
-            // Try physical ISO-DEP inspection for clearer ATS / applet diagnostics
-            val isoResult = IsoDepCardReader(tag).readCard()
-            return if (isoResult.success) isoResult else hceResult.copy(
-                errorMessage = isoResult.errorMessage ?: hceResult.errorMessage,
-                formatHint = isoResult.formatHint ?: hceResult.formatHint,
-            )
-        }
-
-        // 2. Physical NDEF cards (NTAG213 / NTAG215 / NTAG216 / NFC Type 2)
+        // 1. Physical NDEF cards (NTAG213 / NTAG215 / NTAG216 / NFC Type 2)
         if (hasNdef) {
             val ndefResult = NdefCardReader(tag).readCard()
             if (ndefResult.success) return ndefResult
+        }
 
-            // Never silently treat UID as strong authentication.
-            // Only offer explicit RAW_UID fallback in non-production testing when NDEF is blank.
+        // 2. Physical ISO-DEP smartcards (DESFire / campus RFID smartcards)
+        if (hasIsoDep) {
+            val isoResult = IsoDepCardReader(tag).readCard()
+            if (isoResult.success) return isoResult
+
             if (allowDevUidFallback && uidHex.isNotBlank()) {
                 return CardReadResult(
-                    technology = "${ndefResult.technology} (Blank NDEF)",
+                    technology = "ISO-DEP / RFID",
                     credentialType = CredentialTypes.RAW_UID,
                     credential = uidHex,
                     success = true,
                     rawUidHex = uidHex,
-                    formatHint = "DEV_RAW_UID_FALLBACK",
-                    errorMessage = ndefResult.errorMessage,
+                    formatHint = "RFID_RAW_UID",
                 )
             }
-            return ndefResult
+            return isoResult
+        }
+
+        // 2b. Blank NDEF fallback to physical card UID when permitted
+        if (hasNdef) {
+            if (allowDevUidFallback && uidHex.isNotBlank()) {
+                return CardReadResult(
+                    technology = "NDEF (Blank / RFID)",
+                    credentialType = CredentialTypes.RAW_UID,
+                    credential = uidHex,
+                    success = true,
+                    rawUidHex = uidHex,
+                    formatHint = "RFID_RAW_UID",
+                )
+            }
         }
 
         // 3. Raw 13.56 MHz tag without NDEF or ISO-DEP applet (e.g. unformatted NfcA/NfcB/NfcV/MIFARE)

@@ -230,7 +230,6 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       if (s.cardUid && compactUid.length >= 4 && normalizeNfcUid(s.cardUid) === compactUid) return true;
       if (s.cardCode && s.cardCode.trim().toUpperCase() === rawUpper) return true;
       if (s.cardCode && compactUid.length >= 4 && normalizeNfcUid(s.cardCode) === compactUid) return true;
-      if (s.virtualCardToken && s.virtualCardToken.trim().toUpperCase() === rawUpper) return true;
       return false;
     });
     const tch = stu
@@ -277,11 +276,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     const reader = readers.find((r) => r.id === selectedReaderId);
     const inferredType: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID' =
       options?.credentialType ??
-      (rawUpper === 'TEST-CARD-1001'
-        ? 'HCE_TOKEN'
-        : /^[0-9A-F:\-\s]{8,}$/.test(rawUpper)
-        ? 'RAW_UID'
-        : 'NDEF');
+      (/^[0-9A-F:\-\s]{8,}$/.test(rawUpper) ? 'RAW_UID' : 'NDEF');
     const credentialToSend = inferredType === 'RAW_UID' ? compactUid : rawUpper;
     const clientEventId = makeClientEventId();
 

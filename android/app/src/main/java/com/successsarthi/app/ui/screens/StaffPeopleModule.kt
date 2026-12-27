@@ -65,6 +65,7 @@ import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
@@ -89,6 +90,7 @@ fun PeopleAndAdmissionsModule(
     canResetPasswords: Boolean,
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
+    onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit = {},
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
     onAddStudent: (
         name: String,
@@ -134,6 +136,7 @@ fun PeopleAndAdmissionsModule(
                 canResetPasswords = canResetPasswords,
                 lastScannedNfcCode = lastScannedNfcCode,
                 readerManager = readerManager,
+                onRegistrationScanChanged = onRegistrationScanChanged,
                 onAddStudent = onAddStudent,
                 onUpdateStudent = onUpdateStudent,
                 onResetStudentPassword = onResetStudentPassword,
@@ -156,6 +159,7 @@ fun PeopleAndAdmissionsModule(
                 canWriteStaff = canWriteStaff,
                 lastScannedNfcCode = lastScannedNfcCode,
                 readerManager = readerManager,
+                onRegistrationScanChanged = onRegistrationScanChanged,
                 onSaveStaff = onSaveStaff,
             )
         }
@@ -169,52 +173,47 @@ private fun NfcRegisterStrip(
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
     duplicateOwner: String?,
+    onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit,
     onUidCaptured: (uid: String, code: String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val activity = context as? Activity
     var scanning by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(scanning, activity, readerManager) {
-        val wasScanning = scanning
-        if (wasScanning && activity != null && readerManager != null) {
-            val status = readerManager.getHardwareStatus()
-            if (status != NfcHardwareStatus.AVAILABLE_ENABLED) {
-                statusMsg = if (status == NfcHardwareStatus.AVAILABLE_DISABLED) {
-                    "Enable NFC in phone settings first."
-                } else {
-                    "This device has no NFC hardware."
-                }
+    DisposableEffect(scanning, readerManager) {
+        if (scanning) {
+            if (readerManager == null) {
+                statusMsg = "This device has no NFC hardware."
                 scanning = false
             } else {
-                statusMsg = "Hold NFC card against the back of this phone..."
-                val started = readerManager.startReaderMode(
-                    activity = activity,
-                    allowDevUidFallback = true,
-                ) { result ->
-                    val rawUid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
-                    val uid = ApduProtocol.normalizeNfcIdentifier(rawUid)
-                    val code = result.credential.trim().ifBlank { uid }
-                    if (uid.isNotBlank()) {
-                        onUidCaptured(uid, code)
-                        statusMsg = "Captured UID: $uid"
-                        readerManager.stopReaderMode(activity)
-                        scanning = false
+                val status = readerManager.getHardwareStatus()
+                if (status != NfcHardwareStatus.AVAILABLE_ENABLED) {
+                    statusMsg = if (status == NfcHardwareStatus.AVAILABLE_DISABLED) {
+                        "Enable NFC in phone settings first."
                     } else {
-                        statusMsg = result.errorMessage ?: "Could not read card UID."
+                        "This device has no NFC hardware."
+                    }
+                    scanning = false
+                } else {
+                    statusMsg = "Hold physical RFID/NFC card against the back of this phone..."
+                    onRegistrationScanChanged { result ->
+                        val rawUid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
+                        val uid = ApduProtocol.normalizeNfcIdentifier(rawUid)
+                        val code = result.credential.trim().ifBlank { uid }
+                        if (uid.isNotBlank()) {
+                            onUidCaptured(uid, code)
+                            statusMsg = "Captured UID: $uid"
+                            scanning = false
+                        } else {
+                            statusMsg = result.errorMessage ?: "Could not read card UID."
+                        }
                     }
                 }
-                if (!started) {
-                    statusMsg = "Could not start NFC reader mode."
-                    scanning = false
-                }
             }
+        } else {
+            onRegistrationScanChanged(null)
         }
         onDispose {
-            if (activity != null && readerManager != null && wasScanning) {
-                readerManager.stopReaderMode(activity)
-            }
+            onRegistrationScanChanged(null)
         }
     }
 
@@ -265,6 +264,7 @@ private fun StudentsSubSection(
     canResetPasswords: Boolean,
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
+    onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit,
     onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean, (Boolean) -> Unit) -> Unit,
     onUpdateStudent: (StudentRecord, (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
@@ -471,6 +471,7 @@ private fun StudentsSubSection(
                             lastScannedNfcCode = lastScannedNfcCode,
                             readerManager = readerManager,
                             duplicateOwner = duplicateOwner,
+                            onRegistrationScanChanged = onRegistrationScanChanged,
                             onUidCaptured = { uid, code ->
                                 cardUid = uid
                                 if (cardCode.isBlank()) cardCode = code
@@ -843,6 +844,7 @@ private fun StaffSubSection(
     canWriteStaff: Boolean,
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
+    onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit,
     onSaveStaff: (StaffRecord, (Boolean) -> Unit) -> Unit,
 ) {
     var formOpen by remember { mutableStateOf(false) }
@@ -976,6 +978,7 @@ private fun StaffSubSection(
                             lastScannedNfcCode = lastScannedNfcCode,
                             readerManager = readerManager,
                             duplicateOwner = staffDuplicateOwner,
+                            onRegistrationScanChanged = onRegistrationScanChanged,
                             onUidCaptured = { uid, code ->
                                 cardUid = uid
                                 if (cardCode.isBlank()) cardCode = code
