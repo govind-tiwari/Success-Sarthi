@@ -279,7 +279,7 @@ export async function PUT(request: Request) {
       student_id_suffix: String(s.studentIdSuffix || '').trim().slice(0, 16),
     });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    await supabase.from('erp_records').upsert(
+    const { error: brandingError } = await supabase.from('erp_records').upsert(
       {
         school_id: schoolId,
         collection: 'settings',
@@ -300,6 +300,7 @@ export async function PUT(request: Request) {
       },
       { onConflict: 'school_id,collection,id' }
     );
+    if (brandingError) return NextResponse.json({ error: brandingError.message }, { status: 500 });
     return NextResponse.json({ ok: true });
   }
 

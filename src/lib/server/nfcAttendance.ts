@@ -424,9 +424,10 @@ export async function processNfcAttendanceTap(params: {
     };
   }
 
-  // Resolve student or staff from existing records
+  // Resolve student or staff from existing records (cardCode, hardware cardUid, or virtual HCE token)
   let matchedStudent: StudentRecord | undefined = state.students.find((s) => {
     if (s.cardCode?.trim().toUpperCase() === normalizedCredential) return true;
+    if (s.cardUid?.trim().toUpperCase() === normalizedCredential) return true;
     if (s.virtualCardToken?.trim().toUpperCase() === normalizedCredential) return true;
     return false;
   });
@@ -440,7 +441,11 @@ export async function processNfcAttendanceTap(params: {
 
   const matchedStaff: StaffRecord | undefined = matchedStudent
     ? undefined
-    : state.staff.find((t) => t.cardCode?.trim().toUpperCase() === normalizedCredential);
+    : state.staff.find(
+        (t) =>
+          t.cardCode?.trim().toUpperCase() === normalizedCredential ||
+          t.cardUid?.trim().toUpperCase() === normalizedCredential
+      );
 
   if (!matchedStudent && !matchedStaff) {
     const unknownEvt: AttendanceEvent = {

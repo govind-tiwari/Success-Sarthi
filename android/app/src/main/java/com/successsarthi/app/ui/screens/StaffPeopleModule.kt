@@ -169,7 +169,8 @@ private fun NfcRegisterStrip(
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(scanning, activity, readerManager) {
-        if (scanning && activity != null && readerManager != null) {
+        val wasScanning = scanning
+        if (wasScanning && activity != null && readerManager != null) {
             val status = readerManager.getHardwareStatus()
             if (status != NfcHardwareStatus.AVAILABLE_ENABLED) {
                 statusMsg = if (status == NfcHardwareStatus.AVAILABLE_DISABLED) {
@@ -179,7 +180,7 @@ private fun NfcRegisterStrip(
                 }
                 scanning = false
             } else {
-                statusMsg = "Hold student NFC card against the back of this phone..."
+                statusMsg = "Hold NFC card against the back of this phone..."
                 val started = readerManager.startReaderMode(
                     activity = activity,
                     allowDevUidFallback = true,
@@ -189,6 +190,7 @@ private fun NfcRegisterStrip(
                     if (uid.isNotBlank()) {
                         onUidCaptured(uid.uppercase(Locale.US), code)
                         statusMsg = "Captured UID: ${uid.uppercase(Locale.US)}"
+                        readerManager.stopReaderMode(activity)
                         scanning = false
                     } else {
                         statusMsg = result.errorMessage ?: "Could not read card UID."
@@ -201,7 +203,7 @@ private fun NfcRegisterStrip(
             }
         }
         onDispose {
-            if (activity != null && readerManager != null && scanning) {
+            if (activity != null && readerManager != null && wasScanning) {
                 readerManager.stopReaderMode(activity)
             }
         }
@@ -483,7 +485,7 @@ private fun StudentsSubSection(
                         SarthiDropdown(
                             label = "Card Status",
                             selectedValue = cardStatus,
-                            options = listOf("active" to "Active", "inactive" to "Inactive", "lost" to "Lost / Blocked"),
+                            options = listOf("active" to "Active", "unassigned" to "Unassigned", "revoked" to "Revoked / Blocked"),
                             onSelect = { cardStatus = it },
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -795,6 +797,18 @@ private fun StaffSubSection(
     val availableClassKeys = remember(snapshot.classes) {
         snapshot.classes.map { "${it.name}-${it.section}" }.distinct().ifEmpty { listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") }
     }
+    val staffDuplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editing) {
+        val normalized = cardUid.trim().uppercase(Locale.US)
+        if (normalized.isBlank()) null
+        else {
+            snapshot.students.firstOrNull {
+                it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+            }?.let { "Student: ${it.name} (${it.loginId})" }
+                ?: snapshot.staff.firstOrNull {
+                    it.id != editing?.id && it.cardUid?.trim()?.uppercase(Locale.US) == normalized
+                }?.let { "Staff: ${it.name}" }
+        }
+    }
 
     Surface(
         color = SarthiColors.SurfaceWhite,
@@ -898,7 +912,7 @@ private fun StaffSubSection(
                             cardCode = cardCode,
                             lastScannedNfcCode = lastScannedNfcCode,
                             readerManager = readerManager,
-                            duplicateOwner = null,
+                            duplicateOwner = staffDuplicateOwner,
                             onUidCaptured = { uid, code ->
                                 cardUid = uid
                                 if (cardCode.isBlank()) cardCode = code
@@ -920,7 +934,7 @@ private fun StaffSubSection(
                                 )
                                 formOpen = false; editing = null
                             },
-                            enabled = name.isNotBlank(),
+                            enabled = name.isNotBlank() && staffDuplicateOwner == null,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                         ) { Text(if (editing != null) "Save Staff Changes" else "Save Staff Member") }

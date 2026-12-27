@@ -25,6 +25,8 @@ export async function POST(request: Request) {
     subject?: string;
     className?: string;
     section?: string;
+    notifyStudent?: boolean;
+    notifyClassTeacher?: boolean;
     sendToStudent?: boolean;
     sendToClassTeacher?: boolean;
     remarks?: string;
@@ -48,8 +50,8 @@ export async function POST(request: Request) {
   const className = String(body?.className || '').trim().slice(0, 40);
   const section = String(body?.section || 'A').trim().slice(0, 20);
   const entries = Array.isArray(body?.entries) ? body!.entries : [];
-  const sendToStudent = body?.sendToStudent !== false;
-  const sendToClassTeacher = body?.sendToClassTeacher !== false;
+  const sendToStudent = (body?.notifyStudent ?? body?.sendToStudent) !== false;
+  const sendToClassTeacher = (body?.notifyClassTeacher ?? body?.sendToClassTeacher) !== false;
 
   if (!examName || !subject || entries.length === 0) {
     return NextResponse.json(

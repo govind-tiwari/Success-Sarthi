@@ -261,12 +261,20 @@ fun StudentMarksheetCard(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = mark.subject,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = SarthiColors.Ink,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = mark.subject,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = SarthiColors.Ink,
+                                        )
+                                        if (!mark.examName.isNullOrBlank()) {
+                                            Text(
+                                                text = mark.examName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SarthiColors.InkSubtle,
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "${formatScoreNumber(mark.score)}/${formatScoreNumber(mark.maxScore)}",
                                         style = MaterialTheme.typography.bodySmall.copy(
@@ -539,6 +547,13 @@ fun StudentNoticeCard(notice: NoticeRecord) {
             }
             Text(notice.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
             Text(notice.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+            if (!notice.senderName.isNullOrBlank()) {
+                Text(
+                    text = "From: ${notice.senderName}${if (!notice.senderRole.isNullOrBlank()) " (${notice.senderRole})" else ""}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SarthiColors.InkSubtle,
+                )
+            }
         }
     }
 }

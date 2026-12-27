@@ -104,12 +104,17 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {marks.map((m) => {
+                  {marks.map((m, idx) => {
                     const pct = m.maxScore > 0 ? Math.min(100, Math.max(0, (m.score / m.maxScore) * 100)) : 0;
                     const grade = m.grade || calculateGrade(m.score, m.maxScore);
                     return (
-                      <tr key={m.subject}>
-                        <td className="py-3 pr-4 font-medium text-slate-900">{m.subject}</td>
+                      <tr key={`${m.examName || 'exam'}-${m.subject}-${idx}`}>
+                        <td className="py-3 pr-4">
+                          <div className="font-medium text-slate-900">{m.subject}</div>
+                          {m.examName && (
+                            <div className="text-[11px] text-slate-500">{m.examName}</div>
+                          )}
+                        </td>
                         <td className="py-3 px-3 text-right font-mono font-semibold tabular-nums text-[#0F2942]">
                           {m.score}
                         </td>
