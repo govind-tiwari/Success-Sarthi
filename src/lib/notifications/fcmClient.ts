@@ -129,8 +129,36 @@ async function ensureServiceWorkerRegistration(): Promise<ServiceWorkerRegistrat
   }
 }
 
+const FCM_APP_NAME = 'fcm-push';
+
+function getFcmFirebaseConfig() {
+  const apiKey = process.env.NEXT_PUBLIC_FIREBASE_FCM_API_KEY?.trim();
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_FCM_PROJECT_ID?.trim();
+  const messagingSenderId = process.env.NEXT_PUBLIC_FIREBASE_FCM_MESSAGING_SENDER_ID?.trim();
+  const appId = process.env.NEXT_PUBLIC_FIREBASE_FCM_APP_ID?.trim();
+  if (apiKey && projectId && messagingSenderId && appId) {
+    return {
+      isDedicated: true as const,
+      config: {
+        apiKey,
+        projectId,
+        messagingSenderId,
+        appId,
+        authDomain: `${projectId}.firebaseapp.com`,
+        storageBucket: `${projectId}.firebasestorage.app`,
+      },
+    };
+  }
+  return { isDedicated: false as const, config: firebaseConfig };
+}
+
 function getOrInitFirebaseWebApp() {
-  return getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  const { isDedicated, config } = getFcmFirebaseConfig();
+  if (isDedicated) {
+    const existing = getApps().find((app) => app.name === FCM_APP_NAME);
+    return existing ?? initializeApp(config, FCM_APP_NAME);
+  }
+  return getApps().length > 0 ? getApp() : initializeApp(config);
 }
 
 /**
