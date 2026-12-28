@@ -911,13 +911,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       </a>
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-6 py-4">
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-2 px-4 py-3.5 sm:gap-4 sm:px-6 sm:py-4">
           <a
             href="#top"
-            className="flex items-center gap-2.5 font-display text-xl font-semibold tracking-tight text-[#0F2942] whitespace-nowrap shrink-0"
+            className="min-w-0 flex items-center gap-2 font-display text-base sm:text-xl font-semibold tracking-tight text-[#0F2942]"
           >
             <SchoolLogoMark logoUrl={settings.schoolLogoUrl} schoolName={settings.schoolName} size="md" />
-            <span>{settings.schoolName}</span>
+            <span className="truncate">{settings.schoolName}</span>
           </a>
 
           <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
@@ -943,7 +943,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             )}
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {!hydrated && (
               <SchoolLogoLoader
                 logoUrl={settings.schoolLogoUrl}
@@ -955,7 +955,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             <button
               type="button"
               onClick={onOpenPortal}
-              className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0 cursor-pointer"
+              className="rounded-md bg-[#0F2942] px-3 sm:px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0 cursor-pointer"
             >
               Open Portal
             </button>

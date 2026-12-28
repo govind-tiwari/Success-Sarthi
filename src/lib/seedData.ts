@@ -31,9 +31,9 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
   primaryColor: '#0F2942',
   accentColor: '#C99A32',
   nfcLabel: 'Attendance System',
-  nfcTitle: '13.56 MHz',
-  nfcSubtitle: 'NTAG213 tap confirmation < 2s',
-  footerText: 'Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase',
+  nfcTitle: 'Smart Card',
+  nfcSubtitle: 'Instant check-in & parent alerts',
+  footerText: 'Official School Website & Parent Portal',
   sections: [
     {
       id: 'topper',
@@ -53,10 +53,10 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       order: 2,
       heading: 'Grounded academics, daily clarity for every family.',
       subheading:
-        'Success Sarthi unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.',
+        'Success Sarthi unites classroom learning, smart card attendance, transparent fee billing, and parent updates in one campus system.',
       badgeText: 'Admissions 2027–28 · K–12 Day Campus',
       primaryCtaLabel: 'Apply for Admission',
-      secondaryCtaLabel: 'Student, Teacher & Admin ERP',
+      secondaryCtaLabel: 'Student, Teacher & Staff Portal',
       backgroundTone: 'light',
     },
     {
@@ -65,7 +65,7 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       enabled: true,
       order: 3,
       heading: 'Campus Highlights',
-      subheading: 'Live enrollment, 13.56 MHz NFC attendance, library collection, and academic session.',
+      subheading: 'Live enrollment, smart card attendance, library collection, and academic session.',
       backgroundTone: 'light',
     },
     {
@@ -74,9 +74,9 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       enabled: true,
       order: 4,
       heading: 'Academic Catalog & Facilities',
-      subheading: 'Updated directly from the Success Sarthi Admin CMS with no developer deployment needed.',
+      subheading: 'Academic programmes, campus facilities, and learning resources.',
       primaryCtaLabel: 'Enquire for placement',
-      secondaryCtaLabel: 'Manage content in ERP',
+      secondaryCtaLabel: 'Manage content in portal',
       backgroundTone: 'light',
     },
     {
@@ -85,7 +85,7 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       enabled: true,
       order: 5,
       heading: 'Campus Gallery',
-      subheading: 'Student names and photographs appear publicly only after recorded parental consent (DPDP aligned).',
+      subheading: 'Student names and photographs appear publicly only after recorded parental consent.',
       backgroundTone: 'light',
     },
     {
@@ -113,7 +113,7 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       order: 8,
       heading: 'Admission Enquiry & Document Upload',
       subheading:
-        'Submit an enquiry online. Supporting PDFs/images route directly to Cloudflare R2 presigned storage when configured.',
+        'Submit an enquiry online and attach supporting PDFs or images securely.',
       primaryCtaLabel: 'Submit Enquiry',
       backgroundTone: 'light',
     },
@@ -123,7 +123,7 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
       enabled: true,
       order: 9,
       heading: 'Success Sarthi',
-      subheading: 'Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase',
+      subheading: 'Official School Website & Parent Portal',
       secondaryCtaLabel: 'Staff & Parent Portal',
       backgroundTone: 'light',
     },

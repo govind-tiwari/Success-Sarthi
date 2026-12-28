@@ -134,7 +134,7 @@ export const CmsManagerModule: React.FC<Props> = ({
   );
 
   const sortedSections = useMemo(
-    () => [...draftConfig.sections].sort((a, b) => a.order - b.order),
+    () => draftConfig.sections.toSorted((a, b) => a.order - b.order),
     [draftConfig.sections]
   );
 
