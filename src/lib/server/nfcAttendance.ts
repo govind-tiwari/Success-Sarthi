@@ -16,6 +16,7 @@ import type {
   StaffRecord,
   StudentRecord,
 } from '@/types/erp';
+import { notifyNfcAttendanceEvent } from './notificationTriggers';
 
 export const DEV_TEST_HCE_AID = 'F0394148148100';
 export const DEV_TEST_HCE_TOKEN = 'TEST-CARD-1001';
@@ -586,6 +587,12 @@ export async function processNfcAttendanceTap(params: {
     };
     await persistAttendanceEvent(supabase, schoolId, blockedEvt, actorUid, actorName, actorRole);
     state.attendance.unshift(blockedEvt);
+    void notifyNfcAttendanceEvent(supabase, {
+      schoolId,
+      event: blockedEvt,
+      actorId: actorUid,
+      actorName,
+    });
     return {
       httpStatus: 403,
       dbMs: Date.now() - dbStart,
@@ -633,6 +640,12 @@ export async function processNfcAttendanceTap(params: {
     };
     await persistAttendanceEvent(supabase, schoolId, revokedEvt, actorUid, actorName, actorRole);
     state.attendance.unshift(revokedEvt);
+    void notifyNfcAttendanceEvent(supabase, {
+      schoolId,
+      event: revokedEvt,
+      actorId: actorUid,
+      actorName,
+    });
     return {
       httpStatus: 403,
       dbMs: Date.now() - dbStart,
@@ -693,6 +706,12 @@ export async function processNfcAttendanceTap(params: {
     };
     await persistAttendanceEvent(supabase, schoolId, unknownEvt, actorUid, actorName, actorRole);
     state.attendance.unshift(unknownEvt);
+    void notifyNfcAttendanceEvent(supabase, {
+      schoolId,
+      event: unknownEvt,
+      actorId: actorUid,
+      actorName,
+    });
     return {
       httpStatus: 404,
       dbMs: Date.now() - dbStart,
@@ -736,6 +755,19 @@ export async function processNfcAttendanceTap(params: {
     };
     await persistAttendanceEvent(supabase, schoolId, revokedEvt, actorUid, actorName, actorRole);
     state.attendance.unshift(revokedEvt);
+    void notifyNfcAttendanceEvent(supabase, {
+      schoolId,
+      event: revokedEvt,
+      student: {
+        id: matchedStudent.id,
+        loginId: matchedStudent.loginId,
+        name: matchedStudent.name,
+        className: matchedStudent.className,
+        section: matchedStudent.section,
+      },
+      actorId: actorUid,
+      actorName,
+    });
     return {
       httpStatus: 403,
       dbMs: Date.now() - dbStart,
@@ -869,6 +901,23 @@ export async function processNfcAttendanceTap(params: {
   }
 
   state.attendance.unshift(newEvent);
+
+  // Dispatch attendance notification non-blockingly so NFC scan latency stays sub-second
+  void notifyNfcAttendanceEvent(supabase, {
+    schoolId,
+    event: newEvent,
+    student: matchedStudent
+      ? {
+          id: matchedStudent.id,
+          loginId: matchedStudent.loginId,
+          name: matchedStudent.name,
+          className: matchedStudent.className,
+          section: matchedStudent.section,
+        }
+      : undefined,
+    actorId: actorUid,
+    actorName,
+  });
 
   return {
     httpStatus: 200,

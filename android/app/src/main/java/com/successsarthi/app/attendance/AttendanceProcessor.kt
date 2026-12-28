@@ -210,12 +210,12 @@ class AttendanceProcessor(
 
         val title = when {
             resp.status.equals("SERVER_ERROR", ignoreCase = true) -> "Server Error"
-            outcome == AttendanceOutcome.ALREADY_MARKED -> "ALREADY PRESENT TODAY"
+            outcome == AttendanceOutcome.ALREADY_MARKED -> "Already Tapped In"
             outcome == AttendanceOutcome.MARKED -> {
                 when (resp.attendance?.status?.uppercase()) {
-                    "TAP_OUT" -> "Tap-Out Recorded"
-                    "LATE" -> "Attendance Marked: LATE"
-                    else -> "Attendance Marked: PRESENT"
+                    "TAP_OUT" -> "Tapped Out"
+                    "LATE" -> "Present (Late)"
+                    else -> "Present"
                 }
             }
             else -> outcome.label
@@ -229,6 +229,7 @@ class AttendanceProcessor(
             outcome = outcome,
             title = title,
             message = resp.message.ifBlank { resp.error ?: title },
+            studentId = resp.student?.id?.ifBlank { null },
             studentName = resp.student?.name?.ifBlank { null },
             studentLoginId = studentLoginId,
             className = resp.student?.className?.ifBlank { null },

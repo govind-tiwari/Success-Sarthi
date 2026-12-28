@@ -69,6 +69,21 @@ val googleWebClientId: String = readPropOrEnv(
     "GOOGLE_WEB_CLIENT_ID",
     (firebaseJson["oAuthClientId"] as? String).orEmpty()
 )
+val firebaseAppId: String = readPropOrEnv(
+    "FIREBASE_APP_ID",
+    "FIREBASE_APP_ID",
+    (firebaseJson["appId"] as? String).orEmpty()
+)
+val firebaseSenderId: String = readPropOrEnv(
+    "FIREBASE_SENDER_ID",
+    "FIREBASE_SENDER_ID",
+    (firebaseJson["messagingSenderId"] as? String).orEmpty()
+)
+val firebaseStorageBucket: String = readPropOrEnv(
+    "FIREBASE_STORAGE_BUCKET",
+    "FIREBASE_STORAGE_BUCKET",
+    (firebaseJson["storageBucket"] as? String).orEmpty()
+)
 
 fun String.escapeForBuildConfig(): String = this.replace("\\", "\\\\").replace("\"", "\\\"")
 
@@ -89,6 +104,9 @@ android {
         buildConfigField("String", "SCHOOL_ID", "\"${configuredSchoolId.escapeForBuildConfig()}\"")
         buildConfigField("String", "FIREBASE_API_KEY", "\"${firebaseApiKey.escapeForBuildConfig()}\"")
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${firebaseProjectId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"${firebaseAppId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "FIREBASE_SENDER_ID", "\"${firebaseSenderId.escapeForBuildConfig()}\"")
+        buildConfigField("String", "FIREBASE_STORAGE_BUCKET", "\"${firebaseStorageBucket.escapeForBuildConfig()}\"")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${googleWebClientId.escapeForBuildConfig()}\"")
         buildConfigField("String", "AWS_REGION", "\"${readPropOrEnv("AWS_REGION", "AWS_REGION", "ap-south-1").escapeForBuildConfig()}\"")
     }
@@ -175,4 +193,5 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.google.identity.googleid)
+    implementation(libs.firebase.messaging)
 }

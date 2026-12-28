@@ -35,6 +35,9 @@ import com.successsarthi.app.data.session.StoredStudentSession
 import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
 import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.protocol.ApduProtocol
+import com.successsarthi.app.notifications.InAppNotificationItem
+import com.successsarthi.app.notifications.NotificationEventBus
+import com.successsarthi.app.notifications.SarthiNotificationHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,6 +107,16 @@ data class SarthiUiState(
     val lastAttendanceResult: AttendanceProcessResult? = null,
     val attendancePopupResult: AttendanceProcessResult? = null,
     val nfcScanHistory: List<AttendanceProcessResult> = emptyList(),
+
+    // Persistent In-App Notification Centre & FCM Deep-Link state
+    val notificationSheetOpen: Boolean = false,
+    val notificationItems: List<InAppNotificationItem> = emptyList(),
+    val unreadNotificationCount: Int = 0,
+    val notificationsLoading: Boolean = false,
+    val notificationsHasMore: Boolean = false,
+    val notificationsCategory: String = "all",
+    val notificationsError: String? = null,
+    val pendingDeepLinkRoute: String? = null,
 ) {
     fun isBusy(key: String): Boolean = key in busyKeys
 }
@@ -116,6 +129,7 @@ class SarthiViewModel(
     private val sessionStore = container.sessionStore
     private val googleAuth = container.googleAuthClient
     private val attendanceProcessor = container.attendanceProcessor
+    private val notificationRepo = container.notificationRepository
 
     private val _uiState = MutableStateFlow(
         SarthiUiState(
@@ -131,6 +145,11 @@ class SarthiViewModel(
             _uiState.update { it.copy(pendingOfflineTapsCount = queued) }
             restoreExistingSession()
             loadPublicHome()
+        }
+        viewModelScope.launch {
+            NotificationEventBus.incomingEvents.collect {
+                refreshNotifications(reset = true)
+            }
         }
     }
 
@@ -347,6 +366,8 @@ class SarthiViewModel(
                 if (!resp.mustChangePassword) {
                     refreshStudentPortal(session.token, navigateToPortal = true)
                 }
+                registerDeviceFcmToken()
+                refreshNotifications(reset = true)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -414,6 +435,8 @@ class SarthiViewModel(
                         },
                     )
                 }
+                refreshNotifications(reset = true)
+                registerDeviceFcmToken()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -466,6 +489,8 @@ class SarthiViewModel(
                 if (approved) {
                     refreshStaffWorkspace(session.idToken)
                 }
+                registerDeviceFcmToken()
+                refreshNotifications(reset = true)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -518,6 +543,8 @@ class SarthiViewModel(
                 if (Permissions.canAccessModule(updatedSession.role, updatedSession.approvalStatus, PortalModuleKey.ATTENDANCE)) {
                     loadNfcReaderConfig()
                 }
+                refreshNotifications(reset = true)
+                registerDeviceFcmToken()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -531,6 +558,12 @@ class SarthiViewModel(
 
     fun signOut() {
         viewModelScope.launch {
+            val existingBearer = _uiState.value.staffSession?.idToken
+                ?: _uiState.value.studentSession?.token
+            val fcmToken = sessionStore.getFcmToken()
+            if (!existingBearer.isNullOrBlank() && fcmToken.isNotBlank()) {
+                notificationRepo.unregisterFcmToken(existingBearer, fcmToken)
+            }
             val studentToken = _uiState.value.studentSession?.token
             if (studentToken != null) {
                 repo.studentLogout(studentToken)
@@ -550,6 +583,12 @@ class SarthiViewModel(
                     lastAttendanceResult = null,
                     attendancePopupResult = null,
                     nfcScanHistory = emptyList(),
+                    notificationSheetOpen = false,
+                    notificationItems = emptyList(),
+                    unreadNotificationCount = 0,
+                    notificationsHasMore = false,
+                    notificationsError = null,
+                    pendingDeepLinkRoute = null,
                     statusMessage = "Signed out.",
                     errorMessage = null,
                 )
@@ -691,31 +730,50 @@ class SarthiViewModel(
             )
             val pendingCount = attendanceProcessor.getPendingQueue().size
             _uiState.update { current ->
-                val updatedSnapshot = if (result.outcome == AttendanceOutcome.MARKED && current.erpSnapshot != null) {
-                    val eventType = if (result.attendanceStatus.equals("TAP_OUT", ignoreCase = true)) "tap_out" else "tap_in"
+                val rawUidNorm = ApduProtocol.normalizeNfcIdentifier(scannedDisplay)
+                val matchedStudent = current.erpSnapshot?.students?.firstOrNull { stu ->
+                    (!result.studentId.isNullOrBlank() && stu.id == result.studentId) ||
+                        (!result.studentLoginId.isNullOrBlank() && stu.loginId.equals(result.studentLoginId, ignoreCase = true)) ||
+                        (rawUidNorm.length >= 4 && ApduProtocol.normalizeNfcIdentifier(stu.cardUid.orEmpty()) == rawUidNorm) ||
+                        (rawUidNorm.length >= 4 && ApduProtocol.normalizeNfcIdentifier(stu.cardCode) == rawUidNorm)
+                }
+                val enrichedResult = result.copy(
+                    studentId = result.studentId ?: matchedStudent?.id,
+                    studentPhotoUrl = result.studentPhotoUrl ?: matchedStudent?.photoUrl,
+                    studentName = result.studentName ?: matchedStudent?.name,
+                    studentLoginId = result.studentLoginId ?: matchedStudent?.loginId,
+                    className = result.className ?: matchedStudent?.let { "${it.className}-${it.section}" },
+                )
+                val updatedSnapshot = if (enrichedResult.outcome == AttendanceOutcome.MARKED && current.erpSnapshot != null) {
+                    val eventType = if (enrichedResult.attendanceStatus.equals("TAP_OUT", ignoreCase = true)) "tap_out" else "tap_in"
+                    val resolvedPersonId = matchedStudent?.id
+                        ?: enrichedResult.studentId
+                        ?: enrichedResult.studentLoginId.orEmpty()
+                    val resolvedCardCode = matchedStudent?.cardCode?.ifBlank { rawUidNorm } ?: rawUidNorm.ifBlank { enrichedResult.credentialPreview }
                     val newEvent = AttendanceEvent(
-                        id = result.clientEventId.ifBlank { "evt_${result.timestampMs}" },
+                        id = enrichedResult.clientEventId.ifBlank { "evt_${enrichedResult.timestampMs}" },
                         schoolId = current.envConfig.schoolId,
-                        cardCode = result.credentialPreview,
+                        cardCode = resolvedCardCode,
                         readerId = reader?.id.orEmpty(),
-                        personId = result.studentLoginId.orEmpty(),
-                        personName = result.studentName.orEmpty(),
-                        personType = "student",
+                        personId = resolvedPersonId,
+                        personName = enrichedResult.studentName.orEmpty(),
+                        personType = if (matchedStudent != null) "student" else "student",
                         eventType = eventType,
-                        timestampMs = result.timestampMs,
-                        dateKey = result.dateKey.orEmpty(),
+                        timestampMs = enrichedResult.timestampMs,
+                        dateKey = enrichedResult.dateKey.orEmpty(),
                         offlineSynced = true,
-                        credentialType = result.credentialType,
-                        technology = result.technology,
+                        credentialType = enrichedResult.credentialType,
+                        technology = enrichedResult.technology,
                         sessionId = session?.id,
-                        attendanceStatus = result.attendanceStatus,
+                        attendanceStatus = enrichedResult.attendanceStatus,
                     )
                     val existing = current.erpSnapshot.attendance
                     val alreadyListed = existing.any {
                         it.id == newEvent.id || (
                             newEvent.dateKey.isNotBlank() &&
                                 it.dateKey == newEvent.dateKey &&
-                                it.personName.equals(newEvent.personName, ignoreCase = true) &&
+                                it.personId == newEvent.personId &&
+                                it.personId.isNotBlank() &&
                                 it.eventType == newEvent.eventType
                             )
                     }
@@ -726,9 +784,9 @@ class SarthiViewModel(
                 }
                 current.copy(
                     nfcProcessingTap = false,
-                    lastAttendanceResult = result,
-                    attendancePopupResult = result,
-                    nfcScanHistory = (listOf(result) + current.nfcScanHistory).take(50),
+                    lastAttendanceResult = enrichedResult,
+                    attendancePopupResult = enrichedResult,
+                    nfcScanHistory = (listOf(enrichedResult) + current.nfcScanHistory).take(50),
                     pendingOfflineTapsCount = pendingCount,
                     erpSnapshot = updatedSnapshot,
                 )
@@ -1416,6 +1474,140 @@ class SarthiViewModel(
                 setBusy("settings_save", false)
             }
         }
+    }
+
+    // ---- In-App Notification Centre & FCM Registration ----
+
+    private fun currentNotificationBearer(): String? =
+        _uiState.value.staffSession?.idToken?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.studentSession?.token?.takeIf { it.isNotBlank() }
+
+    fun registerDeviceFcmToken(context: Context? = null) {
+        val bearer = currentNotificationBearer() ?: return
+        viewModelScope.launch {
+            val stored = sessionStore.getFcmToken()
+            val token = if (context != null) {
+                SarthiNotificationHelper.fetchCurrentFcmToken(context)?.also {
+                    sessionStore.saveFcmToken(it)
+                } ?: stored
+            } else {
+                stored
+            }
+            if (token.isBlank()) return@launch
+            val deviceId = sessionStore.getOrCreateDeviceInstallId()
+            notificationRepo.registerFcmToken(
+                bearerToken = bearer,
+                fcmToken = token,
+                deviceId = deviceId,
+            )
+        }
+    }
+
+    fun openNotificationCenter() {
+        _uiState.update { it.copy(notificationSheetOpen = true) }
+        refreshNotifications(reset = true)
+    }
+
+    fun closeNotificationCenter() {
+        _uiState.update { it.copy(notificationSheetOpen = false) }
+    }
+
+    fun selectNotificationCategory(category: String) {
+        _uiState.update { it.copy(notificationsCategory = category) }
+        refreshNotifications(reset = true, categoryOverride = category)
+    }
+
+    fun refreshNotifications(reset: Boolean = true, categoryOverride: String? = null) {
+        val bearer = currentNotificationBearer() ?: return
+        val category = categoryOverride ?: _uiState.value.notificationsCategory
+        val offset = if (reset) 0 else _uiState.value.notificationItems.size
+        viewModelScope.launch {
+            _uiState.update { it.copy(notificationsLoading = true, notificationsError = null) }
+            try {
+                val res = notificationRepo.fetchNotifications(
+                    bearerToken = bearer,
+                    category = category,
+                    limit = 20,
+                    offset = offset,
+                )
+                _uiState.update { prev ->
+                    val merged = if (reset) {
+                        res.items
+                    } else {
+                        val existingIds = prev.notificationItems.map { it.id }.toSet()
+                        prev.notificationItems + res.items.filter { it.id !in existingIds }
+                    }
+                    prev.copy(
+                        notificationItems = merged,
+                        unreadNotificationCount = res.unreadCount,
+                        notificationsHasMore = res.hasMore,
+                        notificationsLoading = false,
+                        notificationsError = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        notificationsLoading = false,
+                        notificationsError = e.message ?: "Unable to load notifications.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val bearer = currentNotificationBearer() ?: return
+        viewModelScope.launch {
+            val ok = notificationRepo.markAllRead(bearer)
+            if (ok) {
+                _uiState.update { prev ->
+                    prev.copy(
+                        unreadNotificationCount = 0,
+                        notificationItems = prev.notificationItems.map { it.copy(isRead = true) },
+                    )
+                }
+            }
+        }
+    }
+
+    fun onNotificationClicked(item: InAppNotificationItem) {
+        val bearer = currentNotificationBearer()
+        if (!item.isRead && bearer != null) {
+            viewModelScope.launch {
+                notificationRepo.markNotificationRead(bearer, item.id)
+                _uiState.update { prev ->
+                    prev.copy(
+                        unreadNotificationCount = (prev.unreadNotificationCount - 1).coerceAtLeast(0),
+                        notificationItems = prev.notificationItems.map {
+                            if (it.id == item.id) it.copy(isRead = true) else it
+                        },
+                    )
+                }
+            }
+        }
+        _uiState.update {
+            it.copy(
+                notificationSheetOpen = false,
+                pendingDeepLinkRoute = item.actionRoute.ifBlank { "overview" },
+            )
+        }
+    }
+
+    fun handlePushDeepLink(actionRoute: String?, notificationId: String?) {
+        val route = actionRoute?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val bearer = currentNotificationBearer()
+        if (!notificationId.isNullOrBlank() && bearer != null) {
+            viewModelScope.launch {
+                notificationRepo.markNotificationRead(bearer, notificationId)
+                refreshNotifications(reset = true)
+            }
+        }
+        _uiState.update { it.copy(pendingDeepLinkRoute = route) }
+    }
+
+    fun consumePendingDeepLink() {
+        _uiState.update { it.copy(pendingDeepLinkRoute = null) }
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

@@ -16,4 +16,6 @@
     <string name="hce_aid_group_description">Success Sarthi NFC Attendance AID</string>
     <string name="cd_nfc_scanner_icon">NFC reader status</string>
     <string name="cd_virtual_card_icon">Virtual NFC student card</string>
+    <string name="cd_notifications">Open notifications</string>
+    <string name="cd_mark_all_read">Mark all notifications as read</string>
 </resources>

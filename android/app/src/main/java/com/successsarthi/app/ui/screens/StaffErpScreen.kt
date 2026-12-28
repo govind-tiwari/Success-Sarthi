@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,6 +72,7 @@ import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
+import com.successsarthi.app.notifications.NotificationBellButton
 import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
@@ -86,6 +88,8 @@ fun StaffErpScreen(
     state: SarthiUiState,
     readerManager: NfcReaderManager?,
     onRefresh: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onConsumeDeepLink: () -> Unit,
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
     onOpenNfcReaderMode: () -> Unit,
@@ -128,6 +132,25 @@ fun StaffErpScreen(
     }
     var activeModule by remember(allowedModules) {
         mutableStateOf(allowedModules.firstOrNull() ?: PortalModuleKey.OVERVIEW)
+    }
+    LaunchedEffect(state.pendingDeepLinkRoute, allowedModules) {
+        val raw = state.pendingDeepLinkRoute?.trim()?.lowercase() ?: return@LaunchedEffect
+        val mapped = when (raw) {
+            "attendance" -> PortalModuleKey.ATTENDANCE
+            "marks", "academics" -> PortalModuleKey.ACADEMICS
+            "notices", "holidays" -> PortalModuleKey.NOTICES
+            "fees", "billing" -> PortalModuleKey.BILLING
+            "people", "admissions", "students" -> PortalModuleKey.PEOPLE
+            "operations", "inventory" -> PortalModuleKey.OPERATIONS
+            "audit", "users", "security" -> PortalModuleKey.AUDIT
+            "cms" -> PortalModuleKey.CMS
+            "settings" -> PortalModuleKey.SETTINGS
+            else -> PortalModuleKey.OVERVIEW
+        }
+        if (mapped in allowedModules) {
+            activeModule = mapped
+        }
+        onConsumeDeepLink()
     }
     val snapshot = state.erpSnapshot
     val context = LocalContext.current
@@ -237,6 +260,10 @@ fun StaffErpScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        NotificationBellButton(
+                            unreadCount = state.unreadNotificationCount,
+                            onClick = onOpenNotifications,
+                        )
                         IconButton(onClick = onBackHome) {
                             Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.cd_back), tint = SarthiColors.Navy)
                         }
@@ -406,6 +433,9 @@ fun StaffErpScreen(
                             snapshot = snapshot,
                             lastScannedCode = state.lastScannedNfcCode,
                             isProcessingTap = state.nfcProcessingTap,
+                            currentUserEmail = staff?.email,
+                            currentUserName = staff?.displayName,
+                            currentUserRole = role,
                             onOpenReaderMode = onOpenNfcReaderMode,
                             onRecordTap = onRecordNfcTap,
                         )
@@ -534,7 +564,7 @@ fun StaffErpScreen(
                                 },
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) {
-                                Text("View Logs")
+                                Text("View Report")
                             }
                         }
                         Button(

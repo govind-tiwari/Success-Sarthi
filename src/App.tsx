@@ -11,6 +11,7 @@ import { getBackendAdapter, type AppUser } from './lib/backend';
 import { getFirebaseAuthHeaders } from './lib/backend/providers/firebase/auth';
 import { getPublicEnvironment } from './lib/config/environment';
 import { syncUserProfileWithMeta } from './lib/db/sync';
+import { unregisterCurrentWebPushToken } from './lib/notifications/fcmClient';
 import {
   changeLocalStudentPassword,
   ensureLocalStudentCredential,
@@ -490,6 +491,7 @@ export default function App() {
   };
 
   const handleStudentSignOut = async () => {
+    await unregisterCurrentWebPushToken({ schoolId: settings.schoolId, authMode: 'student' }).catch(() => {});
     if (studentSession?.source === 'server') {
       await fetch('/api/auth/student/logout', { method: 'POST' }).catch(() => {});
     }
@@ -552,6 +554,7 @@ export default function App() {
           reason: `Signed out from ${current.provider}`,
         }).catch(() => {});
       }
+      await unregisterCurrentWebPushToken({ schoolId: settings.schoolId, authMode: 'staff' }).catch(() => {});
       await adapter.signOut();
       syncedUserRef.current = null;
       setUser(null);
@@ -889,6 +892,7 @@ export default function App() {
           />
         ) : activeStudentRecord ? (
           <StudentPortalView
+            schoolId={settings.schoolId}
             schoolName={settings.schoolName}
             student={activeStudentRecord}
             attendance={studentSession.remoteData?.attendance ?? attendanceEvents}

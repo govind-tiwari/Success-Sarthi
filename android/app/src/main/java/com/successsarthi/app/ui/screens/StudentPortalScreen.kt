@@ -49,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.R
+import com.successsarthi.app.notifications.NotificationBellButton
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
@@ -76,31 +78,63 @@ import java.util.Locale
 fun StudentPortalScreen(
     state: SarthiUiState,
     onRefresh: () -> Unit,
+    onOpenNotifications: () -> Unit,
+    onConsumeDeepLink: () -> Unit,
     onChangePassword: () -> Unit,
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var marksSubTab by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.pendingDeepLinkRoute) {
+        val raw = state.pendingDeepLinkRoute?.trim()?.lowercase() ?: return@LaunchedEffect
+        selectedTab = when (raw) {
+            "marks" -> {
+                marksSubTab = 0
+                1
+            }
+            "academics" -> {
+                marksSubTab = 1
+                1
+            }
+            "attendance" -> 2
+            "fees", "billing" -> 3
+            "notices", "holidays" -> 4
+            else -> 0
+        }
+        onConsumeDeepLink()
+    }
     val portal = state.studentPortal
     val student = portal?.student
     val schoolName = portal?.schoolName?.takeIf { it.isNotBlank() }
         ?: state.erpSnapshot?.settings?.schoolName?.takeIf { it.isNotBlank() }
         ?: "Success Sarthi"
 
-    val sortedAttendance = remember(portal?.attendance, student?.id, student?.cardCode) {
+    val todayKey = remember { com.successsarthi.app.ui.components.todayIstDateKey() }
+    val sortedAttendance = remember(portal?.attendance, student?.id, student?.loginId, student?.cardCode, student?.cardUid) {
         val studentId = student?.id.orEmpty()
+        val studentLoginId = student?.loginId.orEmpty()
         val studentCard = student?.cardCode.orEmpty().trim().uppercase(Locale.US)
+        val studentUid = com.successsarthi.app.nfc.protocol.ApduProtocol.normalizeNfcIdentifier(student?.cardUid.orEmpty())
         (portal?.attendance ?: emptyList())
             .filter { evt ->
+                val evtCode = evt.cardCode.trim().uppercase(Locale.US)
+                val evtUid = com.successsarthi.app.nfc.protocol.ApduProtocol.normalizeNfcIdentifier(evtCode)
                 (studentId.isNotBlank() && evt.personId == studentId) ||
-                    (studentCard.isNotBlank() && evt.cardCode.trim().uppercase(Locale.US) == studentCard)
+                    (studentLoginId.isNotBlank() && evt.personId.equals(studentLoginId, ignoreCase = true)) ||
+                    (studentCard.isNotBlank() && evtCode == studentCard) ||
+                    (studentUid.length >= 4 && evtUid == studentUid)
             }
             .sortedByDescending { it.timestampMs }
     }
     val attendanceSummary = remember(sortedAttendance, portal?.attendanceSummary) {
         computeAttendanceSummary(sortedAttendance, portal?.attendanceSummary)
     }
+    val dailyRows = remember(sortedAttendance, portal?.holidays, todayKey) {
+        buildStudentDailyAttendanceRows(sortedAttendance, portal?.holidays ?: emptyList(), todayKey)
+    }
+    val todayRow = remember(dailyRows, todayKey) { dailyRows.firstOrNull { it.dateKey == todayKey } }
+    val absentDaysCount = remember(dailyRows) { dailyRows.count { it.status == "ABSENT" } }
     val sortedNotices = remember(portal?.notices) {
         (portal?.notices ?: emptyList()).sortedByDescending { it.scheduledAt }
     }
@@ -149,6 +183,10 @@ fun StudentPortalScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        NotificationBellButton(
+                            unreadCount = state.unreadNotificationCount,
+                            onClick = onOpenNotifications,
+                        )
                         IconButton(onClick = onBackHome) {
                             Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.cd_back), tint = SarthiColors.Navy)
                         }
@@ -363,20 +401,55 @@ fun StudentPortalScreen(
                         }
                     }
                     item {
-                        val latestTap = sortedAttendance.firstOrNull()
-                        if (latestTap != null) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val presentToday = todayRow?.status == "PRESENT" || todayRow?.status == "LATE"
+                        Surface(
+                            color = if (presentToday) SarthiColors.SuccessBg else SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(
+                                1.dp,
+                                if (presentToday) SarthiColors.SuccessText.copy(alpha = 0.3f) else SarthiColors.Border,
+                            ),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Latest Attendance Tap", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                                    Text(
+                                        text = "Today's Attendance ($todayKey)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (presentToday) SarthiColors.SuccessText else SarthiColors.Navy,
+                                    )
                                     TextButton(onClick = { selectedTab = 2 }) {
-                                        Text("History (${sortedAttendance.size})")
+                                        Text("Full Report")
                                     }
                                 }
-                                AttendanceHistoryCard(latestTap)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (presentToday) {
+                                                "Tap-In: ${com.successsarthi.app.ui.components.formatIstClockShort(todayRow?.tapInMs)}  ·  Tap-Out: ${com.successsarthi.app.ui.components.formatIstClockShort(todayRow?.tapOutMs)}"
+                                            } else {
+                                                "Not tapped in yet today."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                                            color = if (presentToday) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                        )
+                                    }
+                                    StatusPill(
+                                        text = if (presentToday) todayRow?.status ?: "PRESENT" else "NOT MARKED",
+                                        containerColor = if (todayRow?.status == "LATE") SarthiColors.WarningBg else if (presentToday) Color.White else SarthiColors.SurfaceSubtle,
+                                        contentColor = if (todayRow?.status == "LATE") SarthiColors.WarningText else if (presentToday) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                    )
+                                }
                             }
                         }
                     }
@@ -495,16 +568,71 @@ fun StudentPortalScreen(
                         }
                     }
                     item { AttendanceSummaryRow(attendanceSummary) }
-                    if (sortedAttendance.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Outlined.Nfc,
-                                title = "No Attendance Taps Yet",
-                                message = "Gate NFC check-ins and check-outs will appear here automatically.",
-                            )
+                    item {
+                        Surface(
+                            color = SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, SarthiColors.Border),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(SarthiColors.SurfaceSubtle)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column {
+                                        Text("Daily Attendance History", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                                        Text("Tap-In marks Present · Tap-Out is optional", style = MaterialTheme.typography.labelSmall, color = SarthiColors.InkSubtle)
+                                    }
+                                    StatusPill("$absentDaysCount Absent", SarthiColors.DangerBg, SarthiColors.DangerText)
+                                }
+                                HorizontalDivider(color = SarthiColors.Border)
+                                dailyRows.forEachIndexed { idx, row ->
+                                    val (bg, fg) = when (row.status) {
+                                        "PRESENT" -> SarthiColors.SuccessBg to SarthiColors.SuccessText
+                                        "LATE" -> SarthiColors.WarningBg to SarthiColors.WarningText
+                                        else -> SarthiColors.DangerBg to SarthiColors.DangerText
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = com.successsarthi.app.ui.components.formatIstDatePretty(row.dateKey) + if (row.dateKey == todayKey) " · Today" else "",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = SarthiColors.Navy,
+                                            )
+                                            Text(
+                                                text = if (row.status == "ABSENT") {
+                                                    "No tap-in recorded"
+                                                } else {
+                                                    "In: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapInMs)}  ·  Out: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapOutMs)}"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                                color = SarthiColors.InkMuted,
+                                            )
+                                        }
+                                        StatusPill(row.status, bg, fg)
+                                    }
+                                    if (idx < dailyRows.lastIndex) {
+                                        HorizontalDivider(color = SarthiColors.Border)
+                                    }
+                                }
+                            }
                         }
-                    } else {
-                        items(sortedAttendance) { evt ->
+                    }
+                    if (sortedAttendance.isNotEmpty()) {
+                        item {
+                            Text("Raw Tap Logs (${sortedAttendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        }
+                        items(sortedAttendance.take(20)) { evt ->
                             AttendanceHistoryCard(evt)
                         }
                     }

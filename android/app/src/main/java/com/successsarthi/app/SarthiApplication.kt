@@ -11,6 +11,8 @@ import com.successsarthi.app.data.repository.SchoolRepository
 import com.successsarthi.app.data.repository.UatApiRepository
 import com.successsarthi.app.data.session.SessionStore
 import com.successsarthi.app.nfc.reader.NfcReaderManager
+import com.successsarthi.app.notifications.NotificationRepository
+import com.successsarthi.app.notifications.SarthiNotificationHelper
 
 class AppContainer(application: Application) {
     val envConfig: AppEnvironmentConfig = AppEnvironmentConfig.fromBuildConfig()
@@ -30,6 +32,8 @@ class AppContainer(application: Application) {
         repository = repository,
         sessionStore = sessionStore,
     )
+
+    val notificationRepository: NotificationRepository = NotificationRepository(envConfig, apiClient)
 }
 
 class SarthiApplication : Application() {
@@ -39,5 +43,7 @@ class SarthiApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        SarthiNotificationHelper.createNotificationChannels(this)
+        SarthiNotificationHelper.ensureFirebaseInitialized(this)
     }
 }

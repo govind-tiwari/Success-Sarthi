@@ -47,6 +47,8 @@ class SessionStore(private val context: Context) {
         val STAFF_APPROVAL_STATUS = stringPreferencesKey("staff_approval_status")
 
         val PENDING_NFC_TAPS_JSON = stringPreferencesKey("pending_nfc_taps_json")
+        val FCM_TOKEN = stringPreferencesKey("fcm_token")
+        val DEVICE_INSTALL_ID = stringPreferencesKey("device_install_id")
     }
 
     private val queueJson = Json {
@@ -148,5 +150,25 @@ class SessionStore(private val context: Context) {
         context.sarthiDataStore.edit { prefs ->
             prefs[Keys.PENDING_NFC_TAPS_JSON] = encoded
         }
+    }
+
+    suspend fun saveFcmToken(token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isBlank()) return
+        context.sarthiDataStore.edit { prefs ->
+            prefs[Keys.FCM_TOKEN] = trimmed
+        }
+    }
+
+    suspend fun getFcmToken(): String = context.sarthiDataStore.data.first()[Keys.FCM_TOKEN].orEmpty()
+
+    suspend fun getOrCreateDeviceInstallId(): String {
+        val existing = context.sarthiDataStore.data.first()[Keys.DEVICE_INSTALL_ID].orEmpty()
+        if (existing.isNotBlank()) return existing
+        val generated = "and_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
+        context.sarthiDataStore.edit { prefs ->
+            prefs[Keys.DEVICE_INSTALL_ID] = generated
+        }
+        return generated
     }
 }

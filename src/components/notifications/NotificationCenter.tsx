@@ -1,0 +1,426 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell, BellOff, BellRing, CheckCheck, Loader2, RefreshCw, X } from 'lucide-react';
+import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
+import {
+  ensureWebFcmRegistered,
+  getWebPushSupportState,
+  subscribeForegroundWebPush,
+  type WebPushSupportState,
+} from '@/lib/notifications/fcmClient';
+
+export interface InAppNotificationDto {
+  id: string;
+  eventType: string;
+  category: string;
+  title: string;
+  body: string;
+  priority: 'normal' | 'high' | string;
+  data?: Record<string, string>;
+  actionRoute: string;
+  actorName?: string | null;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+interface NotificationCenterProps {
+  schoolId: string;
+  authMode: 'staff' | 'student';
+  onNavigate?: (actionRoute: string) => void;
+}
+
+const CATEGORIES = [
+  { key: 'all', label: 'All' },
+  { key: 'attendance', label: 'Attendance' },
+  { key: 'marks', label: 'Marks' },
+  { key: 'academics', label: 'Academics' },
+  { key: 'notices', label: 'Notices' },
+  { key: 'billing', label: 'Fees' },
+  { key: 'admissions', label: 'Admissions' },
+  { key: 'security', label: 'Security' },
+] as const;
+
+function formatRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso.slice(0, 10);
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  return iso.slice(0, 10);
+}
+
+export const NotificationCenter: React.FC<NotificationCenterProps> = ({
+  schoolId,
+  authMode,
+  onNavigate,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<InAppNotificationDto[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [category, setCategory] = useState<string>('all');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pushState, setPushState] = useState<WebPushSupportState>('unsupported');
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const getHeaders = useCallback(async () => {
+    if (authMode === 'student') {
+      return { 'Content-Type': 'application/json' };
+    }
+    return getFirebaseAuthHeaders();
+  }, [authMode]);
+
+  const fetchList = useCallback(
+    async (opts?: { reset?: boolean; categoryOverride?: string }) => {
+      const reset = opts?.reset ?? true;
+      const activeCat = opts?.categoryOverride ?? category;
+      const offset = reset ? 0 : items.length;
+      setLoading(true);
+      setError(null);
+      try {
+        const headers = await getHeaders();
+        const url = `/api/notifications?schoolId=${encodeURIComponent(schoolId)}&category=${encodeURIComponent(activeCat)}&limit=20&offset=${offset}`;
+        const res = await fetch(url, {
+          headers,
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          const data = (await res.json().catch(() => ({}))) as { error?: string };
+          if (res.status !== 401 && res.status !== 403 && res.status !== 503) {
+            setError(data.error || 'Could not load notifications.');
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          items?: InAppNotificationDto[];
+          unreadCount?: number;
+          hasMore?: boolean;
+          warning?: string;
+        };
+        const incoming = data.items ?? [];
+        setItems((prev) => {
+          if (reset) return incoming;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...incoming.filter((x) => !seen.has(x.id))];
+        });
+        setUnreadCount(Number(data.unreadCount ?? 0));
+        setHasMore(Boolean(data.hasMore));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Network error loading notifications.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [category, getHeaders, items.length, schoolId]
+  );
+
+  // Initial load + gentle cross-device polling + Web Push foreground events
+  useEffect(() => {
+    setPushState(getWebPushSupportState());
+    void fetchList({ reset: true, categoryOverride: 'all' });
+
+    // Silently refresh token if user already granted notification permission
+    if (getWebPushSupportState() === 'ready') {
+      void ensureWebFcmRegistered({ schoolId, authMode, requestPermission: false });
+    }
+
+    const unsubscribe = subscribeForegroundWebPush((evt) => {
+      void fetchList({ reset: true });
+      if (evt.clicked && evt.actionRoute && onNavigate) {
+        onNavigate(evt.actionRoute);
+      }
+    });
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void fetchList({ reset: true });
+      }
+    }, 45_000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchList({ reset: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schoolId, authMode]);
+
+  // Close popover when clicking outside
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [open]);
+
+  const handleEnableBrowserPush = async () => {
+    setEnablingPush(true);
+    setPushFeedback(null);
+    const res = await ensureWebFcmRegistered({
+      schoolId,
+      authMode,
+      requestPermission: true,
+    });
+    setEnablingPush(false);
+    const nextState = getWebPushSupportState();
+    setPushState(nextState);
+    if (res.ok) {
+      setPushFeedback('Browser push alerts enabled on this device.');
+    } else if (res.status === 'permission_denied') {
+      setPushFeedback('Notifications blocked in browser settings. Enable them for instant alerts.');
+    } else if (res.status === 'unconfigured_vapid') {
+      setPushFeedback('Browser push awaits NEXT_PUBLIC_FIREBASE_VAPID_KEY configuration.');
+    } else if (res.error) {
+      setPushFeedback(res.error);
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      const headers = await getHeaders();
+      const res = await fetch('/api/notifications', {
+        method: 'PATCH',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ schoolId, markAllRead: true }),
+      });
+      if (res.ok) {
+        setUnreadCount(0);
+        setItems((prev) => prev.map((x) => ({ ...x, isRead: true })));
+      }
+    } catch {
+      // Ignore transient failure
+    }
+  };
+
+  const handleClickItem = async (item: InAppNotificationDto) => {
+    if (!item.isRead) {
+      setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, isRead: true } : x)));
+      setUnreadCount((c) => Math.max(0, c - 1));
+      try {
+        const headers = await getHeaders();
+        await fetch('/api/notifications', {
+          method: 'PATCH',
+          headers,
+          credentials: 'same-origin',
+          body: JSON.stringify({ schoolId, notificationId: item.id }),
+        });
+      } catch {
+        // Optimistic update already applied
+      }
+    }
+    setOpen(false);
+    if (onNavigate && item.actionRoute) {
+      onNavigate(item.actionRoute);
+    }
+  };
+
+  return (
+    <div ref={panelRef} className="relative no-print print:hidden">
+      <button
+        type="button"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) void fetchList({ reset: true });
+        }}
+        aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
+        data-testid="notification-bell-button"
+        className="relative inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer"
+      >
+        <Bell className="h-4 w-4" />
+        {unreadCount > 0 && (
+          <span className="absolute -right-1.5 -top-1.5 flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white">
+            {unreadCount > 99 ? '99+' : unreadCount}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Notification Center"
+          className="absolute right-0 top-11 z-50 w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F2942]">Notifications</h3>
+              <p className="text-[11px] text-slate-500">
+                {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAllRead()}
+                  title="Mark all as read"
+                  className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+                >
+                  <CheckCheck className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void fetchList({ reset: true })}
+                title="Refresh"
+                className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                title="Close"
+                className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {(pushState === 'permission_default' || pushFeedback) && (
+            <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-700">
+              {pushState === 'permission_default' ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5">
+                    <BellRing className="h-3.5 w-3.5 text-[#0F2942]" />
+                    Get instant browser alerts
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableBrowserPush()}
+                    disabled={enablingPush}
+                    className="rounded bg-[#0F2942] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                  >
+                    {enablingPush ? 'Enabling...' : 'Enable'}
+                  </button>
+                </div>
+              ) : (
+                <p>{pushFeedback}</p>
+              )}
+            </div>
+          )}
+
+          <div className="flex gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-2">
+            {CATEGORIES.map((c) => {
+              const active = category === c.key;
+              return (
+                <button
+                  key={c.key}
+                  type="button"
+                  onClick={() => {
+                    setCategory(c.key);
+                    void fetchList({ reset: true, categoryOverride: c.key });
+                  }}
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    active
+                      ? 'bg-[#0F2942] text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {error && (
+            <div className="m-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {error}
+            </div>
+          )}
+
+          <div className="max-h-[380px] overflow-y-auto divide-y divide-slate-100">
+            {loading && items.length === 0 ? (
+              <div className="flex items-center justify-center py-12 text-slate-500">
+                <Loader2 className="h-5 w-5 animate-spin" />
+              </div>
+            ) : items.length === 0 ? (
+              <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                <BellOff className="h-7 w-7 text-slate-300" />
+                <p className="mt-2 text-xs font-semibold text-slate-700">No notifications yet</p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Attendance alerts, marks, notices, and fee updates will appear here.
+                </p>
+              </div>
+            ) : (
+              items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void handleClickItem(item)}
+                  className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition hover:bg-slate-50 cursor-pointer ${
+                    item.isRead ? 'bg-white' : 'bg-amber-50/40'
+                  }`}
+                >
+                  <span
+                    className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                      item.isRead ? 'bg-transparent' : 'bg-amber-500'
+                    }`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-[10px] font-semibold uppercase tracking-wide ${
+                          item.priority === 'high' ? 'text-rose-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {item.category}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-slate-400">
+                        {formatRelativeTime(item.createdAt)}
+                      </span>
+                    </div>
+                    <p
+                      className={`mt-0.5 text-xs text-[#0F2942] ${
+                        item.isRead ? 'font-medium' : 'font-bold'
+                      }`}
+                    >
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">{item.body}</p>
+                  </div>
+                </button>
+              ))
+            )}
+
+            {hasMore && (
+              <div className="p-2.5 text-center">
+                <button
+                  type="button"
+                  onClick={() => void fetchList({ reset: false })}
+                  disabled={loading}
+                  className="text-xs font-medium text-[#0F2942] hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  {loading ? 'Loading...' : 'Load older notifications'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

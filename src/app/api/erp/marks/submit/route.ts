@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { calculateGrade } from '@/lib/erpHelpers';
 import { normalizeRole } from '@/lib/auth/permissions';
 import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
+import { notifyMarksPublished } from '@/lib/server/notificationTriggers';
 import type { AuditEntry, NoticeRecord, SchoolClass, StaffRecord, StudentMark, StudentRecord } from '@/types/erp';
 
 interface MarkSubmissionEntry {
@@ -129,6 +130,7 @@ export async function POST(request: Request) {
 
   const updatedStudents: StudentRecord[] = [];
   const createdNotices: NoticeRecord[] = [];
+  const studentResults: { student: StudentRecord; score: number; maxScore: number; grade: string }[] = [];
 
   for (const entry of entries) {
     const target = students.find((s) => s.id === entry.studentId);
@@ -166,6 +168,7 @@ export async function POST(request: Request) {
       lastRemarks: body?.remarks?.trim() ? body.remarks.trim().slice(0, 300) : target.lastRemarks,
     };
     updatedStudents.push(updatedStudent);
+    studentResults.push({ student: updatedStudent, score, maxScore, grade });
 
     if (sendToStudent) {
       createdNotices.push({
@@ -236,6 +239,19 @@ export async function POST(request: Request) {
   if (writeErr) {
     return NextResponse.json({ error: writeErr.message }, { status: 500 });
   }
+
+  await notifyMarksPublished(supabase, {
+    schoolId,
+    examName,
+    subject,
+    className,
+    section,
+    teacherActorId: authCheck.user.internalUserId,
+    teacherActorName: teacherActor,
+    sendToStudent,
+    sendToClassTeacher,
+    studentResults,
+  }).catch(() => {});
 
   return NextResponse.json(
     {

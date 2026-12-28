@@ -3,6 +3,7 @@ import { getServerSupabaseForUat, recordAccountAudit, requireStaffOrAdmin } from
 import { canWriteCollection } from '@/lib/auth/permissions';
 import { DEFAULT_STUDENT_PASSWORD } from '@/lib/server/policy';
 import { hashStudentPassword } from '@/lib/server/studentAuth';
+import { notifyStudentPasswordEvent } from '@/lib/server/notificationTriggers';
 
 export async function POST(request: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
@@ -53,6 +54,15 @@ export async function POST(request: Request) {
     action: 'admin_action',
     newValue: { event: 'student_password_reset_to_default', mustChangePassword: true },
   });
+
+  await notifyStudentPasswordEvent(supabase, {
+    schoolId,
+    studentId,
+    loginId,
+    kind: 'reset_by_admin',
+    actorId: authCheck.user.internalUserId,
+    actorName: authCheck.user.displayName || authCheck.user.email || 'Admin',
+  }).catch(() => {});
 
   return NextResponse.json({ ok: true, defaultPassword: DEFAULT_STUDENT_PASSWORD, mustChangePassword: true });
 }

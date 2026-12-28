@@ -10,6 +10,11 @@ import {
 } from '@/lib/server/auth';
 import { ensureStudentCredentialInSupabase } from '@/lib/server/studentAuth';
 import {
+  notifyAdmissionSubmitted,
+  notifyErpCollectionMutation,
+  notifySettingsUpdated,
+} from '@/lib/server/notificationTriggers';
+import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
   INITIAL_ATTENDANCE,
@@ -305,6 +310,15 @@ export async function PUT(request: Request) {
     ]);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (brandingError) return NextResponse.json({ error: brandingError.message }, { status: 500 });
+
+    void notifySettingsUpdated(supabase, {
+      schoolId,
+      schoolName: String(s.schoolName || 'Success Sarthi').trim(),
+      cutoffTime: String(s.cutoffTime || '08:30').trim(),
+      actorId: authCheck.user?.internalUserId || '',
+      actorName: authCheck.user?.displayName || authCheck.user?.email || 'Owner',
+    });
+
     return NextResponse.json(
       { ok: true },
       {
@@ -347,6 +361,21 @@ export async function PUT(request: Request) {
           return next;
         })
       : body.records;
+
+  // Snapshot existing rows for accurate create/update/status-change notifications
+  const recordIds = normalizedRecords.map((r) => String(r.id)).slice(0, 50);
+  const previousById = new Map<string, Record<string, unknown>>();
+  if (recordIds.length > 0 && ['students', 'admissions', 'staff', 'classes', 'attendance', 'bills', 'notices', 'academics', 'inventory', 'holidays'].includes(body.collection)) {
+    const prevRes = await supabase
+      .from('erp_records')
+      .select('id, data')
+      .eq('school_id', schoolId)
+      .eq('collection', body.collection)
+      .in('id', recordIds);
+    for (const row of prevRes.data ?? []) {
+      previousById.set(String(row.id), (row.data as Record<string, unknown>) ?? {});
+    }
+  }
 
   const payloadRows = normalizedRecords.map((rec) => ({
     school_id: schoolId,
@@ -400,6 +429,15 @@ export async function PUT(request: Request) {
     }));
     await supabase.from('admission_enquiries').upsert(admissionRows);
   }
+
+  void notifyErpCollectionMutation(supabase, {
+    schoolId,
+    collection: body.collection,
+    records: normalizedRecords,
+    previousById,
+    actorId: authCheck.user.internalUserId,
+    actorName: authCheck.user.displayName || authCheck.user.email || 'Staff',
+  });
 
   return NextResponse.json(
     { ok: true, count: normalizedRecords.length },
@@ -459,6 +497,15 @@ export async function POST(request: Request) {
       },
       { onConflict: 'school_id,collection,id' }
     );
+
+    void notifyAdmissionSubmitted(supabase, {
+      schoolId,
+      admissionId: id,
+      applicantName: String(e.applicantName || '').trim(),
+      targetClass: String(e.targetClass || '').trim(),
+      guardianName: String(e.guardianName || '').trim(),
+    });
+
     return NextResponse.json({ ok: true, id, storedIn: 'Supabase PostgreSQL (UAT)' });
   }
 

@@ -26,7 +26,7 @@ enum class AssignableRole(val wireValue: String, val label: String) {
 enum class PortalModuleKey(val label: String) {
     OVERVIEW("Overview"),
     PEOPLE("People"),
-    ATTENDANCE("NFC"),
+    ATTENDANCE("Attendance"),
     BILLING("Billing"),
     ACADEMICS("Academics"),
     NOTICES("Notices"),

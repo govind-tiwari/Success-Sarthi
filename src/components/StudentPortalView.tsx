@@ -13,6 +13,8 @@ import {
   Receipt,
 } from 'lucide-react';
 import { StudentMarksheetCard, summarizeMarksheet } from './StudentMarksheetCard';
+import { NotificationCenter } from './notifications/NotificationCenter';
+import { normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import type {
   AcademicItem,
   AttendanceEvent,
@@ -23,6 +25,7 @@ import type {
 } from '@/types/erp';
 
 interface StudentPortalViewProps {
+  schoolId?: string;
   schoolName: string;
   student: StudentRecord;
   attendance: AttendanceEvent[];
@@ -50,6 +53,36 @@ function formatIstDateTime(ms?: number, fallbackDate?: string): string {
     }).format(new Date(ms));
   } catch {
     return fallbackDate || '';
+  }
+}
+
+function formatIstClockOnly(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date(ms));
+  } catch {
+    return '—';
+  }
+}
+
+function formatPrettyDay(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      weekday: 'short',
+    }).format(new Date(Date.UTC(y, m - 1, d, 6, 0, 0)));
+  } catch {
+    return dateKey;
   }
 }
 
@@ -82,6 +115,7 @@ function noticeAudienceLabel(n: NoticeRecord): string {
 }
 
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
+  schoolId,
   schoolName,
   student,
   attendance,
@@ -101,16 +135,22 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const studentSection = (student.section || '').trim().toLowerCase();
   const classTag = `${studentClass}-${studentSection}`;
   const studentCard = (student.cardCode || '').trim().toUpperCase();
+  const studentUid = normalizeNfcUid(student.cardUid);
+  const todayKey = useMemo(() => toIstDateKey(Date.now()), []);
 
   const myAttendance = useMemo(
     () =>
       attendance
         .filter((a) => {
-          if (a.personId && a.personId === student.id) return true;
-          return Boolean(studentCard && (a.cardCode || '').trim().toUpperCase() === studentCard);
+          if (a.personId && (a.personId === student.id || a.personId === student.loginId)) return true;
+          const evtCode = (a.cardCode || '').trim().toUpperCase();
+          const evtUid = normalizeNfcUid(evtCode);
+          if (studentCard && evtCode === studentCard) return true;
+          if (studentUid.length >= 4 && evtUid === studentUid) return true;
+          return false;
         })
         .sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0)),
-    [attendance, student.id, studentCard]
+    [attendance, student.id, student.loginId, studentCard, studentUid]
   );
 
   const attendanceSummary = useMemo(() => {
@@ -133,6 +173,64 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     }
     return { distinctDays: days.size, present, late, tapOut };
   }, [myAttendance]);
+
+  const dailyAttendanceRows = useMemo(() => {
+    const valid = myAttendance.filter(
+      (evt) =>
+        evt.dateKey &&
+        evt.eventType !== 'rejected_unknown' &&
+        evt.eventType !== 'rejected_blocked' &&
+        evt.eventType !== 'duplicate_ignored' &&
+        evt.attendanceStatus !== 'REJECTED' &&
+        evt.attendanceStatus !== 'DUPLICATE'
+    );
+    const byDate = new Map<string, AttendanceEvent[]>();
+    for (const evt of valid) {
+      const list = byDate.get(evt.dateKey) || [];
+      list.push(evt);
+      byDate.set(evt.dateKey, list);
+    }
+    const holidaySet = new Set(holidays.filter((h) => h.kind === 'holiday').map((h) => h.date));
+    const dateSet = new Set<string>(byDate.keys());
+    const [y, m, d] = todayKey.split('-').map(Number);
+    if (y && m && d) {
+      const cur = new Date(Date.UTC(y, m - 1, d));
+      for (let i = 0; i < 14; i += 1) {
+        const key = cur.toISOString().slice(0, 10);
+        if (cur.getUTCDay() !== 0 && !holidaySet.has(key)) {
+          dateSet.add(key);
+        }
+        cur.setUTCDate(cur.getUTCDate() - 1);
+      }
+    }
+    return Array.from(dateSet)
+      .sort((a, b) => b.localeCompare(a))
+      .map((dateKey) => {
+        const dayEvts = byDate.get(dateKey) || [];
+        const tapIn = dayEvts
+          .filter((e) => e.eventType === 'tap_in' || e.eventType === 'manual_correction')
+          .sort((a, b) => a.timestampMs - b.timestampMs)[0];
+        const tapOut = dayEvts
+          .filter((e) => e.eventType === 'tap_out')
+          .sort((a, b) => b.timestampMs - a.timestampMs)[0];
+        const status: 'PRESENT' | 'LATE' | 'ABSENT' =
+          !tapIn && !tapOut
+            ? 'ABSENT'
+            : tapIn?.attendanceStatus === 'LATE'
+            ? 'LATE'
+            : 'PRESENT';
+        return { dateKey, status, tapInMs: tapIn?.timestampMs, tapOutMs: tapOut?.timestampMs };
+      });
+  }, [myAttendance, holidays, todayKey]);
+
+  const todayStatus = useMemo(
+    () => dailyAttendanceRows.find((r) => r.dateKey === todayKey),
+    [dailyAttendanceRows, todayKey]
+  );
+  const absentDays = useMemo(
+    () => dailyAttendanceRows.filter((r) => r.status === 'ABSENT').length,
+    [dailyAttendanceRows]
+  );
 
   const myBills = useMemo(
     () =>
@@ -197,6 +295,28 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <NotificationCenter
+              schoolId={schoolId || student.schoolId || 'success-sarthi'}
+              authMode="student"
+              onNavigate={(route) => {
+                const key = route.trim().toLowerCase();
+                if (key === 'marks') {
+                  setStudySubTab('marksheet');
+                  setTab('academics');
+                } else if (key === 'academics') {
+                  setStudySubTab('study');
+                  setTab('academics');
+                } else if (key === 'attendance') {
+                  setTab('attendance');
+                } else if (key === 'fees' || key === 'billing') {
+                  setTab('fees');
+                } else if (key === 'notices' || key === 'holidays') {
+                  setTab('notices');
+                } else {
+                  setTab('overview');
+                }
+              }}
+            />
             <button
               type="button"
               onClick={onBackToWebsite}
@@ -361,36 +481,36 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
                     <Nfc className="h-4 w-4 text-[#0F2942]" />
-                    Latest Attendance Tap
+                    Today&apos;s Attendance ({todayKey})
                   </h2>
                   <button
                     type="button"
                     onClick={() => setTab('attendance')}
                     className="text-xs font-medium text-[#0F2942] underline underline-offset-4 cursor-pointer"
                   >
-                    Full history ({myAttendance.length})
+                    Full report ({dailyAttendanceRows.length}d)
                   </button>
                 </div>
-                {latestTap ? (
-                  <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                {todayStatus && (todayStatus.status === 'PRESENT' || todayStatus.status === 'LATE') ? (
+                  <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 p-3.5 text-xs">
                     <div>
-                      <p className="font-semibold text-slate-900">
-                        {formatIstDateTime(latestTap.timestampMs, latestTap.dateKey)}
+                      <p className="font-semibold text-emerald-900">
+                        Present Today · Tap-In {formatIstClockOnly(todayStatus.tapInMs)}
                       </p>
-                      <p className="mt-0.5 text-slate-600">
-                        {latestTap.reason || `Card ${latestTap.cardCode}`}
+                      <p className="mt-0.5 font-mono text-emerald-800/80">
+                        Tap-Out: {formatIstClockOnly(todayStatus.tapOutMs)}
                       </p>
                     </div>
-                    <span
-                      className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
-                        attendanceStatusInfo(latestTap).badgeClass
-                      }`}
-                    >
-                      {attendanceStatusInfo(latestTap).label}
+                    <span className="inline-flex shrink-0 items-center rounded-full border border-emerald-300 bg-white px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+                      {todayStatus.status}
                     </span>
                   </div>
                 ) : (
-                  <p className="mt-3 text-xs text-slate-500">No NFC attendance logs recorded yet.</p>
+                  <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
+                    {latestTap
+                      ? `Not tapped in yet today. Last tap: ${formatIstDateTime(latestTap.timestampMs, latestTap.dateKey)}`
+                      : 'No NFC attendance tap recorded yet.'}
+                  </div>
                 )}
               </div>
             </div>
@@ -492,27 +612,81 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   {attendanceSummary.late}
                 </p>
               </div>
-              <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-4">
-                <p className="text-[11px] text-sky-700">Tap-Out Logs</p>
-                <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-sky-800">
-                  {attendanceSummary.tapOut}
+              <div className="rounded-lg border border-rose-200 bg-rose-50/50 p-4">
+                <p className="text-[11px] text-rose-700">Absent Days (14d)</p>
+                <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-rose-800">
+                  {absentDays}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
-                <Nfc className="h-4 w-4" />
-                Attendance History ({myAttendance.length})
-              </h2>
-              <div className="mt-4 divide-y divide-slate-100 text-xs">
-                {myAttendance.length === 0 ? (
-                  <p className="py-4 text-slate-500">No attendance tap logs found for your ID yet.</p>
-                ) : (
-                  myAttendance.map((evt) => {
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <div className="border-b border-slate-200 px-5 py-3.5">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
+                  <Nfc className="h-4 w-4" />
+                  Daily Attendance Report
+                </h2>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Tap-In confirms Present for the day (Tap-Out is optional). Sundays &amp; holidays are excluded.
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Date</th>
+                      <th className="px-4 py-2.5 font-medium">Status</th>
+                      <th className="px-4 py-2.5 font-medium">Tap-In</th>
+                      <th className="px-4 py-2.5 font-medium">Tap-Out</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {dailyAttendanceRows.map((row) => (
+                      <tr key={row.dateKey} className="hover:bg-slate-50">
+                        <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
+                          {formatPrettyDay(row.dateKey)}
+                          {row.dateKey === todayKey && (
+                            <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-[#0F2942]">
+                              Today
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                              row.status === 'PRESENT'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : row.status === 'LATE'
+                                ? 'border-amber-200 bg-amber-50 text-amber-700'
+                                : 'border-rose-200 bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-700 whitespace-nowrap">
+                          {formatIstClockOnly(row.tapInMs)}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-500 whitespace-nowrap">
+                          {formatIstClockOnly(row.tapOutMs)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {myAttendance.length > 0 && (
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  Raw Tap Logs ({myAttendance.length})
+                </h3>
+                <div className="mt-3 divide-y divide-slate-100 text-xs">
+                  {myAttendance.slice(0, 20).map((evt) => {
                     const status = attendanceStatusInfo(evt);
                     return (
-                      <div key={evt.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                      <div key={evt.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <span
@@ -524,18 +698,17 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                               {formatIstDateTime(evt.timestampMs, evt.dateKey)}
                             </span>
                           </div>
-                          <p className="mt-1 text-slate-500">
+                          <p className="mt-0.5 text-slate-500">
                             {evt.reason || `Card ${evt.cardCode}`}
-                            {evt.credentialType ? ` · ${evt.credentialType}` : ''}
                           </p>
                         </div>
                         <span className="font-mono text-[11px] text-slate-500">{evt.dateKey}</span>
                       </div>
                     );
-                  })
-                )}
+                  })}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 

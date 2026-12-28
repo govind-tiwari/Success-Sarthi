@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { AppUser } from '../lib/backend';
 import {
   Bell,
@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { NotificationCenter } from './notifications/NotificationCenter';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
 import { NfcAttendanceModule } from './erp/NfcAttendanceModule';
 import { BillingCounterModule } from './erp/BillingCounterModule';
@@ -169,6 +170,41 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   const effectiveRole: UserRole = isActualOwner ? previewRole : actualRole;
   const effectiveApproval = isActualOwner ? 'approved' : actualApproval;
 
+  const navigateFromNotification = (rawRoute: string) => {
+    const key = rawRoute.trim().toLowerCase();
+    const mapped: ModuleKey =
+      key === 'attendance'
+        ? 'attendance'
+        : key === 'marks' || key === 'academics'
+          ? 'academics'
+          : key === 'notices' || key === 'holidays'
+            ? 'notices'
+            : key === 'fees' || key === 'billing'
+              ? 'billing'
+              : key === 'people' || key === 'admissions' || key === 'students'
+                ? 'people'
+                : key === 'operations' || key === 'inventory'
+                  ? 'operations'
+                  : key === 'audit' || key === 'users' || key === 'security'
+                    ? 'audit'
+                    : key === 'cms'
+                      ? 'cms'
+                      : key === 'settings'
+                        ? 'settings'
+                        : 'overview';
+    if (canAccessModule(effectiveRole, effectiveApproval, mapped)) {
+      setActiveKey(mapped);
+      props.onTrackModule(mapped);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mod = new URLSearchParams(window.location.search).get('module');
+    if (mod) navigateFromNotification(mod);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const visibleNav = NAV_ITEMS.filter((n) => canAccessModule(effectiveRole, effectiveApproval, n.key));
   const isAuthorizedForActive = canAccessModule(effectiveRole, effectiveApproval, activeKey);
   const currentModule: ModuleKey = isAuthorizedForActive
@@ -304,6 +340,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton compact />
+            {props.user && (
+              <NotificationCenter
+                schoolId={props.settings.schoolId}
+                authMode="staff"
+                onNavigate={navigateFromNotification}
+              />
+            )}
             {props.user ? (
               <div className="flex items-center gap-2">
                 <div className="hidden sm:block text-right">
@@ -526,12 +569,17 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           {currentModule === 'attendance' && (
             <NfcAttendanceModule
               schoolId={props.settings.schoolId}
+              schoolName={props.settings.schoolName}
               backendKind={props.backendKind}
+              classes={props.classes}
               students={props.students}
               staff={props.staff}
               readers={props.readers}
               events={props.attendanceEvents}
               cutoffTime={props.settings.cutoffTime}
+              currentUserRole={props.user?.role}
+              currentUserName={props.user?.displayName ?? undefined}
+              currentUserEmail={props.user?.email ?? undefined}
               onAddReader={props.onAddReader}
               onUpdateReader={props.onUpdateReader}
               onDeleteReader={props.onDeleteReader}

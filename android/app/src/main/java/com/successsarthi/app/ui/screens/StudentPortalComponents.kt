@@ -149,6 +149,72 @@ fun formatIstDateTime(timestampMs: Long, fallbackDate: String): String {
     }
 }
 
+data class StudentDailyAttendanceRow(
+    val dateKey: String,
+    val status: String, // "PRESENT", "LATE", "ABSENT"
+    val tapInMs: Long?,
+    val tapOutMs: Long?,
+)
+
+fun buildStudentDailyAttendanceRows(
+    events: List<AttendanceEvent>,
+    holidays: List<HolidayEvent>,
+    todayDateKey: String,
+    lookbackDays: Int = 14,
+): List<StudentDailyAttendanceRow> {
+    val validEvents = events.filter { evt ->
+        evt.dateKey.isNotBlank() &&
+            evt.eventType != "rejected_unknown" &&
+            evt.eventType != "rejected_blocked" &&
+            evt.eventType != "duplicate_ignored" &&
+            !evt.attendanceStatus.equals("REJECTED", ignoreCase = true) &&
+            !evt.attendanceStatus.equals("DUPLICATE", ignoreCase = true)
+    }
+    val byDate = validEvents.groupBy { it.dateKey }
+    val holidayDates = holidays.filter { it.kind.equals("holiday", ignoreCase = true) }.map { it.date }.toSet()
+
+    val istTz = TimeZone.getTimeZone("Asia/Kolkata")
+    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = istTz }
+    val cal = java.util.Calendar.getInstance(istTz)
+    cal.time = try { sdf.parse(todayDateKey) ?: Date() } catch (_: Exception) { Date() }
+
+    val candidateDates = linkedSetOf<String>()
+    candidateDates.addAll(byDate.keys)
+    var checked = 0
+    while (checked < lookbackDays) {
+        val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        val key = sdf.format(cal.time)
+        if (dow != java.util.Calendar.SUNDAY && key !in holidayDates) {
+            candidateDates.add(key)
+        }
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        checked++
+    }
+
+    return candidateDates
+        .sortedDescending()
+        .map { dateKey ->
+            val dayEvts = byDate[dateKey].orEmpty()
+            val tapIn = dayEvts
+                .filter { it.eventType == "tap_in" || it.eventType == "manual_correction" }
+                .minByOrNull { it.timestampMs }
+            val tapOut = dayEvts
+                .filter { it.eventType == "tap_out" }
+                .maxByOrNull { it.timestampMs }
+            val status = when {
+                tapIn == null && tapOut == null -> "ABSENT"
+                tapIn?.attendanceStatus.equals("LATE", ignoreCase = true) -> "LATE"
+                else -> "PRESENT"
+            }
+            StudentDailyAttendanceRow(
+                dateKey = dateKey,
+                status = status,
+                tapInMs = tapIn?.timestampMs,
+                tapOutMs = tapOut?.timestampMs,
+            )
+        }
+}
+
 fun noticeAudienceLabel(notice: NoticeRecord): String = when (notice.audience.lowercase(Locale.US)) {
     "everyone" -> "All Students"
     "class" -> "Class ${notice.targetValue}".trim()

@@ -7,6 +7,7 @@ import {
   requireOwnerOrExecutive,
 } from '@/lib/server/auth';
 import { ASSIGNABLE_ROLES, isOwnerRole } from '@/lib/auth/permissions';
+import { notifyUserRoleOrStatusChanged } from '@/lib/server/notificationTriggers';
 import type { ApprovalStatus } from '@/types/erp';
 
 const ALLOWED_ROLE_VALUES = new Set<string>([...ASSIGNABLE_ROLES, 'admin']);
@@ -201,6 +202,20 @@ export async function PATCH(request: Request) {
       previousValue: { approvalStatus: target.approval_status },
       newValue: { approvalStatus: nextStatus },
     });
+  }
+
+  if (nextRole !== target.role || nextStatus !== target.approval_status) {
+    await notifyUserRoleOrStatusChanged(supabase, {
+      schoolId,
+      actorId: authCheck.user.internalUserId,
+      actorName: authCheck.user.displayName || authCheck.user.email || 'Owner',
+      targetUserId,
+      targetEmail: (target.email as string | null) ?? null,
+      previousRole: String(target.role),
+      nextRole,
+      previousStatus: String(target.approval_status),
+      nextStatus,
+    }).catch(() => {});
   }
 
   return NextResponse.json({ ok: true, user: updated });

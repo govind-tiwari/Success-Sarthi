@@ -80,94 +80,140 @@ fun NfcAttendanceModule(
     snapshot: ErpSnapshot,
     lastScannedCode: String?,
     isProcessingTap: Boolean = false,
+    currentUserEmail: String? = null,
+    currentUserName: String? = null,
+    currentUserRole: String? = null,
     onOpenReaderMode: () -> Unit = {},
     onRecordTap: (cardCode: String, eventType: String) -> Unit,
 ) {
+    var subTab by remember { mutableIntStateOf(0) }
     var manualCode by remember(lastScannedCode) { mutableStateOf(lastScannedCode.orEmpty()) }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(
-            color = SarthiColors.Navy,
-            shape = MaterialTheme.shapes.medium,
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Nfc, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(22.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("RFID / NFC Attendance Console", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                }
-                Text(
-                    text = "Tap any registered 13.56 MHz RFID/NFC card directly on this phone anytime while inside the Admin app, or open the dedicated scanner view.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                )
-                Button(
-                    onClick = onOpenReaderMode,
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.Navy),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text("Open Dedicated NFC Scanner", fontWeight = FontWeight.SemiBold) }
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = subTab == 0,
+                onClick = { subTab = 0 },
+                label = { Text("Daily Report") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SarthiColors.Navy,
+                    selectedLabelColor = Color.White,
+                ),
+            )
+            FilterChip(
+                selected = subTab == 1,
+                onClick = { subTab = 1 },
+                label = { Text("NFC & Logs (${snapshot.attendance.size})") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SarthiColors.Navy,
+                    selectedLabelColor = Color.White,
+                ),
+            )
         }
 
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Quick Manual Tap (uses server Attendance API)", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                OutlinedTextField(
-                    value = manualCode,
-                    onValueChange = { manualCode = it },
-                    label = { Text("Card Credential / Code") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { onRecordTap(manualCode, "tap_in") },
-                    enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    if (isProcessingTap) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+        if (subTab == 0) {
+            AttendanceReportSection(
+                snapshot = snapshot,
+                currentUserEmail = currentUserEmail,
+                currentUserName = currentUserName,
+                currentUserRole = currentUserRole,
+            )
+        } else {
+            Surface(
+                color = SarthiColors.Navy,
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Nfc, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Processing...")
-                    } else {
-                        Text("Submit Tap")
+                        Text("RFID / NFC Attendance Console", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    }
+                    Text(
+                        text = "Tap any registered 13.56 MHz RFID/NFC card directly on this phone anytime while inside the Admin app, or open the dedicated scanner view.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                    Button(
+                        onClick = onOpenReaderMode,
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.Navy),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("Open Dedicated NFC Scanner", fontWeight = FontWeight.SemiBold) }
+                }
+            }
+
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Quick Manual Tap (uses server Attendance API)", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    OutlinedTextField(
+                        value = manualCode,
+                        onValueChange = { manualCode = it },
+                        label = { Text("Card Credential / Code") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = { onRecordTap(manualCode, "tap_in") },
+                        enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        if (isProcessingTap) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Processing...")
+                        } else {
+                            Text("Submit Tap")
+                        }
                     }
                 }
             }
-        }
 
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Recent Attendance Logs (${snapshot.attendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                snapshot.attendance.take(25).forEach { evt ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(evt.personName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            Text(
-                                "${evt.cardCode} · ${evt.dateKey}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = SarthiColors.InkSubtle,
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Recent Attendance Logs (${snapshot.attendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    snapshot.attendance.take(40).forEach { evt ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(evt.personName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                Text(
+                                    "${evt.dateKey} · ${com.successsarthi.app.ui.components.formatIstClockShort(evt.timestampMs)} · ${evt.cardCode}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+                            val badgeText = evt.attendanceStatus?.takeIf { it.isNotBlank() } ?: evt.eventType.replace('_', ' ').uppercase()
+                            StatusPill(
+                                badgeText,
+                                when {
+                                    evt.eventType.startsWith("rejected") -> SarthiColors.DangerBg
+                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> Color(0xFFE0F2FE)
+                                    evt.attendanceStatus == "LATE" -> SarthiColors.WarningBg
+                                    else -> SarthiColors.SuccessBg
+                                },
+                                when {
+                                    evt.eventType.startsWith("rejected") -> SarthiColors.DangerText
+                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> Color(0xFF0369A1)
+                                    evt.attendanceStatus == "LATE" -> SarthiColors.WarningText
+                                    else -> SarthiColors.SuccessText
+                                },
                             )
                         }
-                        StatusPill(
-                            evt.eventType.replace('_', ' '),
-                            if (evt.eventType.startsWith("rejected")) SarthiColors.DangerBg else SarthiColors.SuccessBg,
-                            if (evt.eventType.startsWith("rejected")) SarthiColors.DangerText else SarthiColors.SuccessText,
-                        )
+                        HorizontalDivider(color = SarthiColors.Border)
                     }
-                    HorizontalDivider(color = SarthiColors.Border)
                 }
             }
         }

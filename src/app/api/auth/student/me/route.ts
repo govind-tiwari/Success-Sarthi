@@ -66,11 +66,16 @@ export async function GET(request: Request) {
   const studentSection = (student.section || '').trim().toLowerCase();
   const classTag = `${studentClass}-${studentSection}`;
   const studentCard = (student.cardCode || '').trim().toUpperCase();
+  const studentUid = (student.cardUid || '').replace(/[:\-\s]+/g, '').toUpperCase();
 
   const attendance = ((grouped.attendance ?? []) as AttendanceEvent[])
     .filter((a) => {
-      if (a.personId && a.personId === student.id) return true;
-      return Boolean(studentCard && (a.cardCode || '').trim().toUpperCase() === studentCard);
+      if (a.personId && (a.personId === student.id || a.personId === student.loginId)) return true;
+      const evtCode = (a.cardCode || '').trim().toUpperCase();
+      const evtUid = evtCode.replace(/[:\-\s]+/g, '');
+      if (studentCard && evtCode === studentCard) return true;
+      if (studentUid.length >= 4 && evtUid === studentUid) return true;
+      return false;
     })
     .sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
 

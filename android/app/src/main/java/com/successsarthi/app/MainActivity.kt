@@ -1,13 +1,21 @@
 package com.successsarthi.app
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.successsarthi.app.notifications.NotificationCenterSheet
+import com.successsarthi.app.notifications.SarthiNotificationHelper
 import com.successsarthi.app.ui.screens.NfcReaderScreen
 import com.successsarthi.app.ui.screens.PasswordResetScreen
 import com.successsarthi.app.ui.screens.PublicHomeScreen
@@ -30,10 +38,29 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleNotificationIntent(intent)
 
         setContent {
             SuccessSarthiTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
+                val notificationPermLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { _ ->
+                    viewModel.registerDeviceFcmToken(this@MainActivity)
+                }
+
+                val isSignedInPortal = state.route == AppRoute.STAFF_PORTAL || state.route == AppRoute.STUDENT_PORTAL
+                LaunchedEffect(isSignedInPortal, state.staffSession?.userId, state.studentSession?.studentId) {
+                    if (isSignedInPortal) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !SarthiNotificationHelper.hasNotificationPermission(this@MainActivity)
+                        ) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.registerDeviceFcmToken(this@MainActivity)
+                        }
+                    }
+                }
 
                 if (state.route != AppRoute.PUBLIC_HOME) {
                     BackHandler {
@@ -81,6 +108,8 @@ class MainActivity : ComponentActivity() {
                         StudentPortalScreen(
                             state = state,
                             onRefresh = { viewModel.refreshStudentPortal() },
+                            onOpenNotifications = viewModel::openNotificationCenter,
+                            onConsumeDeepLink = viewModel::consumePendingDeepLink,
                             onChangePassword = viewModel::openVoluntaryPasswordChange,
                             onBackHome = viewModel::navigateToHome,
                             onSignOut = viewModel::signOut,
@@ -91,6 +120,8 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             readerManager = appContainer.nfcReaderManager,
                             onRefresh = { viewModel.refreshStaffWorkspace() },
+                            onOpenNotifications = viewModel::openNotificationCenter,
+                            onConsumeDeepLink = viewModel::consumePendingDeepLink,
                             onBackHome = viewModel::navigateToHome,
                             onSignOut = viewModel::signOut,
                             onOpenNfcReaderMode = viewModel::openNfcReaderMode,
@@ -139,7 +170,40 @@ class MainActivity : ComponentActivity() {
                         onGoogleSignIn = viewModel::signInWithGoogle,
                     )
                 }
+
+                if (state.notificationSheetOpen) {
+                    NotificationCenterSheet(
+                        items = state.notificationItems,
+                        unreadCount = state.unreadNotificationCount,
+                        selectedCategory = state.notificationsCategory,
+                        isLoading = state.notificationsLoading,
+                        hasMore = state.notificationsHasMore,
+                        errorMessage = state.notificationsError,
+                        onDismiss = viewModel::closeNotificationCenter,
+                        onSelectCategory = viewModel::selectNotificationCategory,
+                        onRefresh = { viewModel.refreshNotifications(reset = true) },
+                        onLoadMore = { viewModel.refreshNotifications(reset = false) },
+                        onMarkAllRead = viewModel::markAllNotificationsRead,
+                        onClickItem = viewModel::onNotificationClicked,
+                    )
+                }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val actionRoute = intent?.getStringExtra(SarthiNotificationHelper.EXTRA_ACTION_ROUTE)
+        val notificationId = intent?.getStringExtra(SarthiNotificationHelper.EXTRA_NOTIFICATION_ID)
+        if (!actionRoute.isNullOrBlank()) {
+            viewModel.handlePushDeepLink(actionRoute, notificationId)
+            intent.removeExtra(SarthiNotificationHelper.EXTRA_ACTION_ROUTE)
+            intent.removeExtra(SarthiNotificationHelper.EXTRA_NOTIFICATION_ID)
         }
     }
 }

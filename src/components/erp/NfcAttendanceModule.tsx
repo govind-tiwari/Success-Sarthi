@@ -11,22 +11,29 @@ import {
   ShieldAlert,
   Smartphone,
   Trash2,
+  User,
   WifiOff,
   X,
 } from 'lucide-react';
+import { AttendanceReportPanel } from './AttendanceReportPanel';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
-import type { AttendanceEvent, CardReaderDevice, StaffRecord, StudentRecord } from '../../types/erp';
+import type { AttendanceEvent, CardReaderDevice, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface Props {
   schoolId?: string;
+  schoolName?: string;
   backendKind?: 'local' | 'supabase' | 'aws';
+  classes?: SchoolClass[];
   students: StudentRecord[];
   staff: StaffRecord[];
   readers: CardReaderDevice[];
   events: AttendanceEvent[];
   cutoffTime: string;
+  currentUserRole?: string;
+  currentUserName?: string;
+  currentUserEmail?: string;
   onAddReader: (reader: CardReaderDevice) => void;
   onUpdateReader: (reader: CardReaderDevice) => void;
   onDeleteReader: (readerId: string) => void;
@@ -77,11 +84,13 @@ interface TapResultBanner {
   message: string;
   studentName?: string;
   studentLoginId?: string;
+  studentPhotoUrl?: string;
   className?: string;
   dateKey?: string;
   timestampMs?: number;
   serverConfirmed: boolean;
   timingMs?: number;
+  isIdentityCard?: boolean;
 }
 
 interface QueuedTapRecord extends AttendanceEvent {
@@ -102,12 +111,17 @@ function formatIstClock(timestampMs: number): string {
 
 export const NfcAttendanceModule: React.FC<Props> = ({
   schoolId = 'success-sarthi',
+  schoolName = 'Success Sarthi',
   backendKind = 'local',
+  classes = [],
   students,
   staff,
   readers,
   events,
   cutoffTime,
+  currentUserRole,
+  currentUserName,
+  currentUserEmail,
   onAddReader,
   onUpdateReader,
   onDeleteReader,
@@ -117,6 +131,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   onDeleteEvent,
   onAddAudit,
 }) => {
+  const [viewMode, setViewMode] = useState<'report' | 'scanner'>('report');
+  const [popupFeedback, setPopupFeedback] = useState<TapResultBanner | null>(null);
   const isOnline = useOnlineStatus();
   const [selectedReaderId, setSelectedReaderId] = useState(
     readers.find((r) => r.approved)?.id || readers[0]?.id || ''
@@ -371,41 +387,68 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           };
           emitServerConfirmedEvent(confirmedEvent);
           setCardInput('');
-          setLastFeedback({
+          const matchedStu = students.find(
+            (s) =>
+              (data.student?.id && s.id === data.student.id) ||
+              (data.student?.loginId && s.loginId === data.student.loginId)
+          );
+          const feedback: TapResultBanner = {
             tone: 'ok',
-            badge: data.attendance.status,
+            badge:
+              data.attendance.status === 'TAP_OUT'
+                ? 'TAPPED OUT'
+                : data.attendance.status === 'LATE'
+                ? 'PRESENT · LATE'
+                : 'PRESENT',
             title:
               data.attendance.status === 'TAP_OUT'
-                ? 'Tap-Out Recorded'
+                ? 'Tapped Out'
                 : data.attendance.status === 'LATE'
-                ? 'Marked Late'
-                : 'Attendance Marked: PRESENT',
+                ? 'Present (Late)'
+                : 'Present',
             message: data.message,
-            studentName: data.student?.name,
-            studentLoginId: data.student?.loginId || data.student?.id,
-            className: data.student?.className,
+            studentName: data.student?.name || matchedStu?.name,
+            studentLoginId: data.student?.loginId || matchedStu?.loginId || data.student?.id,
+            studentPhotoUrl: matchedStu?.photoUrl,
+            className:
+              data.student?.className ||
+              (matchedStu ? `${matchedStu.className}-${matchedStu.section}` : undefined),
             dateKey: data.attendance.dateKey,
             timestampMs: data.attendance.timestampMs,
             serverConfirmed: true,
             timingMs,
-          });
+            isIdentityCard: true,
+          };
+          setLastFeedback(feedback);
+          setPopupFeedback(feedback);
           return;
         }
 
         if (data.status === 'ALREADY_MARKED') {
-          setLastFeedback({
+          const matchedStu = students.find(
+            (s) =>
+              (data.student?.id && s.id === data.student.id) ||
+              (data.student?.loginId && s.loginId === data.student.loginId)
+          );
+          const feedback: TapResultBanner = {
             tone: 'warn',
-            badge: 'ALREADY PRESENT TODAY',
-            title: 'ALREADY PRESENT TODAY',
+            badge: 'ALREADY TAPPED IN',
+            title: 'Already Tapped In',
             message: data.message,
-            studentName: data.student?.name,
-            studentLoginId: data.student?.loginId || data.student?.id,
-            className: data.student?.className,
+            studentName: data.student?.name || matchedStu?.name,
+            studentLoginId: data.student?.loginId || matchedStu?.loginId || data.student?.id,
+            studentPhotoUrl: matchedStu?.photoUrl,
+            className:
+              data.student?.className ||
+              (matchedStu ? `${matchedStu.className}-${matchedStu.section}` : undefined),
             dateKey: data.attendance?.dateKey || todayIst,
             timestampMs: data.attendance?.timestampMs,
             serverConfirmed: true,
             timingMs,
-          });
+            isIdentityCard: true,
+          };
+          setLastFeedback(feedback);
+          setPopupFeedback(feedback);
           return;
         }
 
@@ -831,38 +874,77 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">NFC / RFID Card Attendance</h2>
+          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Attendance &amp; Reports</h2>
           <p className="mt-1 text-sm text-slate-600">
-            13.56 MHz NTAG213 cards · Cut-off <span className="font-mono">{cutoffTime} IST</span> ·{' '}
-            {backendKind === 'supabase' ? 'Server-verified attendance' : 'Local preview mode'}
+            Daily class register, Excel/PDF exports &amp; 13.56 MHz RFID/NFC scanner · Cut-off{' '}
+            <span className="font-mono">{cutoffTime} IST</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSimulateOffline((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium cursor-pointer ${
-              simulateOffline
-                ? 'border-amber-300 bg-amber-50 text-amber-900'
-                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <WifiOff className="h-3.5 w-3.5" />
-            {simulateOffline ? 'Offline Queue On' : 'Simulate Offline'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleTogglePhoneNfc()}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-white cursor-pointer ${
-              isScannerActive ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0F2942] hover:bg-[#1A3D5C]'
-            }`}
-          >
-            <Smartphone className="h-3.5 w-3.5" />
-            {isScannerActive ? 'Stop Scanner' : 'Phone Scanner Mode'}
-          </button>
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setViewMode('report')}
+              className={`rounded-md px-3 py-1.5 cursor-pointer ${
+                viewMode === 'report' ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              Daily Report
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('scanner')}
+              className={`rounded-md px-3 py-1.5 cursor-pointer ${
+                viewMode === 'scanner' ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              NFC Scanner &amp; Logs
+            </button>
+          </div>
+          {viewMode === 'scanner' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSimulateOffline((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium cursor-pointer ${
+                  simulateOffline
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <WifiOff className="h-3.5 w-3.5" />
+                {simulateOffline ? 'Offline Queue On' : 'Simulate Offline'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleTogglePhoneNfc()}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-white cursor-pointer ${
+                  isScannerActive ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-[#0F2942] hover:bg-[#1A3D5C]'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                {isScannerActive ? 'Stop Scanner' : 'Phone Scanner Mode'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
+      {viewMode === 'report' && (
+        <AttendanceReportPanel
+          schoolName={schoolName}
+          classes={classes}
+          students={students}
+          staff={staff}
+          events={events}
+          currentUserRole={currentUserRole}
+          currentUserName={currentUserName}
+          currentUserEmail={currentUserEmail}
+        />
+      )}
+
+      {viewMode === 'scanner' && (
+      <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-6 space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row">
@@ -1412,6 +1494,93 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               >
                 {isSavingEdit && <Loader2 className="h-3 w-3 animate-spin" />}
                 {isSavingEdit ? 'Saving...' : 'Save Entry'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+      )}
+
+      {/* ID-Card Style Confirmation Popup for NFC Taps */}
+      {popupFeedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
+            <div
+              className={`px-5 py-3 text-center text-sm font-extrabold tracking-wide text-white ${
+                popupFeedback.tone === 'ok'
+                  ? popupFeedback.badge === 'TAPPED OUT'
+                    ? 'bg-sky-700'
+                    : 'bg-emerald-700'
+                  : popupFeedback.tone === 'warn'
+                  ? 'bg-amber-600'
+                  : 'bg-rose-700'
+              }`}
+            >
+              {popupFeedback.badge}
+            </div>
+            <div className="p-5 flex items-center gap-4">
+              <div className="h-28 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-100 flex flex-col items-center justify-center">
+                {popupFeedback.studentPhotoUrl ? (
+                  <img
+                    src={popupFeedback.studentPhotoUrl}
+                    alt={popupFeedback.studentName || 'Student'}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <>
+                    <User className="h-8 w-8 text-slate-400" />
+                    <span className="mt-1 text-[10px] text-slate-400">No Photo</span>
+                  </>
+                )}
+              </div>
+              <div className="min-w-0 space-y-1">
+                <p className="text-lg font-bold text-[#0F2942] leading-tight truncate">
+                  {popupFeedback.studentName || 'Student'}
+                </p>
+                {popupFeedback.studentLoginId && (
+                  <p className="font-mono text-xs font-semibold text-slate-600">
+                    ID: {popupFeedback.studentLoginId}
+                  </p>
+                )}
+                {popupFeedback.className && (
+                  <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-[#0F2942]">
+                    Class {popupFeedback.className}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs">
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">Date</p>
+                <p className="font-mono font-bold text-[#0F2942]">{popupFeedback.dateKey || toIstDateKey()}</p>
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] uppercase text-slate-500">
+                  {popupFeedback.tone === 'warn' ? 'Tapped In At' : 'Time'}
+                </p>
+                <p className="font-mono font-bold text-[#0F2942]">
+                  {popupFeedback.timestampMs ? formatIstClock(popupFeedback.timestampMs) : '—'}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2 p-4 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('report');
+                  setPopupFeedback(null);
+                }}
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+              >
+                View Report
+              </button>
+              <button
+                type="button"
+                onClick={() => setPopupFeedback(null)}
+                className="flex-1 rounded-lg bg-[#0F2942] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                OK
               </button>
             </div>
           </div>

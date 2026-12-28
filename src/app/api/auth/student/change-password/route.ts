@@ -8,6 +8,7 @@ import {
   signStudentSessionToken,
   verifyStudentPassword,
 } from '@/lib/server/studentAuth';
+import { notifyStudentPasswordEvent } from '@/lib/server/notificationTriggers';
 
 export async function POST(request: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
@@ -73,6 +74,15 @@ export async function POST(request: Request) {
     action: 'admin_action',
     newValue: { event: 'student_password_changed', mustChangePassword: false },
   });
+
+  await notifyStudentPasswordEvent(supabase, {
+    schoolId: session.schoolId,
+    studentId: session.studentId,
+    loginId: session.loginId,
+    kind: 'changed_by_student',
+    actorId: session.studentId,
+    actorName: session.loginId,
+  }).catch(() => {});
 
   const refreshed = signStudentSessionToken({
     schoolId: session.schoolId,
