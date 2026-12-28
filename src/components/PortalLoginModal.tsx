@@ -112,6 +112,8 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                 <input
                   type="text"
                   required
+                  autoComplete="username"
+                  spellCheck={false}
                   value={loginId}
                   onChange={(e) => setLoginId(e.target.value)}
                   placeholder="e.g., SS-2026-101"
@@ -123,6 +125,7 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                 <input
                   type="password"
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password"
@@ -249,6 +252,7 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
               <input
                 type="password"
                 required
+                autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none"
@@ -261,6 +265,7 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder="Choose a strong password"
@@ -273,6 +278,7 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
               type="password"
               required
               minLength={8}
+              autoComplete="new-password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter new password"

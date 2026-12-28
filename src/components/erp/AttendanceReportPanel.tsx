@@ -163,8 +163,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
     );
 
     return scopedStudents
-      .slice()
-      .sort((a, b) =>
+      .toSorted((a, b) =>
         `${a.className}-${a.section}-${String(a.rollNo || '').padStart(5, '0')}-${a.name}`.localeCompare(
           `${b.className}-${b.section}-${String(b.rollNo || '').padStart(5, '0')}-${b.name}`
         )

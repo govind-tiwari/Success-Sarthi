@@ -41,8 +41,7 @@ export async function GET(request: Request) {
         readers: state.readers,
         sessions,
         recentEvents: state.attendance
-          .slice()
-          .sort((a, b) => b.timestampMs - a.timestampMs)
+          .toSorted((a, b) => b.timestampMs - a.timestampMs)
           .slice(0, 30),
       },
       {

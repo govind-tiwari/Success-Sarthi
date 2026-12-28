@@ -1069,7 +1069,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setEditingStudent(JSON.parse(JSON.stringify(s)))}
+                                  onClick={() => setEditingStudent(structuredClone(s))}
                                   className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                                   title="Edit student"
                                 >

@@ -276,7 +276,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   );
 
   const sortedHolidays = useMemo(
-    () => holidays.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '')),
+    () => holidays.toSorted((a, b) => (a.date || '').localeCompare(b.date || '')),
     [holidays]
   );
 

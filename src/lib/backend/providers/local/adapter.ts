@@ -46,25 +46,23 @@ import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync
 const STORAGE_KEY = 'success_sarthi_db_v1';
 
 function cloneSeedSnapshot(): ErpSnapshot {
-  return JSON.parse(
-    JSON.stringify({
-      settings: INITIAL_SETTINGS,
-      content: INITIAL_CONTENT,
-      classes: INITIAL_CLASSES,
-      students: INITIAL_STUDENTS,
-      staff: INITIAL_STAFF,
-      admissions: INITIAL_ADMISSIONS,
-      readers: INITIAL_READERS,
-      attendance: INITIAL_ATTENDANCE,
-      inventory: INITIAL_INVENTORY,
-      bills: INITIAL_BILLS,
-      notices: INITIAL_NOTICES,
-      academics: INITIAL_ACADEMICS,
-      holidays: INITIAL_HOLIDAYS,
-      audit_logs: INITIAL_AUDIT,
-      users: [],
-    })
-  ) as ErpSnapshot;
+  return structuredClone({
+    settings: INITIAL_SETTINGS,
+    content: INITIAL_CONTENT,
+    classes: INITIAL_CLASSES,
+    students: INITIAL_STUDENTS,
+    staff: INITIAL_STAFF,
+    admissions: INITIAL_ADMISSIONS,
+    readers: INITIAL_READERS,
+    attendance: INITIAL_ATTENDANCE,
+    inventory: INITIAL_INVENTORY,
+    bills: INITIAL_BILLS,
+    notices: INITIAL_NOTICES,
+    academics: INITIAL_ACADEMICS,
+    holidays: INITIAL_HOLIDAYS,
+    audit_logs: INITIAL_AUDIT,
+    users: [],
+  }) as ErpSnapshot;
 }
 
 function readSnapshotFromStorage(): ErpSnapshot {

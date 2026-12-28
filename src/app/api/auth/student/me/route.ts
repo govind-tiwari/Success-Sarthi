@@ -132,9 +132,9 @@ export async function GET(request: Request) {
       (!ac.section || ac.section.trim().toLowerCase() === studentSection)
   );
 
-  const holidays = ((grouped.holidays ?? []) as HolidayEvent[])
-    .slice()
-    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const holidays = ((grouped.holidays ?? []) as HolidayEvent[]).toSorted((a, b) =>
+    (a.date || '').localeCompare(b.date || '')
+  );
 
   return NextResponse.json({
     authenticated: true,
