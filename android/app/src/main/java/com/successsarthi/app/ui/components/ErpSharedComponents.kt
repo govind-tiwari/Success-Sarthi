@@ -27,12 +27,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
@@ -88,6 +92,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -512,14 +517,22 @@ fun ImageCropPreviewDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
             color = SarthiColors.SurfaceWhite,
             shape = MaterialTheme.shapes.large,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .widthIn(max = 500.dp),
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Crop & Optimize Image", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
@@ -553,7 +566,7 @@ fun ImageCropPreviewDialog(
                         )
                         OutlinedButton(
                             onClick = { rotation = (rotation + 90) % 360 },
-                            modifier = Modifier.height(38.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Icon(Icons.Outlined.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -596,7 +609,7 @@ fun ImageCropPreviewDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         Text("Cancel")
                     }
@@ -620,7 +633,7 @@ fun ImageCropPreviewDialog(
                         },
                         enabled = sourceBitmap != null,
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         Text("Use Image")
                     }
@@ -831,7 +844,7 @@ fun UnifiedFileUploaderBar(
                     )
                 },
                 enabled = !uploading,
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -851,7 +864,7 @@ fun UnifiedFileUploaderBar(
                     }
                 },
                 enabled = !uploading,
-                modifier = Modifier.height(44.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -866,7 +879,7 @@ fun UnifiedFileUploaderBar(
                         )
                     },
                     enabled = !uploading,
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -883,7 +896,7 @@ fun UnifiedFileUploaderBar(
                     trackColor = SarthiColors.Border,
                 )
                 Text(
-                    text = "Uploading to $folder storage...",
+                    text = "Uploading to Cloud Storage...",
                     style = MaterialTheme.typography.labelSmall,
                     color = SarthiColors.InkSubtle,
                 )
@@ -910,6 +923,7 @@ fun UnifiedFileUploaderBar(
                     if (lastFailedPayload != null) {
                         TextButton(
                             onClick = { lastFailedPayload?.let(::launchUpload) },
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -942,7 +956,7 @@ fun UnifiedFileUploaderBar(
                     if (isImagePreview && !currentUrl.isNullOrBlank()) {
                         SmartSchoolImage(
                             url = currentUrl,
-                            contentDescription = currentName ?: "Uploaded preview",
+                            contentDescription = null,
                             modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
                         ) {
                             Box(
@@ -965,7 +979,7 @@ fun UnifiedFileUploaderBar(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = currentName?.takeIf { it.isNotBlank() } ?: "Uploaded asset ready",
+                            text = currentName?.takeIf { it.isNotBlank() } ?: "File ready",
                             style = MaterialTheme.typography.labelMedium,
                             color = SarthiColors.Ink,
                             maxLines = 1,

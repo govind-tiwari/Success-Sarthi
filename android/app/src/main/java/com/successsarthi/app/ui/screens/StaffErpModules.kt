@@ -7,24 +7,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -51,9 +60,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +87,7 @@ import com.successsarthi.app.ui.components.DEFAULT_EXAMS
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
 import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
 import com.successsarthi.app.ui.components.EmptyStateCard
+import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
@@ -116,7 +131,7 @@ fun NfcAttendanceModule(
             FilterChip(
                 selected = subTab == 1,
                 onClick = { subTab = 1 },
-                label = { Text("NFC & Logs (${snapshot.attendance.size})") },
+                label = { Text("Card Scanner & Logs (${snapshot.attendance.size})") },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SarthiColors.Navy,
                     selectedLabelColor = Color.White,
@@ -176,18 +191,18 @@ fun NfcAttendanceModule(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Nfc, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(22.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("RFID / NFC Attendance Console", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text("Smart Card Attendance Scanner", style = MaterialTheme.typography.titleSmall, color = Color.White)
                     }
                     Text(
-                        text = "Tap any registered 13.56 MHz RFID/NFC card directly on this phone anytime while inside the Admin app, or open the dedicated scanner view.",
+                        text = "Tap any registered student smart card on this phone, or open the full-screen scanner.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.85f),
                     )
                     Button(
                         onClick = onOpenReaderMode,
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.Navy),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.NavyDeep),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) { Text("Open Dedicated NFC Scanner", fontWeight = FontWeight.SemiBold) }
+                    ) { Text("Open Smart Card Scanner", fontWeight = FontWeight.SemiBold) }
                 }
             }
 
@@ -197,13 +212,14 @@ fun NfcAttendanceModule(
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Quick Manual Tap (uses server Attendance API)", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text("Manual Card Check-In", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     OutlinedTextField(
                         value = manualCode,
                         onValueChange = { manualCode = it },
-                        label = { Text("Card Credential / Code") },
+                        label = { Text("Card Number / Code") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(
@@ -217,7 +233,7 @@ fun NfcAttendanceModule(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Processing...")
                         } else {
-                            Text("Submit Tap")
+                            Text("Submit Check-In")
                         }
                     }
                 }
@@ -230,7 +246,21 @@ fun NfcAttendanceModule(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Recent Attendance Logs (${snapshot.attendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    snapshot.attendance.take(40).forEach { evt ->
+                    if (snapshot.attendance.isEmpty()) {
+                        EmptyStateCard(
+                            icon = Icons.Outlined.Nfc,
+                            title = "No Card Scans Yet",
+                            message = "Student smart card scans will appear here as they check in.",
+                        )
+                    } else {
+                        if (snapshot.attendance.size > 40) {
+                            Text(
+                                text = "Showing 40 of ${snapshot.attendance.size} recent logs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SarthiColors.InkMuted,
+                            )
+                        }
+                        snapshot.attendance.take(40).forEach { evt ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -262,6 +292,7 @@ fun NfcAttendanceModule(
                             )
                         }
                         HorizontalDivider(color = SarthiColors.Border)
+                        }
                     }
                 }
             }
@@ -276,6 +307,7 @@ fun BillingModule(
     canWrite: Boolean,
     onCreateBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
     var amountText by remember { mutableStateOf("") }
@@ -304,13 +336,28 @@ fun BillingModule(
                         options = studentOptions,
                         onSelect = { selectedStudentId = it },
                     )
-                    OutlinedTextField(value = billLabel, onValueChange = { billLabel = it }, label = { Text("Item / Fee Label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = billLabel,
+                        onValueChange = { billLabel = it },
+                        label = { Text("Item / Fee Label") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     OutlinedTextField(
                         value = amountText,
                         onValueChange = { amountText = it },
                         label = { Text("Amount (₹)") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,23 +394,38 @@ fun BillingModule(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Bills & Receipts (${snapshot.bills.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                snapshot.bills.take(25).forEach { b ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${b.billNumber} · ${b.studentName}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            Text("${b.dateKey} · ${b.paymentMode.uppercase()}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                        }
+                if (snapshot.bills.isEmpty()) {
+                    EmptyStateCard(
+                        icon = Icons.Outlined.ReceiptLong,
+                        title = "No Fee Receipts Yet",
+                        message = "Recorded tuition and fee receipts will appear here.",
+                    )
+                } else {
+                    if (snapshot.bills.size > 25) {
                         Text(
-                            formatInr(b.total),
-                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
-                            color = SarthiColors.Navy,
+                            text = "Showing 25 of ${snapshot.bills.size} bills",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SarthiColors.InkMuted,
                         )
                     }
-                    HorizontalDivider(color = SarthiColors.Border)
+                    snapshot.bills.take(25).forEach { b ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${b.billNumber} · ${b.studentName}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                Text("${b.dateKey} · ${b.paymentMode.uppercase()}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                            }
+                            Text(
+                                formatInr(b.total),
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.Navy,
+                            )
+                        }
+                        HorizontalDivider(color = SarthiColors.Border)
+                    }
                 }
             }
         }
@@ -383,9 +445,11 @@ fun AcademicsModule(
     onSubmitMarks: (SubmitMarksRequest, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     val vm = rememberSarthiViewModel()
+    val focusManager = LocalFocusManager.current
     val isSubmittingMarks = "marks_submit" in busyKeys
     val isPublishingAcademic = "academic_publish" in busyKeys
     var subTab by remember { mutableIntStateOf(if (canWrite) 0 else 1) }
+    var pendingDeleteAcademic by remember { mutableStateOf<AcademicItem?>(null) }
 
     val linkedTeacher = remember(snapshot.staff, currentUserEmail, currentUserName) {
         snapshot.staff.firstOrNull { stf ->
@@ -431,6 +495,7 @@ fun AcademicsModule(
     var slot by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf("") }
     var attachments by remember { mutableStateOf<List<AcademicAttachment>>(emptyList()) }
+    var pendingDeletedAttachmentKeys by remember { mutableStateOf<List<String>>(emptyList()) }
 
     // Exam marks entry state
     var examName by remember { mutableStateOf(DEFAULT_EXAMS.first()) }
@@ -564,12 +629,34 @@ fun AcademicsModule(
                             }
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = notifyStudent, onCheckedChange = { notifyStudent = it })
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = notifyStudent,
+                                    role = Role.Checkbox,
+                                    onValueChange = { notifyStudent = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = notifyStudent, onCheckedChange = null)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text("Publish marks notice directly to each student", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = notifyClassTeacher, onCheckedChange = { notifyClassTeacher = it })
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = notifyClassTeacher,
+                                    role = Role.Checkbox,
+                                    onValueChange = { notifyClassTeacher = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = notifyClassTeacher, onCheckedChange = null)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text("Copy Class Teacher on submission summary", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                         }
 
@@ -640,6 +727,7 @@ fun AcademicsModule(
                                     slot = ""
                                     dueDate = ""
                                     attachments = emptyList()
+                                    pendingDeletedAttachmentKeys = emptyList()
                                 }) {
                                     Text("Cancel Edit")
                                 }
@@ -662,18 +750,52 @@ fun AcademicsModule(
                             options = allowedSubjects.map { it to it },
                             onSelect = { pubSubject = it },
                         )
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title / Homework Heading") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = { Text("Title / Homework Heading") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         OutlinedTextField(
                             value = description,
                             onValueChange = { description = it },
                             label = { Text("Instructions / Description (optional)") },
                             minLines = 2,
                             maxLines = 4,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(value = dueDate, onValueChange = { dueDate = it }, label = { Text("Due Date (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = slot,
+                                onValueChange = { slot = it },
+                                label = { Text("Date / Time Slot") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Right) }),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = dueDate,
+                                onValueChange = { dueDate = it },
+                                label = { Text("Due Date (YYYY-MM-DD)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                                modifier = Modifier.weight(1f),
+                            )
                         }
 
                         UnifiedFileUploaderBar(
@@ -721,12 +843,13 @@ fun AcademicsModule(
                                             )
                                             IconButton(
                                                 onClick = {
-                                                    if (att.key.isNotBlank()) vm?.deleteR2Object(att.key)
+                                                    if (att.key.isNotBlank()) {
+                                                        pendingDeletedAttachmentKeys = pendingDeletedAttachmentKeys + att.key
+                                                    }
                                                     attachments = attachments.filterIndexed { i, _ -> i != idx }
                                                 },
-                                                modifier = Modifier.size(28.dp),
                                             ) {
-                                                Icon(Icons.Outlined.Close, contentDescription = "Remove attachment", tint = SarthiColors.DangerText, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Outlined.Close, contentDescription = "Remove attachment", tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
                                             }
                                         }
                                     }
@@ -753,6 +876,8 @@ fun AcademicsModule(
                                         )
                                     ) { ok ->
                                         if (ok) {
+                                            pendingDeletedAttachmentKeys.forEach { key -> vm.deleteR2Object(key) }
+                                            pendingDeletedAttachmentKeys = emptyList()
                                             editingAcademic = null
                                             title = ""
                                             description = ""
@@ -785,7 +910,21 @@ fun AcademicsModule(
                     }
                 }
             }
-            snapshot.academics.take(40).forEach { ac ->
+            if (snapshot.academics.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Outlined.Assignment,
+                    title = "No Homework or Exams Yet",
+                    message = "Published homework, exam schedules, and timetables will appear here.",
+                )
+            } else {
+                if (snapshot.academics.size > 40) {
+                    Text(
+                        text = "Showing 40 of ${snapshot.academics.size} entries",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                }
+                snapshot.academics.take(40).forEach { ac ->
                 val isDeleting = "acd_del_${ac.id}" in busyKeys
                 Surface(
                     color = SarthiColors.SurfaceWhite,
@@ -813,17 +952,16 @@ fun AcademicsModule(
                                             slot = ac.dateOrSlot
                                             dueDate = ac.dueDate
                                             attachments = ac.attachments
+                                            pendingDeletedAttachmentKeys = emptyList()
                                         },
-                                        modifier = Modifier.size(32.dp),
                                     ) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit academic entry", tint = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit academic entry", tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
                                     }
                                     IconButton(
-                                        onClick = { vm?.deleteAcademicItem(ac.id) },
+                                        onClick = { pendingDeleteAcademic = ac },
                                         enabled = !isDeleting,
-                                        modifier = Modifier.size(32.dp),
                                     ) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete academic entry", tint = SarthiColors.DangerText, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete academic entry", tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -851,8 +989,33 @@ fun AcademicsModule(
                         }
                     }
                 }
+                }
             }
         }
+    }
+
+    pendingDeleteAcademic?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAcademic = null },
+            title = { Text("Delete Academic Entry?", color = SarthiColors.Navy) },
+            text = { Text("Delete \"${target.title}\" for ${formatClassLabel(target.className, target.section, sectionsEnabled)}? Students will no longer see it.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteAcademic = null
+                        vm?.deleteAcademicItem(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAcademic = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -922,8 +1085,27 @@ fun NoticesModule(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Publish Notice / Circular", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notice Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Message") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Notice Title") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        label = { Text("Message") },
+                        minLines = 2,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(audienceChips) { (key, label) ->
                             FilterChip(
@@ -1002,7 +1184,21 @@ fun NoticesModule(
                 }
             }
         }
-        snapshot.notices.take(25).forEach { n ->
+        if (snapshot.notices.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Outlined.Campaign,
+                title = "No Notices Published",
+                message = "Circulars and announcements sent to classes or families will appear here.",
+            )
+        } else {
+            if (snapshot.notices.size > 25) {
+                Text(
+                    text = "Showing 25 of ${snapshot.notices.size} notices",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SarthiColors.InkMuted,
+                )
+            }
+            snapshot.notices.take(25).forEach { n ->
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
@@ -1023,6 +1219,7 @@ fun NoticesModule(
                         color = SarthiColors.InkSubtle,
                     )
                 }
+            }
             }
         }
     }
@@ -1065,9 +1262,15 @@ fun AdminUsersModule(
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
 ) {
     if (adminConsole == null) {
-        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and role logs from /api/admin/users.")
+        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and role logs.")
         return
     }
+    if (adminConsole.users.isEmpty()) {
+        EmptyStateCard(Icons.Outlined.Shield, "No Registered Users", "Staff and parent accounts that sign in with Google will appear here.")
+        return
+    }
+    var pendingRoleChange by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         adminConsole.users.forEach { u ->
             Surface(
@@ -1091,9 +1294,14 @@ fun AdminUsersModule(
                         val isUpdatingRole = "user_role_${u.id}" in busyKeys
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(AssignableRole.entries) { r ->
+                                val alreadyAssigned = u.role.equals(r.wireValue, ignoreCase = true) && u.approvalStatus == "approved"
                                 FilterChip(
-                                    selected = u.role.equals(r.wireValue, ignoreCase = true) && u.approvalStatus == "approved",
-                                    onClick = { onUpdateUserRole(u.id, r.wireValue, "approved") },
+                                    selected = alreadyAssigned,
+                                    onClick = {
+                                        if (!alreadyAssigned) {
+                                            pendingRoleChange = Triple(u.id, u.displayName, r.wireValue)
+                                        }
+                                    },
                                     enabled = !isUpdatingRole,
                                     label = { Text(r.wireValue.replaceFirstChar { it.uppercase() }) },
                                 )
@@ -1103,6 +1311,31 @@ fun AdminUsersModule(
                 }
             }
         }
+    }
+
+    pendingRoleChange?.let { (userId, displayName, newRole) ->
+        val roleLabel = newRole.replaceFirstChar { it.uppercase() }
+        AlertDialog(
+            onDismissRequest = { pendingRoleChange = null },
+            title = { Text("Change User Role?", color = SarthiColors.Navy) },
+            text = { Text("Assign the \"$roleLabel\" role to $displayName? This immediately updates their access permissions.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRoleChange = null
+                        onUpdateUserRole(userId, newRole, "approved")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRoleChange = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -1116,6 +1349,8 @@ fun CloudScopeSettingsModule(
     onPingHealth: () -> Unit,
 ) {
     val vm = rememberSarthiViewModel()
+    var schoolIdText by remember(settings) { mutableStateOf(settings.schoolId) }
+    var tenantIdUnlocked by remember { mutableStateOf(false) }
     var schoolName by remember(settings) { mutableStateOf(settings.schoolName) }
     var academicSession by remember(settings) { mutableStateOf(settings.academicSession ?: "2026–27") }
     var heroBadgeText by remember(settings) { mutableStateOf(settings.heroBadgeText.orEmpty()) }
@@ -1196,8 +1431,22 @@ fun CloudScopeSettingsModule(
                 OutlinedTextField(value = schoolTagline, onValueChange = { schoolTagline = it }, label = { Text("School Tagline / Mission") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = schoolAddress, onValueChange = { schoolAddress = it }, label = { Text("Campus Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = schoolPhone, onValueChange = { schoolPhone = it }, label = { Text("Contact Phone") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = schoolEmail, onValueChange = { schoolEmail = it }, label = { Text("Contact Email") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(
+                    value = schoolPhone,
+                    onValueChange = { schoolPhone = it },
+                    label = { Text("Contact Phone") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = schoolEmail,
+                    onValueChange = { schoolEmail = it },
+                    label = { Text("Contact Email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    modifier = Modifier.weight(1f),
+                )
                 }
                 HorizontalDivider(color = SarthiColors.Border)
                 Row(
@@ -1331,11 +1580,40 @@ fun CloudScopeSettingsModule(
                     }
                 }
 
-                OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloudflare R2 Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = schoolIdText,
+                        onValueChange = { if (tenantIdUnlocked) schoolIdText = it },
+                        readOnly = !tenantIdUnlocked,
+                        enabled = tenantIdUnlocked,
+                        label = { Text("Tenant School ID") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { tenantIdUnlocked = !tenantIdUnlocked },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (tenantIdUnlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                            contentDescription = if (tenantIdUnlocked) "Lock Tenant School ID" else "Unlock Tenant School ID",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (tenantIdUnlocked) "Lock" else "Edit")
+                    }
+                }
+                OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloud Storage Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Button(
                     onClick = {
                         onSaveSettings(
                             settings.copy(
+                                schoolId = schoolIdText.trim().ifBlank { settings.schoolId },
                                 schoolName = schoolName.trim(),
                                 academicSession = academicSession.trim(),
                                 heroBadgeText = heroBadgeText.trim(),
@@ -1377,14 +1655,21 @@ fun CloudScopeSettingsModule(
             }
         }
 
-        // Environment & AWS Production Scope Card
+        // Environment & AWS Production Scope Card (Owner Diagnostics)
         Surface(
             color = SarthiColors.SurfaceWhite,
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, SarthiColors.Border),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Dual-Environment Architecture", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Owner Diagnostics & Environment", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    EnvironmentBadge(isProduction = state.envConfig.isProduction)
+                }
                 Text("Active: ${state.providerLabel}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.GoldDark)
                 Text(
                     text = "UAT build connects to Vercel + Supabase (/api/uat/*). Production build switches strictly to ProductionAwsRepository (/api/aws/*) in ${state.envConfig.awsRegion}.",

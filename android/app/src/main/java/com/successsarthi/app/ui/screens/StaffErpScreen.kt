@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,10 +27,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -79,7 +85,6 @@ import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.notifications.NotificationBellButton
 import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.BrandCrest
-import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
@@ -185,6 +190,8 @@ fun StaffErpScreen(
     }
     var nfcReady by remember { mutableStateOf(false) }
     var registrationScanCallback by remember { mutableStateOf<((CardReadResult) -> Unit)?>(null) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
     val latestRegistrationCallback by rememberUpdatedState(registrationScanCallback)
     val latestGlobalTapHandler by rememberUpdatedState(onGlobalNfcCardRead)
     val allowUidFallback = !state.envConfig.isProduction
@@ -282,11 +289,11 @@ fun StaffErpScreen(
                                         color = SarthiColors.Navy,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    EnvironmentBadge(isProduction = state.envConfig.isProduction)
                                     if (canScanAttendance && nfcReady) {
                                         StatusPill(
-                                            text = if (registrationScanCallback != null) "NFC Register" else "NFC Ready",
+                                            text = if (registrationScanCallback != null) "Link Card" else "Scanner On",
                                             containerColor = if (registrationScanCallback != null) SarthiColors.GoldSoft else SarthiColors.SuccessBg,
                                             contentColor = if (registrationScanCallback != null) SarthiColors.GoldDark else SarthiColors.SuccessText,
                                         )
@@ -304,14 +311,34 @@ fun StaffErpScreen(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
                         )
-                        IconButton(onClick = onBackHome) {
-                            Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.cd_back), tint = SarthiColors.Navy)
-                        }
                         IconButton(onClick = onRefresh) {
                             Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = SarthiColors.Navy)
                         }
-                        IconButton(onClick = onSignOut) {
-                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = stringResource(R.string.cd_sign_out), tint = SarthiColors.Navy)
+                        Box {
+                            IconButton(onClick = { overflowMenuOpen = true }) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)
+                            }
+                            DropdownMenu(
+                                expanded = overflowMenuOpen,
+                                onDismissRequest = { overflowMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.cd_school_home)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Home, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onBackHome()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sign Out") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = SarthiColors.DangerText) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        showSignOutDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -358,7 +385,8 @@ fun StaffErpScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .windowInsetsPadding(WindowInsets.navigationBars),
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -379,9 +407,9 @@ fun StaffErpScreen(
                 item {
                     InlineNoticeBanner(
                         message = if (state.envConfig.isProduction) {
-                            "Production AWS Amplify backend is pending AppSync resolver wiring. Use UAT build to operate live ERP records."
+                            "Live ERP data is managed in UAT mode. Please contact your school administrator."
                         } else {
-                            "Unable to load ERP snapshot. Tap refresh to retry."
+                            "Unable to load school workspace. Tap refresh to retry."
                         },
                         isError = !state.envConfig.isProduction,
                     )
@@ -402,7 +430,7 @@ fun StaffErpScreen(
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard("Fee Collected", formatInr(paidTotal), SarthiColors.SuccessText, "${snapshot.bills.size} bills", Modifier.weight(1f))
-                            KpiCard("NFC Logs", "${snapshot.attendance.size}", SarthiColors.Navy, "${snapshot.readers.size} readers", Modifier.weight(1f))
+                            KpiCard("Card Scans", "${snapshot.attendance.size}", SarthiColors.Navy, "${snapshot.readers.size} scanners", Modifier.weight(1f))
                         }
                     }
                     item {
@@ -412,12 +440,11 @@ fun StaffErpScreen(
                             border = BorderStroke(1.dp, SarthiColors.Border),
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Connected Backend", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                Text(state.providerLabel, style = MaterialTheme.typography.bodyMedium, color = SarthiColors.Ink)
+                                Text("Smart Card Attendance", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                                 Text(
-                                    state.envConfig.apiBaseUrl.ifBlank { "No API URL configured" },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                    color = SarthiColors.InkSubtle,
+                                    text = "$activeSchoolName · ${Permissions.roleDisplayLabel(role)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SarthiColors.InkMuted,
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 if (canScanAttendance) {
@@ -434,9 +461,9 @@ fun StaffErpScreen(
                                         )
                                         Text(
                                             text = if (nfcReady) {
-                                                "RFID/NFC auto-scan is active — tap any student card anytime to mark attendance."
+                                                "Smart card scanner is active — tap any student card anytime to mark attendance."
                                             } else {
-                                                "Enable NFC in phone settings to tap student RFID/NFC cards directly here."
+                                                "Turn on NFC in phone settings to scan student smart cards here."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (nfcReady) SarthiColors.SuccessText else SarthiColors.InkMuted,
@@ -450,7 +477,7 @@ fun StaffErpScreen(
                                         ),
                                         modifier = Modifier.fillMaxWidth().height(48.dp),
                                     ) {
-                                        Text("Open Dedicated NFC Scanner")
+                                        Text("Open Smart Card Scanner")
                                     }
                                 }
                             }
@@ -585,8 +612,8 @@ fun StaffErpScreen(
                 ) {
                     CircularProgressIndicator(color = SarthiColors.Navy, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
                     Column {
-                        Text("Checking RFID / NFC Card...", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                        Text("Confirming attendance with server", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                        Text("Checking Smart Card...", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        Text("Confirming attendance with school server", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                     }
                 }
             }
@@ -633,6 +660,30 @@ fun StaffErpScreen(
                 }
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            title = { Text("Sign Out?", color = SarthiColors.Navy) },
+            text = { Text("You will need to sign in again to access the staff workspace.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
     }
 }

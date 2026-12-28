@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Phone, User } from 'lucide-react';
+import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
@@ -166,6 +166,16 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [uploadedDoc, setUploadedDoc] = useState<UploadedAsset | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!gradeOptions.includes(targetClass) && gradeOptions[0]) {
@@ -753,13 +763,14 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </h2>
                 <p className="mt-1.5 text-sm text-slate-600">
                   {sec.subheading ||
-                    'Submit an enquiry online. Supporting PDFs/images route directly to Cloudflare R2 presigned storage when configured.'}
+                    'Submit an enquiry online. Documents are uploaded securely.'}
                 </p>
 
                 <form onSubmit={handleSubmit} className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Student Full Name *</label>
+                    <label htmlFor="admission-applicant-name" className="block text-xs font-medium text-slate-700">Student Full Name *</label>
                     <input
+                      id="admission-applicant-name"
                       type="text"
                       required
                       value={applicantName}
@@ -769,8 +780,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Target Class *</label>
+                    <label htmlFor="admission-target-class" className="block text-xs font-medium text-slate-700">Target Class *</label>
                     <select
+                      id="admission-target-class"
                       value={targetClass}
                       onChange={(e) => setTargetClass(e.target.value)}
                       className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/15"
@@ -783,8 +795,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Parent / Guardian Name *</label>
+                    <label htmlFor="admission-guardian-name" className="block text-xs font-medium text-slate-700">Parent / Guardian Name *</label>
                     <input
+                      id="admission-guardian-name"
                       type="text"
                       required
                       value={guardianName}
@@ -794,8 +807,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Mobile Number *</label>
+                    <label htmlFor="admission-phone" className="block text-xs font-medium text-slate-700">Mobile Number *</label>
                     <input
+                      id="admission-phone"
                       type="tel"
                       required
                       value={phone}
@@ -805,8 +819,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-slate-700">Email Address</label>
+                    <label htmlFor="admission-email" className="block text-xs font-medium text-slate-700">Email Address</label>
                     <input
+                      id="admission-email"
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
@@ -815,8 +830,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block text-xs font-medium text-slate-700">Notes or Transport Request</label>
+                    <label htmlFor="admission-notes" className="block text-xs font-medium text-slate-700">Notes or Transport Request</label>
                     <textarea
+                      id="admission-notes"
                       rows={3}
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
@@ -848,20 +864,22 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
 
                   {feedback && (
                     <div
+                      role={feedback.ok ? 'status' : 'alert'}
+                      aria-live="polite"
                       className={`sm:col-span-2 flex items-start gap-2 rounded-md border px-4 py-3 text-sm ${
                         feedback.ok
                           ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                           : 'border-rose-200 bg-rose-50 text-rose-900'
                       }`}
                     >
-                      {feedback.ok && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />}
+                      {feedback.ok && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
                       <span>{feedback.text}</span>
                     </div>
                   )}
 
                   <div className="sm:col-span-2 flex items-center justify-between gap-4 pt-2">
                     <span className="text-xs text-slate-500">
-                      Active DB adapter: <strong className="font-mono">{activeDbProvider}</strong>
+                      Online Enquiry Desk
                     </span>
                     <button
                       type="submit"
@@ -884,10 +902,16 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-[#0F172A]">
+    <div id="top" className="min-h-screen bg-[#F8F9FA] text-[#0F172A]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
+        Skip to main content
+      </a>
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-8 px-6 py-4">
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-6 py-4">
           <a
             href="#top"
             className="flex items-center gap-2.5 font-display text-xl font-semibold tracking-tight text-[#0F2942] whitespace-nowrap shrink-0"
@@ -896,7 +920,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             <span>{settings.schoolName}</span>
           </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600">
             {sectionMap.get('catalog')?.enabled !== false && (
               <a href="#catalog" className="hover:text-[#0F2942] hover:underline underline-offset-4 whitespace-nowrap shrink-0">
                 Catalog
@@ -919,7 +943,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             )}
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {!hydrated && (
               <SchoolLogoLoader
                 logoUrl={settings.schoolLogoUrl}
@@ -935,11 +959,78 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             >
               Open Portal
             </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="public-mobile-nav"
+              aria-label="Toggle navigation menu"
+              className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 md:hidden cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" aria-hidden="true" /> : <Menu className="h-5 w-5" aria-hidden="true" />}
+            </button>
           </div>
         </div>
+
+        {mobileMenuOpen && (
+          <nav
+            id="public-mobile-nav"
+            aria-label="Mobile navigation"
+            className="border-t border-slate-200 bg-white px-6 py-3 md:hidden"
+          >
+            <div className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+              {sectionMap.get('catalog')?.enabled !== false && (
+                <a
+                  href="#catalog"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                >
+                  Catalog
+                </a>
+              )}
+              {sectionMap.get('gallery')?.enabled !== false && (
+                <a
+                  href="#gallery"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                >
+                  Gallery
+                </a>
+              )}
+              {sectionMap.get('notices')?.enabled !== false && (
+                <a
+                  href="#notices"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                >
+                  Notices
+                </a>
+              )}
+              {sectionMap.get('admissions')?.enabled !== false && (
+                <a
+                  href="#admissions"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                >
+                  Admissions
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenPortal();
+                }}
+                className="mt-1 rounded-md bg-[#0F2942] px-3 py-2 text-left text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                Open Portal
+              </button>
+            </div>
+          </nav>
+        )}
       </header>
 
-      <main id="top">
+      <main id="main-content">
         {!hydrated && (
           <div className="mx-auto max-w-[1200px] px-6 pt-4">
             <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
@@ -1001,9 +1092,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   {footerSection?.heading || settings.schoolName}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  {websiteConfig.footerText ||
+                  {(websiteConfig.footerText &&
+                  !websiteConfig.footerText.includes('AWS Amplify') &&
+                  !websiteConfig.footerText.includes('Cloudflare R2')
+                    ? websiteConfig.footerText
+                    : null) ||
                     footerSection?.subheading ||
-                    `Multi-school ready (${settings.schoolId}) · AWS Amplify & Cloudflare R2 compatible codebase`}
+                    `Official School Portal · ${settings.schoolName}`}
                 </p>
               </div>
             </div>

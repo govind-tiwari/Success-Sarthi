@@ -1,6 +1,9 @@
 package com.successsarthi.app.ui.components
 
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,14 +35,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -187,7 +195,9 @@ fun InlineNoticeBanner(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
         color = bg,
         shape = MaterialTheme.shapes.small,
         border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
@@ -218,10 +228,17 @@ fun OfflineNoticeBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        }.getOrDefault(true)
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
+        enter = if (animationsEnabled) fadeIn() + expandVertically() else EnterTransition.None,
+        exit = if (animationsEnabled) fadeOut() + shrinkVertically() else ExitTransition.None,
         modifier = modifier,
     ) {
         Surface(
@@ -242,20 +259,19 @@ fun OfflineNoticeBanner(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Offline Mode — cached pages active; NFC taps queue locally",
+                    text = "Offline Mode — saved pages active; card scans will sync when online",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = SarthiColors.WarningText,
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Dismiss offline notice",
                         tint = SarthiColors.WarningText,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }

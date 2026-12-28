@@ -163,7 +163,7 @@ const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ cl
   { key: 'operations', label: 'Library & Inventory', icon: BookOpen },
   { key: 'studio', label: 'SVG Brand Studio', icon: Layers },
   { key: 'audit', label: 'Users, Audit & Alerts', icon: ShieldCheck },
-  { key: 'settings', label: 'DB, ID & R2 Config', icon: Cloud },
+  { key: 'settings', label: 'School Settings & Storage', icon: Cloud },
 ];
 
 export const PortalWorkspace: React.FC<Props> = (props) => {
@@ -214,6 +214,15 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen]);
+
   const visibleNav = NAV_ITEMS.filter((n) => canAccessModule(effectiveRole, effectiveApproval, n.key));
   const isAuthorizedForActive = canAccessModule(effectiveRole, effectiveApproval, activeKey);
   const currentModule: ModuleKey = isAuthorizedForActive
@@ -231,6 +240,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
   return (
     <div className="min-h-screen flex bg-[#F8F9FA] text-[#0F172A]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
+        Skip to main content
+      </a>
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
@@ -266,7 +281,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+        <nav aria-label="Portal modules" className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
           {visibleNav.map((item) => {
             const Icon = item.icon;
             const active = currentModule === item.key;
@@ -274,6 +289,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               <button
                 key={item.key}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   setActiveKey(item.key);
                   setSidebarOpen(false);
@@ -283,7 +299,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   active ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {item.label}
               </button>
             );
@@ -293,8 +309,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         <div className="border-t border-slate-200 p-4 space-y-3">
           {isActualOwner ? (
             <div>
-              <label className="block text-[11px] font-medium text-slate-500">Preview Role View (Owner)</label>
+              <label htmlFor="preview-role-select" className="block text-[11px] font-medium text-slate-500">
+                Preview Role View (Owner)
+              </label>
               <select
+                id="preview-role-select"
                 value={previewRole}
                 onChange={(e) => {
                   const nextRole = e.target.value as AssignableRole;
@@ -333,10 +352,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+              aria-expanded={sidebarOpen}
+              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden cursor-pointer"
               aria-label="Open navigation"
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
             <div className="hidden sm:flex lg:hidden">
               <SchoolLogoMark
@@ -352,7 +372,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
                 </span>
               </p>
-              <p className="flex items-center gap-1.5 text-[10px] text-emerald-700 truncate">
+              <p role="status" aria-live="polite" className="flex items-center gap-1.5 text-[10px] text-emerald-700 truncate">
                 {props.hydrated === false || props.authLoading ? (
                   <SchoolLogoLoader
                     logoUrl={props.settings.schoolLogoUrl}
@@ -361,9 +381,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                     inline
                   />
                 ) : (
-                  <Database className="h-3 w-3 shrink-0" />
+                  <Database className="h-3 w-3 shrink-0" aria-hidden="true" />
                 )}
-                {props.saveStatus || props.backendDisplayName}
+                {props.saveStatus || (props.backendKind === 'local' ? 'Local Preview Mode' : 'Cloud Sync Active')}
               </p>
             </div>
           </div>
@@ -411,20 +431,20 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         </header>
 
         {props.authError && (
-          <div className="no-print mx-6 mt-4 flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 max-w-[1200px] w-[calc(100%-3rem)] self-center">
+          <div role="alert" className="no-print mx-6 mt-4 flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 max-w-[1200px] w-[calc(100%-3rem)] self-center">
             <span>{props.authError}</span>
             <button
               type="button"
               onClick={props.onClearAuthError}
-              className="rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
               aria-label="Dismiss auth error"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         )}
 
-        <main className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
+        <main id="main-content" className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
           {!isAuthorizedForActive && activeKey !== 'overview' && (
             <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
               Your assigned role ({getRoleDisplayLabel(effectiveRole)}) is not authorized to open the &ldquo;{activeKey}&rdquo; page. Showing your permitted workspace instead.
@@ -484,7 +504,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   {props.settings.schoolName} Operations Overview
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                  DB: <span className="font-mono text-xs">{props.backendDisplayName}</span> · Next Student ID:{' '}
+                  Session <span className="font-mono text-xs">{props.settings.academicSession || '2026–27'}</span> · Next Student ID:{' '}
                   <span className="font-mono text-xs font-semibold text-[#0F2942]">
                     {props.settings.studentIdPrefix}
                     {String(props.settings.studentIdNextSeq).padStart(props.settings.studentIdPadding, '0')}
@@ -533,8 +553,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                       <p className="mt-0.5 text-slate-500">Readers & card tap log</p>
                     </button>
                     <button type="button" onClick={() => { setActiveKey('settings'); props.onTrackModule('settings'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">DB, ID & R2 Config</p>
-                      <p className="mt-0.5 text-slate-500">Sequence, backup & storage</p>
+                      <p className="font-semibold text-[#0F2942]">School Settings &amp; Storage</p>
+                      <p className="mt-0.5 text-slate-500">Branding, ID rules, backup &amp; storage</p>
                     </button>
                   </div>
                 </div>

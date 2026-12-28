@@ -539,7 +539,7 @@ private fun AttendanceCountTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = fg.copy(alpha = 0.85f),
+                color = fg,
                 maxLines = 1,
             )
         }

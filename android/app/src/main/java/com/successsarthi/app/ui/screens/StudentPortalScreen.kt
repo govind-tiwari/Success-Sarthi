@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -37,14 +38,18 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -119,6 +124,8 @@ fun StudentPortalScreen(
     var marksSubTab by remember { mutableIntStateOf(0) }
     var openingAttachmentKey by remember { mutableStateOf<String?>(null) }
     var attachmentError by remember { mutableStateOf<String?>(null) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
     LaunchedEffect(state.pendingDeepLinkRoute) {
         val raw = state.pendingDeepLinkRoute?.trim()?.lowercase() ?: return@LaunchedEffect
         selectedTab = when (raw) {
@@ -247,17 +254,42 @@ fun StudentPortalScreen(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
                         )
-                        IconButton(onClick = onBackHome) {
-                            Icon(Icons.Outlined.Home, contentDescription = stringResource(R.string.cd_back), tint = SarthiColors.Navy)
-                        }
                         IconButton(onClick = onRefresh) {
                             Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = SarthiColors.Navy)
                         }
-                        IconButton(onClick = onChangePassword) {
-                            Icon(Icons.Outlined.Key, contentDescription = "Change password", tint = SarthiColors.Navy)
-                        }
-                        IconButton(onClick = onSignOut) {
-                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = stringResource(R.string.cd_sign_out), tint = SarthiColors.Navy)
+                        Box {
+                            IconButton(onClick = { overflowMenuOpen = true }) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)
+                            }
+                            DropdownMenu(
+                                expanded = overflowMenuOpen,
+                                onDismissRequest = { overflowMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.cd_school_home)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Home, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onBackHome()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Change Password") },
+                                    leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        onChangePassword()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sign Out") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = SarthiColors.DangerText) },
+                                    onClick = {
+                                        overflowMenuOpen = false
+                                        showSignOutDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                     HorizontalDivider(color = SarthiColors.Border)
@@ -270,31 +302,31 @@ fun StudentPortalScreen(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Outlined.Dashboard, contentDescription = null) },
-                    label = { Text("Overview", maxLines = 1) },
+                    label = { Text("Overview", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Outlined.Assessment, contentDescription = null) },
-                    label = { Text("Marks", maxLines = 1) },
+                    label = { Text("Marks", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Outlined.Nfc, contentDescription = null) },
-                    label = { Text("Attend.", maxLines = 1) },
+                    label = { Text("Attendance", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Outlined.ReceiptLong, contentDescription = null) },
-                    label = { Text("Fees", maxLines = 1) },
+                    label = { Text("Fees", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 4,
                     onClick = { selectedTab = 4 },
                     icon = { Icon(Icons.Outlined.Campaign, contentDescription = null) },
-                    label = { Text("Notices", maxLines = 1) },
+                    label = { Text("Notices", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
         },
@@ -333,7 +365,34 @@ fun StudentPortalScreen(
                 item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
             }
             if (!state.errorMessage.isNullOrBlank()) {
-                item { InlineNoticeBanner(state.errorMessage, isError = true) }
+                item {
+                    Surface(
+                        color = SarthiColors.DangerBg,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, SarthiColors.DangerText.copy(alpha = 0.25f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = state.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.DangerText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("Retry", color = SarthiColors.DangerText, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
 
             if (student == null) {
@@ -369,7 +428,7 @@ fun StudentPortalScreen(
                                 ) {
                                     SmartSchoolImage(
                                         url = student.photoUrl,
-                                        contentDescription = "${student.name} passport photo",
+                                        contentDescription = null,
                                         modifier = Modifier.fillMaxSize(),
                                     ) {
                                         Box(
@@ -450,7 +509,7 @@ fun StudentPortalScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             KpiCard(
-                                label = "NFC Card",
+                                label = "Smart Card",
                                 value = student.cardCode.ifBlank { "Unlinked" },
                                 accent = SarthiColors.Navy,
                                 modifier = Modifier.weight(1f),
@@ -662,7 +721,7 @@ fun StudentPortalScreen(
                                 )
                             }
                         } else {
-                            items(itemsToShow) { ac ->
+                            items(itemsToShow, key = { it.id }) { ac ->
                                 StudentAcademicItemCard(
                                     item = ac,
                                     openingKey = openingAttachmentKey,
@@ -683,13 +742,13 @@ fun StudentPortalScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    "Physical RFID / NFC Attendance Card",
+                                    "Student Smart Attendance Card",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = Color.White,
                                 )
                                 Text(
                                     text = if (!student.cardUid.isNullOrBlank()) {
-                                        "Linked Card UID: ${student.cardUid}"
+                                        "Linked Card Number: ${student.cardUid}"
                                     } else {
                                         "Linked Card Code: ${student.cardCode.ifBlank { "Not Assigned" }}"
                                     },
@@ -697,7 +756,7 @@ fun StudentPortalScreen(
                                     color = SarthiColors.Gold,
                                 )
                                 Text(
-                                    "Tap your physical school RFID/NFC card on the authorized gate or admin handset to mark daily attendance.",
+                                    "Tap your school smart ID card at the school gate or with your teacher to mark daily attendance.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.85f),
                                 )
@@ -767,9 +826,9 @@ fun StudentPortalScreen(
                     }
                     if (sortedAttendance.isNotEmpty()) {
                         item {
-                            Text("Raw Tap Logs (${sortedAttendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                            Text("Recent Card Scans (${sortedAttendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                         }
-                        items(sortedAttendance.take(20)) { evt ->
+                        items(sortedAttendance.take(20), key = { it.id }) { evt ->
                             AttendanceHistoryCard(evt)
                         }
                     }
@@ -800,7 +859,7 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        items(sortedBills) { b ->
+                        items(sortedBills, key = { it.id }) { b ->
                             Surface(
                                 color = SarthiColors.SurfaceWhite,
                                 shape = MaterialTheme.shapes.medium,
@@ -851,7 +910,7 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        items(sortedNotices) { n ->
+                        items(sortedNotices, key = { it.id }) { n ->
                             StudentNoticeCard(n, portal.sectionsEnabled != false)
                         }
                     }
@@ -863,6 +922,30 @@ fun StudentPortalScreen(
                 }
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            title = { Text("Sign Out?", color = SarthiColors.Navy) },
+            text = { Text("You will need to sign in again to view the Student & Parent Portal.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Sign Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
     }
 }

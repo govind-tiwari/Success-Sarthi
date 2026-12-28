@@ -11,19 +11,25 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AssignmentInd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -50,9 +56,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +82,7 @@ import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
 import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
+import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
@@ -203,17 +215,17 @@ private fun NfcRegisterStrip(
                     }
                     scanning = false
                 } else {
-                    statusMsg = "Hold physical RFID/NFC card against the back of this phone..."
+                    statusMsg = "Hold the student's smart card against the back of this phone..."
                     onRegistrationScanChanged { result ->
                         val rawUid = result.rawUidHex?.ifBlank { result.credential } ?: result.credential
                         val uid = ApduProtocol.normalizeNfcIdentifier(rawUid)
                         val code = result.credential.trim().ifBlank { uid }
                         if (uid.isNotBlank()) {
                             onUidCaptured(uid, code)
-                            statusMsg = "Captured UID: $uid"
+                            statusMsg = "Card captured: $uid"
                             scanning = false
                         } else {
-                            statusMsg = result.errorMessage ?: "Could not read card UID."
+                            statusMsg = result.errorMessage ?: "Could not read card serial number."
                         }
                     }
                 }
@@ -234,7 +246,7 @@ private fun NfcRegisterStrip(
             ) {
                 Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (scanning) "Stop NFC Scan" else "Tap NFC to Register", maxLines = 1)
+                Text(if (scanning) "Stop Scanning" else "Tap Card to Link", maxLines = 1)
             }
             if (!lastScannedNfcCode.isNullOrBlank()) {
                 TextButton(
@@ -252,13 +264,13 @@ private fun NfcRegisterStrip(
         if (!statusMsg.isNullOrBlank()) {
             InlineNoticeBanner(
                 message = statusMsg!!,
-                isSuccess = statusMsg!!.startsWith("Captured") || statusMsg!!.startsWith("Applied"),
+                isSuccess = statusMsg!!.startsWith("Card captured") || statusMsg!!.startsWith("Applied"),
                 isError = statusMsg!!.startsWith("Could not") || statusMsg!!.startsWith("Enable") || statusMsg!!.startsWith("This device"),
             )
         }
         if (!duplicateOwner.isNullOrBlank()) {
             InlineNoticeBanner(
-                message = "Duplicate card UID: already assigned to $duplicateOwner.",
+                message = "This card is already assigned to $duplicateOwner.",
                 isError = true,
             )
         }
@@ -281,10 +293,12 @@ private fun StudentsSubSection(
     val isSavingStudent = "student_save" in busyKeys
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     val vm = rememberSarthiViewModel()
+    val focusManager = LocalFocusManager.current
     var search by remember { mutableStateOf("") }
     var streamFilter by remember { mutableStateOf("all") }
     var formOpen by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentRecord?>(null) }
+    var pendingResetStudent by remember { mutableStateOf<StudentRecord?>(null) }
 
     var name by remember { mutableStateOf("") }
     var className by remember { mutableStateOf("Grade 5") }
@@ -301,6 +315,7 @@ private fun StudentsSubSection(
     var cardStatus by remember { mutableStateOf("active") }
     var photoUrl by remember { mutableStateOf<String?>(null) }
     var photoR2Key by remember { mutableStateOf<String?>(null) }
+    var pendingDeletedPhotoKey by remember { mutableStateOf<String?>(null) }
     var parentalConsent by remember { mutableStateOf(false) }
 
     val classOptions = remember(snapshot.classes, snapshot.students) {
@@ -348,6 +363,7 @@ private fun StudentsSubSection(
         cardStatus = "active"
         photoUrl = null
         photoR2Key = null
+        pendingDeletedPhotoKey = null
         parentalConsent = false
     }
 
@@ -450,7 +466,7 @@ private fun StudentsSubSection(
                                     photoR2Key = res.key.takeIf { it.isNotBlank() }
                                 },
                                 onRemove = {
-                                    photoR2Key?.let { vm?.deleteR2Object(it) }
+                                    photoR2Key?.takeIf { it.isNotBlank() }?.let { pendingDeletedPhotoKey = it }
                                     photoUrl = null
                                     photoR2Key = null
                                 },
@@ -458,7 +474,18 @@ private fun StudentsSubSection(
                             )
                         }
 
-                        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Student Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Student Full Name") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SarthiDropdown(
                                 label = "Class",
@@ -477,13 +504,28 @@ private fun StudentsSubSection(
                                 )
                             }
                         }
-                        OutlinedTextField(value = guardian, onValueChange = { guardian = it }, label = { Text("Guardian Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = guardian,
+                            onValueChange = { guardian = it },
+                            label = { Text("Guardian Name") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         OutlinedTextField(
                             value = phone,
                             onValueChange = { phone = it },
                             label = { Text("Guardian Phone") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Phone,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (snapshot.settings.hasCoaching == true) {
@@ -501,6 +543,8 @@ private fun StudentsSubSection(
                                 label = { Text(if (editingStudent != null) "Student ID" else "Custom ID (optional)") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Right) }),
                                 modifier = Modifier.weight(1f),
                             )
                             OutlinedTextField(
@@ -509,6 +553,11 @@ private fun StudentsSubSection(
                                 label = { Text("Roll No") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                 modifier = Modifier.weight(0.75f),
                             )
                         }
@@ -517,6 +566,11 @@ private fun StudentsSubSection(
                             onValueChange = { dateOfBirth = it },
                             label = { Text("Date of Birth (YYYY-MM-DD)") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Next,
+                            ),
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
@@ -524,11 +578,15 @@ private fun StudentsSubSection(
                             onValueChange = { address = it },
                             label = { Text("Student Address") },
                             minLines = 2,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
 
                         HorizontalDivider(color = SarthiColors.Border)
-                        Text("NFC Card Registration", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        Text("Smart Card Linking", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
                         NfcRegisterStrip(
                             cardUid = cardUid,
                             cardCode = cardCode,
@@ -548,14 +606,18 @@ private fun StudentsSubSection(
                                 label = { Text("Card Code") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Right) }),
                                 modifier = Modifier.weight(1f),
                             )
                             OutlinedTextField(
                                 value = cardUid,
                                 onValueChange = { cardUid = it.uppercase(Locale.US) },
-                                label = { Text("NFC UID (Hex)") },
+                                label = { Text("Card Serial Number") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -565,8 +627,19 @@ private fun StudentsSubSection(
                             options = listOf("active" to "Active", "unassigned" to "Unassigned", "revoked" to "Revoked / Blocked"),
                             onSelect = { cardStatus = it },
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = parentalConsent, onCheckedChange = { parentalConsent = it })
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = parentalConsent,
+                                    role = Role.Checkbox,
+                                    onValueChange = { parentalConsent = it },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = parentalConsent, onCheckedChange = null)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Parental consent to display name & photo on topper banner",
                                 style = MaterialTheme.typography.bodySmall,
@@ -600,6 +673,7 @@ private fun StudentsSubSection(
                                         )
                                     ) { ok ->
                                         if (ok) {
+                                            pendingDeletedPhotoKey?.let { vm?.deleteR2Object(it) }
                                             resetForm()
                                             formOpen = false
                                         }
@@ -649,8 +723,9 @@ private fun StudentsSubSection(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                label = { Text("Search name, ID, roll no, class, or NFC UID") },
+                label = { Text("Search name, ID, roll no, class, or card") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth(),
             )
             if (snapshot.settings.hasCoaching == true) {
@@ -669,85 +744,125 @@ private fun StudentsSubSection(
                 }
             }
 
-            filteredStudents.take(40).forEach { stu ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, SarthiColors.Border),
-                        modifier = Modifier.width(36.dp).aspectRatio(3f / 4f),
-                    ) {
-                        SmartSchoolImage(url = stu.photoUrl, contentDescription = stu.name, modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
-                                StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
-                            }
-                        }
-                        Text(
-                            "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                            color = SarthiColors.InkSubtle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (canWriteStudents) {
-                        IconButton(
-                            onClick = {
-                                editingStudent = stu
-                                name = stu.name
-                                className = stu.className
-                                section = stu.section
-                                guardian = stu.guardianName
-                                phone = stu.guardianPhone
-                                customStudentId = stu.loginId
-                                customRollNo = stu.rollNo
-                                dateOfBirth = stu.dateOfBirth.orEmpty()
-                                address = stu.address.orEmpty()
-                                enrollmentType = if (stu.enrollmentType.equals("coaching", ignoreCase = true)) "coaching" else "school"
-                                cardCode = stu.cardCode
-                                cardUid = stu.cardUid.orEmpty()
-                                cardStatus = stu.cardStatus ?: "active"
-                                photoUrl = stu.photoUrl
-                                photoR2Key = stu.photoR2Key
-                                parentalConsent = stu.parentalConsent
-                                formOpen = true
-                            }
-                        ) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
-                        }
-                    }
-                    if (canResetPasswords) {
-                        val isResetting = "reset_pw_${stu.id}" in busyKeys
-                        OutlinedButton(
-                            onClick = { onResetStudentPassword(stu) },
-                            enabled = !isResetting,
-                            modifier = Modifier.height(48.dp),
-                        ) {
-                            if (isResetting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
-                            } else {
-                                Text("Reset PW")
-                            }
-                        }
-                    }
+            if (filteredStudents.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Outlined.Person,
+                    title = if (search.isBlank()) "No Students Enrolled" else "No Matching Students",
+                    message = if (search.isBlank()) "Tap Add Student to enroll a student and link their smart card." else "Try a different name, ID, roll number, or class filter.",
+                )
+            } else {
+                if (filteredStudents.size > 40) {
+                    Text(
+                        text = "Showing 40 of ${filteredStudents.size} students — use search to filter",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SarthiColors.InkMuted,
+                    )
                 }
-                HorizontalDivider(color = SarthiColors.Border)
+                filteredStudents.take(40).forEach { stu ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, SarthiColors.Border),
+                            modifier = Modifier.width(36.dp).aspectRatio(3f / 4f),
+                        ) {
+                            SmartSchoolImage(url = stu.photoUrl, contentDescription = null, modifier = Modifier.fillMaxSize()) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
+                                    StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
+                                }
+                            }
+                            Text(
+                                "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)} · ${stu.cardUid?.let { "Card:$it" } ?: stu.cardCode}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (canWriteStudents) {
+                            IconButton(
+                                onClick = {
+                                    editingStudent = stu
+                                    name = stu.name
+                                    className = stu.className
+                                    section = stu.section
+                                    guardian = stu.guardianName
+                                    phone = stu.guardianPhone
+                                    customStudentId = stu.loginId
+                                    customRollNo = stu.rollNo
+                                    dateOfBirth = stu.dateOfBirth.orEmpty()
+                                    address = stu.address.orEmpty()
+                                    enrollmentType = if (stu.enrollmentType.equals("coaching", ignoreCase = true)) "coaching" else "school"
+                                    cardCode = stu.cardCode
+                                    cardUid = stu.cardUid.orEmpty()
+                                    cardStatus = stu.cardStatus ?: "active"
+                                    photoUrl = stu.photoUrl
+                                    photoR2Key = stu.photoR2Key
+                                    pendingDeletedPhotoKey = null
+                                    parentalConsent = stu.parentalConsent
+                                    formOpen = true
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
+                            }
+                        }
+                        if (canResetPasswords) {
+                            val isResetting = "reset_pw_${stu.id}" in busyKeys
+                            OutlinedButton(
+                                onClick = { pendingResetStudent = stu },
+                                enabled = !isResetting,
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                if (isResetting) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                } else {
+                                    Text("Reset PW")
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = SarthiColors.Border)
+                }
             }
         }
+    }
+
+    pendingResetStudent?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingResetStudent = null },
+            title = { Text("Reset Student Password?", color = SarthiColors.Navy) },
+            text = { Text("Reset password for ${target.name} (${target.loginId}) back to the default temporary password? They will be asked to choose a new password on next sign-in.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingResetStudent = null
+                        onResetStudentPassword(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Reset Password")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResetStudent = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -758,6 +873,8 @@ private fun AdmissionsSubSection(
     canWriteStudents: Boolean,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
 ) {
+    var pendingRejectAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
+
     Surface(
         color = SarthiColors.SurfaceWhite,
         shape = MaterialTheme.shapes.medium,
@@ -766,8 +883,19 @@ private fun AdmissionsSubSection(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Admission Enquiries (${snapshot.admissions.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
             if (snapshot.admissions.isEmpty()) {
-                Text("No admission enquiries yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                EmptyStateCard(
+                    icon = Icons.Outlined.AssignmentInd,
+                    title = "No Admission Enquiries",
+                    message = "Submitted admission enquiries from families will appear here.",
+                )
             } else {
+                if (snapshot.admissions.size > 25) {
+                    Text(
+                        text = "Showing 25 of ${snapshot.admissions.size} enquiries",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                }
                 snapshot.admissions.take(25).forEach { adm ->
                     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -794,7 +922,7 @@ private fun AdmissionsSubSection(
                                     modifier = Modifier.height(48.dp),
                                 ) { Text(if (isUpdating) "Saving..." else "Approve") }
                                 OutlinedButton(
-                                    onClick = { onUpdateAdmissionStatus(adm, "rejected") },
+                                    onClick = { pendingRejectAdmission = adm },
                                     enabled = !isUpdating,
                                     modifier = Modifier.height(48.dp),
                                 ) { Text("Reject") }
@@ -805,6 +933,30 @@ private fun AdmissionsSubSection(
                 }
             }
         }
+    }
+
+    pendingRejectAdmission?.let { adm ->
+        AlertDialog(
+            onDismissRequest = { pendingRejectAdmission = null },
+            title = { Text("Reject Admission Enquiry?", color = SarthiColors.Navy) },
+            text = { Text("Mark ${adm.applicantName}'s admission enquiry for ${adm.targetClass} as rejected?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRejectAdmission = null
+                        onUpdateAdmissionStatus(adm, "rejected")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Reject")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRejectAdmission = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -953,7 +1105,14 @@ private fun ClassesSubSection(
                 }
             }
 
-            snapshot.classes.forEach { cls ->
+            if (snapshot.classes.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Outlined.School,
+                    title = "No Classes Yet",
+                    message = "Add your first class to organize students and assign class teachers.",
+                )
+            } else {
+                snapshot.classes.forEach { cls ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -985,6 +1144,7 @@ private fun ClassesSubSection(
                     }
                 }
                 HorizontalDivider(color = SarthiColors.Border)
+                }
             }
         }
     }
@@ -1178,7 +1338,14 @@ private fun StaffSubSection(
                 }
             }
 
-            snapshot.staff.forEach { stf ->
+            if (snapshot.staff.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Outlined.Person,
+                    title = "No Staff Members",
+                    message = "Add teachers and staff members to assign classes and subjects.",
+                )
+            } else {
+                snapshot.staff.forEach { stf ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1224,6 +1391,7 @@ private fun StaffSubSection(
                     }
                 }
                 HorizontalDivider(color = SarthiColors.Border)
+                }
             }
         }
     }

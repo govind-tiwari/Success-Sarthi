@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock, RotateCcw, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
 import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
@@ -47,6 +47,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
   const [savedNotice, setSavedNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [schoolIdUnlocked, setSchoolIdUnlocked] = useState(false);
 
   useEffect(() => {
     fetch('/api/infra/status')
@@ -79,10 +80,10 @@ export const CloudStorageSettings: React.FC<Props> = ({
     <div className="space-y-6">
       <div className="border-b border-slate-200 pb-4">
         <h2 className="font-display text-2xl font-semibold text-[#0F2942]">
-          Owner Control Center — School Branding, ID Sequence, DB & R2
+          School Settings &amp; Storage
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Full Owner access to change school name, logo, website contact/tagline, topper banner, Student ID numbering, database provider, and storage.
+          Manage school name, crest logo, website contact details, topper banner, Student ID numbering, campus defaults, and data backups.
         </p>
       </div>
 
@@ -126,8 +127,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
           <div>
-            <label className="block font-medium text-slate-700">School Name (Global)</label>
+            <label htmlFor="settings-school-name" className="block font-medium text-slate-700">School Name (Global)</label>
             <input
+              id="settings-school-name"
               type="text"
               value={settings.schoolName}
               onChange={(e) => onUpdateSettings({ ...settings, schoolName: e.target.value })}
@@ -135,8 +137,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Academic Session</label>
+            <label htmlFor="settings-academic-session" className="block font-medium text-slate-700">Academic Session</label>
             <input
+              id="settings-academic-session"
               type="text"
               value={settings.academicSession || '2026–27'}
               onChange={(e) => onUpdateSettings({ ...settings, academicSession: e.target.value })}
@@ -145,8 +148,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Hero Badge Text</label>
+            <label htmlFor="settings-hero-badge" className="block font-medium text-slate-700">Hero Badge Text</label>
             <input
+              id="settings-hero-badge"
               type="text"
               value={settings.heroBadgeText || ''}
               onChange={(e) => onUpdateSettings({ ...settings, heroBadgeText: e.target.value })}
@@ -155,8 +159,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="block font-medium text-slate-700">School Tagline / Hero Description</label>
+            <label htmlFor="settings-tagline" className="block font-medium text-slate-700">School Tagline / Hero Description</label>
             <textarea
+              id="settings-tagline"
               rows={2}
               value={settings.schoolTagline || ''}
               onChange={(e) => onUpdateSettings({ ...settings, schoolTagline: e.target.value })}
@@ -165,8 +170,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Featured School Topper (Optional Override)</label>
+            <label htmlFor="settings-featured-topper" className="block font-medium text-slate-700">Featured School Topper (Optional Override)</label>
             <select
+              id="settings-featured-topper"
               value={settings.featuredTopperStudentId || ''}
               onChange={(e) => onUpdateSettings({ ...settings, featuredTopperStudentId: e.target.value })}
               className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2"
@@ -180,8 +186,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             </select>
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Campus Address</label>
+            <label htmlFor="settings-address" className="block font-medium text-slate-700">Campus Address</label>
             <input
+              id="settings-address"
               type="text"
               value={settings.schoolAddress || ''}
               onChange={(e) => onUpdateSettings({ ...settings, schoolAddress: e.target.value })}
@@ -190,8 +197,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Contact Phone</label>
+            <label htmlFor="settings-phone" className="block font-medium text-slate-700">Contact Phone</label>
             <input
+              id="settings-phone"
               type="text"
               value={settings.schoolPhone || ''}
               onChange={(e) => onUpdateSettings({ ...settings, schoolPhone: e.target.value })}
@@ -200,8 +208,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Contact Email</label>
+            <label htmlFor="settings-email" className="block font-medium text-slate-700">Contact Email</label>
             <input
+              id="settings-email"
               type="email"
               value={settings.schoolEmail || ''}
               onChange={(e) => onUpdateSettings({ ...settings, schoolEmail: e.target.value })}
@@ -210,8 +219,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700">Library Stat Label</label>
+            <label htmlFor="settings-library-count" className="block font-medium text-slate-700">Library Stat Label</label>
             <input
+              id="settings-library-count"
               type="text"
               value={settings.libraryCountDisplay || '6,400+'}
               onChange={(e) => onUpdateSettings({ ...settings, libraryCountDisplay: e.target.value })}
@@ -294,47 +304,21 @@ export const CloudStorageSettings: React.FC<Props> = ({
           </div>
         </div>
         {savedNotice && (
-          <p className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+          <p
+            role={savedNotice.tone === 'err' ? 'alert' : 'status'}
+            aria-live="polite"
+            className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}
+          >
             {savedNotice.text}
           </p>
         )}
-      </div>
-
-      {/* Database Provider Selector */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {DB_PROVIDERS.map((p) => {
-          const active = settings.dbProvider === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, dbProvider: p.id as DbProviderId })}
-              className={`flex flex-col items-start rounded-lg border p-5 text-left transition-colors cursor-pointer ${
-                active ? 'border-[#0F2942] bg-[#0F2942]/[0.03]' : 'border-slate-200 bg-white hover:border-slate-400'
-              }`}
-            >
-              <div className="flex w-full items-center justify-between">
-                <Database className="h-5 w-5 text-[#0F2942]" />
-                {active && (
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2942]">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Selected
-                  </span>
-                )}
-              </div>
-              <h3 className="mt-3 text-base font-semibold text-slate-900">{p.name}</h3>
-              <p className="mt-1 text-xs font-mono text-slate-500">{p.hostingTarget}</p>
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-600">{p.description}</p>
-            </button>
-          );
-        })}
       </div>
 
       {/* Student ID Sequence Editor */}
       <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Hash className="h-4 w-4 text-[#0F2942]" />
+            <Hash className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
             <h3 className="text-sm font-semibold text-[#0F2942]">
               {settings.hasCoaching ? 'School Student ID Numbering Sequence' : 'Student ID Numbering Sequence'}
             </h3>
@@ -345,8 +329,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
           <div>
-            <label className="block text-xs font-medium text-slate-700">Prefix / Words</label>
+            <label htmlFor="id-seq-prefix" className="block text-xs font-medium text-slate-700">Prefix / Words</label>
             <input
+              id="id-seq-prefix"
               type="text"
               value={settings.studentIdPrefix}
               onChange={(e) => onUpdateSettings({ ...settings, studentIdPrefix: e.target.value })}
@@ -355,8 +340,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">Next Sequence Number</label>
+            <label htmlFor="id-seq-next" className="block text-xs font-medium text-slate-700">Next Sequence Number</label>
             <input
+              id="id-seq-next"
               type="number"
               min={1}
               value={settings.studentIdNextSeq}
@@ -370,8 +356,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
+            <label htmlFor="id-seq-padding" className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
             <input
+              id="id-seq-padding"
               type="number"
               min={0}
               max={8}
@@ -386,8 +373,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">Optional Suffix</label>
+            <label htmlFor="id-seq-suffix" className="block text-xs font-medium text-slate-700">Optional Suffix</label>
             <input
+              id="id-seq-suffix"
               type="text"
               value={settings.studentIdSuffix}
               onChange={(e) => onUpdateSettings({ ...settings, studentIdSuffix: e.target.value })}
@@ -404,7 +392,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
           <div className="border-t border-indigo-100 pt-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Hash className="h-4 w-4 text-indigo-700" />
+                <Hash className="h-4 w-4 text-indigo-700" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-indigo-950">Coaching Student ID Numbering Sequence</h3>
               </div>
               <span className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1 font-mono text-xs text-indigo-950">
@@ -413,8 +401,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700">Coaching Prefix</label>
+                <label htmlFor="coaching-seq-prefix" className="block text-xs font-medium text-slate-700">Coaching Prefix</label>
                 <input
+                  id="coaching-seq-prefix"
                   type="text"
                   value={settings.coachingIdPrefix ?? 'SC-2026-'}
                   onChange={(e) => onUpdateSettings({ ...settings, coachingIdPrefix: e.target.value })}
@@ -423,8 +412,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Starting / Next Number</label>
+                <label htmlFor="coaching-seq-next" className="block text-xs font-medium text-slate-700">Starting / Next Number</label>
                 <input
+                  id="coaching-seq-next"
                   type="number"
                   min={1}
                   value={settings.coachingIdNextSeq ?? 1}
@@ -438,8 +428,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
+                <label htmlFor="coaching-seq-padding" className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
                 <input
+                  id="coaching-seq-padding"
                   type="number"
                   min={0}
                   max={8}
@@ -454,8 +445,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Optional Suffix</label>
+                <label htmlFor="coaching-seq-suffix" className="block text-xs font-medium text-slate-700">Optional Suffix</label>
                 <input
+                  id="coaching-seq-suffix"
                   type="text"
                   value={settings.coachingIdSuffix ?? ''}
                   onChange={(e) => onUpdateSettings({ ...settings, coachingIdSuffix: e.target.value })}
@@ -472,53 +464,65 @@ export const CloudStorageSettings: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Cloudflare R2 & School Settings */}
+      {/* Campus Defaults & Data Backup */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-6 space-y-4">
           <div className="flex items-center gap-2">
-            <HardDrive className="h-4 w-4 text-[#0F2942]" />
-            <h3 className="text-sm font-semibold text-[#0F2942]">Cloudflare R2 & Campus Defaults</h3>
+            <HardDrive className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-[#0F2942]">Campus Defaults</h3>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Tenant School ID</label>
+            <div className="sm:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="settings-school-id" className="block text-xs font-medium text-slate-700">
+                  Tenant School ID
+                </label>
+                <button
+                  type="button"
+                  aria-pressed={schoolIdUnlocked}
+                  onClick={() => setSchoolIdUnlocked((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                    schoolIdUnlocked
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {schoolIdUnlocked ? <Unlock className="h-3 w-3" aria-hidden="true" /> : <Lock className="h-3 w-3" aria-hidden="true" />}
+                  {schoolIdUnlocked ? 'Lock ID Edit' : 'Unlock ID Edit'}
+                </button>
+              </div>
               <input
+                id="settings-school-id"
                 type="text"
+                disabled={!schoolIdUnlocked}
                 value={settings.schoolId}
                 onChange={(e) => onUpdateSettings({ ...settings, schoolId: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
               />
+              {schoolIdUnlocked && (
+                <p className="mt-1 text-[11px] text-amber-800">
+                  Caution: changing the Tenant School ID disconnects this portal from existing school records unless intentional.
+                </p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">R2 Bucket Name</label>
+              <label htmlFor="settings-cutoff-time" className="block text-xs font-medium text-slate-700">
+                Attendance Cut-Off Time
+              </label>
               <input
-                type="text"
-                value={settings.r2BucketName}
-                onChange={(e) => onUpdateSettings({ ...settings, r2BucketName: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">R2 Public Domain / CDN URL</label>
-              <input
-                type="text"
-                value={settings.r2PublicBaseUrl}
-                onChange={(e) => onUpdateSettings({ ...settings, r2PublicBaseUrl: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Attendance Cut-Off Time</label>
-              <input
+                id="settings-cutoff-time"
                 type="time"
                 value={settings.cutoffTime}
                 onChange={(e) => onUpdateSettings({ ...settings, cutoffTime: e.target.value })}
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700">School GSTIN (Optional)</label>
+            <div>
+              <label htmlFor="settings-gstin" className="block text-xs font-medium text-slate-700">
+                School GSTIN (Optional)
+              </label>
               <input
+                id="settings-gstin"
                 type="text"
                 value={settings.schoolGstin}
                 onChange={(e) => onUpdateSettings({ ...settings, schoolGstin: e.target.value })}
@@ -527,20 +531,23 @@ export const CloudStorageSettings: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            <span className="text-xs text-slate-500">Active DB: {backendDisplayName}</span>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
             <button
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
             >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               {saving ? 'Saving...' : 'Save All Settings'}
             </button>
           </div>
           {savedNotice && (
-            <p className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+            <p
+              role={savedNotice.tone === 'err' ? 'alert' : 'status'}
+              aria-live="polite"
+              className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}
+            >
               {savedNotice.text}
             </p>
           )}
@@ -549,16 +556,19 @@ export const CloudStorageSettings: React.FC<Props> = ({
         <div className="lg:col-span-5 space-y-4">
           <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-3 text-xs">
             <div className="flex items-center gap-2">
-              <Cloud className="h-4 w-4 text-[#0F2942]" />
-              <h3 className="text-sm font-semibold text-[#0F2942]">Data Backup & Readiness</h3>
+              <Cloud className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">Data Backup &amp; Restore</h3>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <p className="text-slate-600">
+              Download a full backup of students, staff, fee receipts, attendance, and school notices.
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
                 onClick={onExportBackup}
                 className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
-                <Download className="h-3.5 w-3.5" />
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 Export JSON Backup
               </button>
               {canResetLocalDemo && onResetDemoData && (
@@ -585,43 +595,108 @@ export const CloudStorageSettings: React.FC<Props> = ({
                     onClick={() => setConfirmReset(true)}
                     className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 font-medium text-rose-800 hover:bg-rose-100 cursor-pointer"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     Reset Demo Data
                   </button>
                 )
               )}
             </div>
-            <div className="divide-y divide-slate-100 pt-2">
-              <div className="flex justify-between py-2">
-                <span className="text-slate-600">AWS Amplify Spec</span>
-                <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
-              </div>
-              <div className="flex justify-between py-2">
-                <span className="text-slate-600">Supabase Schema</span>
-                <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
-              </div>
-              <div className="flex justify-between py-2">
-                <span className="text-slate-600">Cloudflare R2 Presign</span>
-                <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                  {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
-                </span>
-              </div>
-              <div className="flex justify-between py-2">
-                <span className="text-slate-600">Razorpay Webhook Secret</span>
-                <span className={infra?.payments?.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                  {infra?.payments?.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
-                </span>
-              </div>
-              <div className="flex justify-between py-2">
-                <span className="text-slate-600">WhatsApp Business API</span>
-                <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                  {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
-                </span>
-              </div>
-            </div>
           </div>
         </div>
       </div>
+
+      {/* Collapsible Technical & System Diagnostics */}
+      <details className="rounded-lg border border-slate-200 bg-white px-6 py-4 text-xs">
+        <summary className="cursor-pointer font-semibold text-[#0F2942] select-none">
+          Technical &amp; System Diagnostics (Advanced)
+        </summary>
+        <div className="mt-4 space-y-6 border-t border-slate-100 pt-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+            {DB_PROVIDERS.map((p) => {
+              const active = settings.dbProvider === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onUpdateSettings({ ...settings, dbProvider: p.id as DbProviderId })}
+                  className={`flex flex-col items-start rounded-lg border p-5 text-left transition-colors cursor-pointer ${
+                    active ? 'border-[#0F2942] bg-[#0F2942]/[0.03]' : 'border-slate-200 bg-white hover:border-slate-400'
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <Database className="h-5 w-5 text-[#0F2942]" aria-hidden="true" />
+                    {active && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2942]">
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Selected
+                      </span>
+                    )}
+                  </div>
+                  <h4 className="mt-3 text-base font-semibold text-slate-900">{p.name}</h4>
+                  <p className="mt-1 text-xs font-mono text-slate-500">{p.hostingTarget}</p>
+                  <p className="mt-2.5 text-xs leading-relaxed text-slate-600">{p.description}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="settings-r2-bucket" className="block text-xs font-medium text-slate-700">R2 Bucket Name</label>
+              <input
+                id="settings-r2-bucket"
+                type="text"
+                value={settings.r2BucketName}
+                onChange={(e) => onUpdateSettings({ ...settings, r2BucketName: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="settings-r2-url" className="block text-xs font-medium text-slate-700">R2 Public Domain / CDN URL</label>
+              <input
+                id="settings-r2-url"
+                type="text"
+                value={settings.r2PublicBaseUrl}
+                onChange={(e) => onUpdateSettings({ ...settings, r2PublicBaseUrl: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100 rounded-md border border-slate-200 px-4">
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">Active Database Adapter</span>
+              <span className="font-mono text-slate-900">{backendDisplayName}</span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">AWS Amplify Spec</span>
+              <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">Supabase Schema</span>
+              <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">Cloudflare R2 Presign</span>
+              <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
+                {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
+              </span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">Razorpay Webhook Secret</span>
+              <span className={infra?.payments?.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                {infra?.payments?.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
+              </span>
+            </div>
+            <div className="flex justify-between py-2">
+              <span className="text-slate-600">WhatsApp Business API</span>
+              <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
   );
 };

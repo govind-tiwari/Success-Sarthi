@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { ModalDialog } from '../ui/ModalDialog';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import {
@@ -638,60 +639,63 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
 
             <div className="overflow-hidden rounded-lg border border-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 font-medium">Student</th>
-                    <th className="px-4 py-2.5 font-medium">Existing Score</th>
-                    <th className="px-4 py-2.5 font-medium w-32">Score (/ {Number(mkMaxScore) || 100})</th>
-                    <th className="px-4 py-2.5 font-medium w-20 text-center">Grade</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {classStudents.map((stu) => {
-                    const existing = stu.marks.find(
-                      (m) =>
-                        m.subject.toLowerCase() === activeMkSubject.toLowerCase() &&
-                        (m.examName || '').toLowerCase() === effectiveExamName.toLowerCase()
-                    );
-                    const draft = mkScores[stu.id] ?? '';
-                    const maxNum = Math.max(1, Number(mkMaxScore) || 100);
-                    const liveGrade = draft.trim() !== '' ? calculateGrade(Number(draft) || 0, maxNum) : existing?.grade || '—';
-                    return (
-                      <tr key={stu.id}>
-                        <td className="px-4 py-2.5">
-                          <p className="font-semibold text-slate-900">{stu.name}</p>
-                          <p className="font-mono text-[11px] text-slate-500">{stu.loginId} · Roll {stu.rollNo}</p>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-600">
-                          {existing ? `${existing.score}/${existing.maxScore} (${existing.grade})` : 'Not entered'}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <input
-                            type="number"
-                            min={0}
-                            max={maxNum}
-                            value={draft}
-                            onChange={(e) => setMkScores((prev) => ({ ...prev, [stu.id]: e.target.value }))}
-                            placeholder={existing ? String(existing.score) : 'Enter score'}
-                            className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
-                          />
-                        </td>
-                        <td className="px-4 py-2.5 text-center font-mono font-semibold text-[#0F2942]">
-                          {liveGrade}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">Student</th>
+                      <th className="px-4 py-2.5 font-medium">Existing Score</th>
+                      <th className="px-4 py-2.5 font-medium w-32">Score (/ {Number(mkMaxScore) || 100})</th>
+                      <th className="px-4 py-2.5 font-medium w-20 text-center">Grade</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {classStudents.map((stu) => {
+                      const existing = stu.marks.find(
+                        (m) =>
+                          m.subject.toLowerCase() === activeMkSubject.toLowerCase() &&
+                          (m.examName || '').toLowerCase() === effectiveExamName.toLowerCase()
+                      );
+                      const draft = mkScores[stu.id] ?? '';
+                      const maxNum = Math.max(1, Number(mkMaxScore) || 100);
+                      const liveGrade = draft.trim() !== '' ? calculateGrade(Number(draft) || 0, maxNum) : existing?.grade || '—';
+                      return (
+                        <tr key={stu.id}>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-slate-900">{stu.name}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{stu.loginId} · Roll {stu.rollNo}</p>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600">
+                            {existing ? `${existing.score}/${existing.maxScore} (${existing.grade})` : 'Not entered'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <input
+                              type="number"
+                              aria-label={`Marks for ${stu.name}`}
+                              min={0}
+                              max={maxNum}
+                              value={draft}
+                              onChange={(e) => setMkScores((prev) => ({ ...prev, [stu.id]: e.target.value }))}
+                              placeholder={existing ? String(existing.score) : 'Enter score'}
+                              className="w-24 rounded border border-slate-300 px-2 py-1 font-mono"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 text-center font-mono font-semibold text-[#0F2942]">
+                            {liveGrade}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {classStudents.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                          No students enrolled in {activeMkClassTag} yet.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {classStudents.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                        No students enrolled in {activeMkClassTag} yet.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -722,7 +726,7 @@ export const OperationsModule: React.FC<Props> = ({
                 {mkSubmitting ? 'Publishing…' : 'Publish & Notify Marks'}
               </button>
             </div>
-            {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
+            {feedback && <p role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback}</p>}
           </form>
         ) : (
         <>
@@ -775,30 +779,30 @@ export const OperationsModule: React.FC<Props> = ({
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
           >
             <div className={`grid grid-cols-2 gap-3 ${sectionsEnabled ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}>
-              <select value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <select aria-label="Academic item type" value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 <option value="homework">Homework</option>
                 <option value="timetable">Timetable</option>
                 <option value="exam">Exam</option>
               </select>
-              <select value={acClass} onChange={(e) => setAcClass(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <select aria-label="Target class" value={acClass} onChange={(e) => setAcClass(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 {uniqueClassNames.map((name) => (
                   <option key={name} value={name}>{name}</option>
                 ))}
               </select>
               {sectionsEnabled && (
-                <select value={acSection} onChange={(e) => setAcSection(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                <select aria-label="Target section" value={acSection} onChange={(e) => setAcSection(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                   {Array.from(new Set([...classes.filter((c) => c.name === acClass).map((c) => c.section).filter(Boolean), 'A', 'B', 'C', 'D'])).map((sec) => (
                     <option key={sec} value={sec}>Sec {sec}</option>
                   ))}
                 </select>
               )}
-              <select value={acSubject} onChange={(e) => setAcSubject(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <select aria-label="Subject" value={acSubject} onChange={(e) => setAcSubject(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 {subjectOptions.map((sub) => (
                   <option key={sub} value={sub}>{sub}</option>
                 ))}
               </select>
-              <input value={acSlot} onChange={(e) => setAcSlot(e.target.value)} placeholder="Date / Time slot" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
-              <select value={acTeacher} onChange={(e) => setAcTeacher(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <input aria-label="Date or time slot" value={acSlot} onChange={(e) => setAcSlot(e.target.value)} placeholder="Date / Time slot" className="rounded-md border border-slate-300 px-2.5 py-2 text-xs" />
+              <select aria-label="Teacher" value={acTeacher} onChange={(e) => setAcTeacher(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 {staff.map((st) => (
                   <option key={st.id} value={st.name}>{st.name}</option>
                 ))}
@@ -806,6 +810,7 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <input
+                aria-label="Homework, period, or exam title"
                 value={acTitle}
                 onChange={(e) => setAcTitle(e.target.value)}
                 placeholder="Homework task, period title, or exam name (or attach files below)..."
@@ -823,6 +828,7 @@ export const OperationsModule: React.FC<Props> = ({
               </div>
             </div>
             <textarea
+              aria-label="Homework instructions or syllabus notes"
               rows={2}
               value={acDescription}
               onChange={(e) => setAcDescription(e.target.value)}
@@ -851,19 +857,19 @@ export const OperationsModule: React.FC<Props> = ({
               }}
             />
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-emerald-700">{feedback}</span>
+              <span role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback}</span>
               <button
                 type="submit"
                 disabled={!acTitle.trim() && !acDescription.trim() && acAttachments.length === 0}
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" /> Add Item
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Item
               </button>
             </div>
           </form>
 
           {attError && (
-            <p className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
               {attError}
             </p>
           )}
@@ -927,8 +933,8 @@ export const OperationsModule: React.FC<Props> = ({
                   >
                     {ac.published ? 'Published' : 'Draft'}
                   </button>
-                  <button type="button" onClick={() => setEditingAc({ ...ac })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
-                    <Edit3 className="h-3.5 w-3.5" />
+                  <button type="button" aria-label={`Edit ${ac.title}`} onClick={() => setEditingAc({ ...ac })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   {confirmDeleteKey === delKey ? (
                     <span className="inline-flex items-center gap-1">
@@ -948,35 +954,45 @@ export const OperationsModule: React.FC<Props> = ({
                       </button>
                     </span>
                   ) : (
-                    <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
-                      <Trash2 className="h-3.5 w-3.5" />
+                    <button type="button" aria-label={`Delete ${ac.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
               </div>
             );
           })}
+          {filteredAcademics.length === 0 && (
+            <p className="p-6 text-center text-xs text-slate-500">
+              No {acKindFilter === 'all' ? 'academic' : acKindFilter} items published yet. Use the form above to add homework, timetables, or exams.
+            </p>
+          )}
         </div>
 
-        {editingAc && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Academic Item</h3>
-                <button type="button" onClick={() => setEditingAc(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
-              </div>
-              <input value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} placeholder="Title" className="w-full rounded border border-slate-300 px-3 py-1.5" />
+        <ModalDialog
+          open={Boolean(editingAc)}
+          onClose={() => setEditingAc(null)}
+          title="Edit Academic Item"
+          showCloseButton
+          closeButtonLabel="Close"
+          maxWidthClass="max-w-lg"
+          panelClassName="max-h-[90vh] w-full overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs"
+        >
+          {editingAc && (
+            <>
+              <input aria-label="Academic item title" value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} placeholder="Title" className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <div className="grid grid-cols-2 gap-2">
-                <input value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} placeholder="Class" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input aria-label="Class" value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} placeholder="Class" className="rounded border border-slate-300 px-3 py-1.5" />
                 {sectionsEnabled && (
-                  <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} placeholder="Section" className="rounded border border-slate-300 px-3 py-1.5" />
+                  <input aria-label="Section" value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} placeholder="Section" className="rounded border border-slate-300 px-3 py-1.5" />
                 )}
-                <input value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} placeholder="Subject" className="rounded border border-slate-300 px-3 py-1.5" />
-                <input value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} placeholder="Date / Slot" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input aria-label="Subject" value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} placeholder="Subject" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input aria-label="Date or slot" value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} placeholder="Date / Slot" className="rounded border border-slate-300 px-3 py-1.5" />
                 <input type="date" value={editingAc.dueDate || ''} onChange={(e) => setEditingAc({ ...editingAc, dueDate: e.target.value || undefined })} aria-label="Due Date" className="rounded border border-slate-300 px-3 py-1.5" />
-                <input value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} placeholder="Teacher Name" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input aria-label="Teacher name" value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} placeholder="Teacher Name" className="rounded border border-slate-300 px-3 py-1.5" />
               </div>
               <textarea
+                aria-label="Homework instructions or description"
                 rows={3}
                 value={editingAc.description || ''}
                 onChange={(e) => setEditingAc({ ...editingAc, description: e.target.value || undefined })}
@@ -1027,9 +1043,9 @@ export const OperationsModule: React.FC<Props> = ({
                   Save
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </ModalDialog>
         </>
         )}
       </div>
@@ -1138,19 +1154,19 @@ export const OperationsModule: React.FC<Props> = ({
           className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-            <input required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <select value={effectiveNtAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
+            <input aria-label="Notice title" required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            <select aria-label="Notice audience" value={effectiveNtAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="everyone">Everyone (Whole School)</option>
               <option value="class">Specific Class</option>
               {sectionsEnabled && <option value="section">Specific Class-Section</option>}
               <option value="student">Single Student (Direct)</option>
             </select>
-            <select value={ntChannel} onChange={(e) => setNtChannel(e.target.value as NoticeRecord['channel'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
+            <select aria-label="Delivery channel" value={ntChannel} onChange={(e) => setNtChannel(e.target.value as NoticeRecord['channel'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="both">Portal Push + WhatsApp</option>
               <option value="portal_push">Portal Push Only</option>
               <option value="whatsapp">WhatsApp Template</option>
             </select>
-            <select value={ntStatus} onChange={(e) => setNtStatus(e.target.value as NoticeRecord['status'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
+            <select aria-label="Delivery timing" value={ntStatus} onChange={(e) => setNtStatus(e.target.value as NoticeRecord['status'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="sent">Send Now</option>
               <option value="scheduled">Schedule</option>
             </select>
@@ -1249,11 +1265,11 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
           )}
 
-          <textarea rows={2} required value={ntBody} onChange={(e) => setNtBody(e.target.value)} placeholder="Notice body..." className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+          <textarea aria-label="Notice body" rows={2} required value={ntBody} onChange={(e) => setNtBody(e.target.value)} placeholder="Notice body..." className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
           <div className="flex items-center justify-between">
-            <span className="text-xs text-emerald-700">{feedback || 'Respects WhatsApp opt-in consent log.'}</span>
+            <span role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback || 'Respects WhatsApp opt-in consent log.'}</span>
             <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              <Send className="h-3.5 w-3.5" /> Save Notice
+              <Send className="h-3.5 w-3.5" aria-hidden="true" /> Save Notice
             </button>
           </div>
         </form>
@@ -1281,8 +1297,8 @@ export const OperationsModule: React.FC<Props> = ({
                   >
                     {n.status}
                   </button>
-                  <button type="button" onClick={() => setEditingNt({ ...n })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
-                    <Edit3 className="h-3.5 w-3.5" />
+                  <button type="button" aria-label={`Edit notice ${n.title}`} onClick={() => setEditingNt({ ...n })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   {confirmDeleteKey === delKey ? (
                     <span className="inline-flex items-center gap-1">
@@ -1300,25 +1316,34 @@ export const OperationsModule: React.FC<Props> = ({
                       <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
                     </span>
                   ) : (
-                    <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
-                      <Trash2 className="h-3.5 w-3.5" />
+                    <button type="button" aria-label={`Delete notice ${n.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
               </div>
             );
           })}
+          {notices.length === 0 && (
+            <p className="p-6 text-center text-xs text-slate-500">
+              No school notices published yet. Create an announcement above to notify parents and staff.
+            </p>
+          )}
         </div>
 
-        {editingNt && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Notice</h3>
-                <button type="button" onClick={() => setEditingNt(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
-              </div>
-              <input value={editingNt.title} onChange={(e) => setEditingNt({ ...editingNt, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
-              <textarea rows={3} value={editingNt.body} onChange={(e) => setEditingNt({ ...editingNt, body: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+        <ModalDialog
+          open={Boolean(editingNt)}
+          onClose={() => setEditingNt(null)}
+          title="Edit Notice"
+          showCloseButton
+          closeButtonLabel="Close"
+          maxWidthClass="max-w-md"
+          panelClassName="w-full rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs"
+        >
+          {editingNt && (
+            <>
+              <input aria-label="Notice title" value={editingNt.title} onChange={(e) => setEditingNt({ ...editingNt, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <textarea aria-label="Notice body" rows={3} value={editingNt.body} onChange={(e) => setEditingNt({ ...editingNt, body: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditingNt(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
                 <button
@@ -1333,9 +1358,9 @@ export const OperationsModule: React.FC<Props> = ({
                   Save Notice
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </ModalDialog>
       </div>
     );
   }
@@ -1373,7 +1398,7 @@ export const OperationsModule: React.FC<Props> = ({
               }}
               className="rounded-lg border border-slate-200 bg-white p-4 grid grid-cols-2 gap-2 sm:grid-cols-6 text-xs"
             >
-              <select value={invKind} onChange={(e) => setInvKind(e.target.value as InventoryItem['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
+              <select aria-label="Item category" value={invKind} onChange={(e) => setInvKind(e.target.value as InventoryItem['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
                 <option value="book_set">Book Set</option>
                 <option value="book">Book</option>
                 <option value="stationery">Stationery</option>
@@ -1381,11 +1406,11 @@ export const OperationsModule: React.FC<Props> = ({
                 <option value="library_book">Library Book</option>
                 <option value="asset">Lab/Asset</option>
               </select>
-              <input required value={invSku} onChange={(e) => setInvSku(e.target.value)} placeholder="SKU" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
-              <input required value={invTitle} onChange={(e) => setInvTitle(e.target.value)} placeholder="Item title" className="col-span-2 rounded border border-slate-300 px-2 py-1.5" />
-              <input type="number" min={0} value={invPrice} onChange={(e) => setInvPrice(e.target.value)} placeholder="Price ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              <input aria-label="Item SKU" required value={invSku} onChange={(e) => setInvSku(e.target.value)} placeholder="SKU" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              <input aria-label="Item title" required value={invTitle} onChange={(e) => setInvTitle(e.target.value)} placeholder="Item title" className="col-span-2 rounded border border-slate-300 px-2 py-1.5" />
+              <input aria-label="Item price in rupees" type="number" min={0} value={invPrice} onChange={(e) => setInvPrice(e.target.value)} placeholder="Price ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
               <div className="flex gap-1">
-                <input type="number" min={0} value={invStock} onChange={(e) => setInvStock(e.target.value)} placeholder="Qty" className="w-16 rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <input aria-label="Stock quantity" type="number" min={0} value={invStock} onChange={(e) => setInvStock(e.target.value)} placeholder="Qty" className="w-16 rounded border border-slate-300 px-2 py-1.5 font-mono" />
                 <button type="submit" className="flex-1 rounded bg-[#0F2942] px-2 py-1.5 text-white cursor-pointer">Add</button>
               </div>
             </form>
@@ -1420,9 +1445,9 @@ export const OperationsModule: React.FC<Props> = ({
                             )}
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                            <button type="button" onClick={() => onUpdateInventory({ ...it, stock: Math.max(0, it.stock - 1) })} className="px-1.5 text-slate-500 hover:text-slate-900 cursor-pointer">−</button>
+                            <button type="button" aria-label={`Decrease stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: Math.max(0, it.stock - 1) })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">−</button>
                             <span className="px-1">{it.stock}</span>
-                            <button type="button" onClick={() => onUpdateInventory({ ...it, stock: it.stock + 1 })} className="px-1.5 text-slate-500 hover:text-slate-900 cursor-pointer">+</button>
+                            <button type="button" aria-label={`Increase stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: it.stock + 1 })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">+</button>
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{it.price.toLocaleString('en-IN')}</td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
@@ -1449,8 +1474,8 @@ export const OperationsModule: React.FC<Props> = ({
                                   </button>
                                 )
                               )}
-                              <button type="button" onClick={() => setEditingInv({ ...it })} className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
-                                <Edit3 className="h-3.5 w-3.5" />
+                              <button type="button" aria-label={`Edit ${it.title}`} onClick={() => setEditingInv({ ...it })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                               {confirmDeleteKey === delKey ? (
                                 <span className="inline-flex items-center gap-1">
@@ -1468,8 +1493,8 @@ export const OperationsModule: React.FC<Props> = ({
                                   <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
                                 </span>
                               ) : (
-                                <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
-                                  <Trash2 className="h-3.5 w-3.5" />
+                                <button type="button" aria-label={`Delete ${it.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
@@ -1477,15 +1502,22 @@ export const OperationsModule: React.FC<Props> = ({
                         </tr>
                       );
                     })}
+                    {inventory.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                          No books, uniforms, or inventory assets recorded yet. Add your first item above.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
               {issueBookId && (
                 <div className="border-t border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center gap-2 text-xs">
-                  <select value={issueStudentName} onChange={(e) => setIssueStudentName(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
+                  <select aria-label="Select student to issue book" value={issueStudentName} onChange={(e) => setIssueStudentName(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
                     {students.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
                   </select>
-                  <input type="date" value={issueDueDate} onChange={(e) => setIssueDueDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
+                  <input aria-label="Book return due date" type="date" value={issueDueDate} onChange={(e) => setIssueDueDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
                   <button
                     type="button"
                     onClick={() => {
@@ -1523,15 +1555,16 @@ export const OperationsModule: React.FC<Props> = ({
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
+                        aria-label={`Edit event ${h.title}`}
                         onClick={() => {
                           setEditingHolId(h.id);
                           setHolTitle(h.title);
                           setHolDate(h.date);
                           setHolKind(h.kind);
                         }}
-                        className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       >
-                        <Edit3 className="h-3.5 w-3.5" />
+                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                       {confirmDeleteKey === delKey ? (
                         <button
@@ -1545,14 +1578,17 @@ export const OperationsModule: React.FC<Props> = ({
                           Del
                         </button>
                       ) : (
-                        <button type="button" onClick={() => setConfirmDeleteKey(delKey)} className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
-                          <Trash2 className="h-3.5 w-3.5" />
+                        <button type="button" aria-label={`Delete event ${h.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>
                   </div>
                 );
               })}
+              {holidays.length === 0 && (
+                <p className="py-4 text-center text-slate-500">No holidays or school events scheduled yet.</p>
+              )}
             </div>
             <form
               onSubmit={(e) => {
@@ -1570,10 +1606,10 @@ export const OperationsModule: React.FC<Props> = ({
               className="border-t border-slate-200 pt-3 space-y-2 text-xs"
             >
               <p className="font-semibold text-[#0F2942]">{editingHolId ? 'Edit Event' : 'Add Holiday / Event'}</p>
-              <input required value={holTitle} onChange={(e) => setHolTitle(e.target.value)} placeholder="Title" className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
+              <input aria-label="Event or holiday title" required value={holTitle} onChange={(e) => setHolTitle(e.target.value)} placeholder="Title" className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
               <div className="flex gap-2">
-                <input required type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1.5" />
-                <select value={holKind} onChange={(e) => setHolKind(e.target.value as HolidayEvent['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
+                <input aria-label="Event date" required type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1.5" />
+                <select aria-label="Event category" value={holKind} onChange={(e) => setHolKind(e.target.value as HolidayEvent['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
                   <option value="holiday">Holiday</option>
                   <option value="exam">Exam</option>
                   <option value="event">Event</option>
@@ -1593,19 +1629,23 @@ export const OperationsModule: React.FC<Props> = ({
           </div>
         </div>
 
-        {editingInv && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
-              <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Inventory Item</h3>
-                <button type="button" onClick={() => setEditingInv(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
-              </div>
-              <input value={editingInv.title} onChange={(e) => setEditingInv({ ...editingInv, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+        <ModalDialog
+          open={Boolean(editingInv)}
+          onClose={() => setEditingInv(null)}
+          title="Edit Inventory Item"
+          showCloseButton
+          closeButtonLabel="Close"
+          maxWidthClass="max-w-md"
+          panelClassName="w-full rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs"
+        >
+          {editingInv && (
+            <>
+              <input aria-label="Item title" value={editingInv.title} onChange={(e) => setEditingInv({ ...editingInv, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <div className="grid grid-cols-2 gap-2">
-                <input value={editingInv.sku} onChange={(e) => setEditingInv({ ...editingInv, sku: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
-                <input value={editingInv.classTag} onChange={(e) => setEditingInv({ ...editingInv, classTag: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
-                <input type="number" value={editingInv.price} onChange={(e) => setEditingInv({ ...editingInv, price: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
-                <input type="number" value={editingInv.stock} onChange={(e) => setEditingInv({ ...editingInv, stock: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <input aria-label="Item SKU" value={editingInv.sku} onChange={(e) => setEditingInv({ ...editingInv, sku: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <input aria-label="Class tag" value={editingInv.classTag} onChange={(e) => setEditingInv({ ...editingInv, classTag: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input aria-label="Price" type="number" value={editingInv.price} onChange={(e) => setEditingInv({ ...editingInv, price: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <input aria-label="Stock quantity" type="number" value={editingInv.stock} onChange={(e) => setEditingInv({ ...editingInv, stock: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditingInv(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
@@ -1621,9 +1661,9 @@ export const OperationsModule: React.FC<Props> = ({
                   Save Item
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+            </>
+          )}
+        </ModalDialog>
       </div>
     );
   }
@@ -1636,8 +1676,9 @@ export const OperationsModule: React.FC<Props> = ({
           <p className="mt-1 text-sm text-slate-600">Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes.</p>
         </div>
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
           <input
+            aria-label="Search audit log"
             value={auditSearch}
             onChange={(e) => setAuditSearch(e.target.value)}
             placeholder="Search action, actor, ID..."
@@ -1662,13 +1703,13 @@ export const OperationsModule: React.FC<Props> = ({
               disabled={adminLoading}
               className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`h-3 w-3 ${adminLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3 w-3 ${adminLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
               Refresh
             </button>
           )}
         </div>
         {adminStatusMsg && (
-          <div className="border-b border-slate-200 bg-slate-50 px-5 py-2 text-[11px] text-[#0F2942]">
+          <div role="status" aria-live="polite" className="border-b border-slate-200 bg-slate-50 px-5 py-2 text-[11px] text-[#0F2942]">
             {adminStatusMsg}
           </div>
         )}
@@ -1704,6 +1745,7 @@ export const OperationsModule: React.FC<Props> = ({
                       <td className="px-4 py-2.5">
                         {isOwner && !locked && remoteUsers ? (
                           <select
+                            aria-label={`Assign role for ${u.displayName}`}
                             value={normalizeRole(u.role) || 'parent'}
                             onChange={(e) =>
                               void handleUpdateUserAccess(u.id, { role: e.target.value as AssignableRole })
@@ -1723,6 +1765,7 @@ export const OperationsModule: React.FC<Props> = ({
                       <td className="px-4 py-2.5">
                         {isOwner && !locked && remoteUsers ? (
                           <select
+                            aria-label={`Approval status for ${u.displayName}`}
                             value={u.approvalStatus || 'pending_review'}
                             onChange={(e) =>
                               void handleUpdateUserAccess(u.id, {
@@ -1848,12 +1891,21 @@ export const OperationsModule: React.FC<Props> = ({
                   <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">{a.createdAt}</td>
                   <td className="px-4 py-2.5 font-medium">{a.actorName} <span className="text-slate-400">· {a.actorRole}</span></td>
                   <td className="px-4 py-2.5 font-mono text-[11px] text-[#0F2942]">
-                    <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3" />{a.action}</span>
+                    <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3" aria-hidden="true" />{a.action}</span>
                   </td>
                   <td className="px-4 py-2.5 font-mono text-[11px]">{a.entityType}:{a.entityId}</td>
                   <td className="px-4 py-2.5 text-slate-700">{a.reason}</td>
                 </tr>
               ))}
+              {filteredAudit.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
+                    {auditSearch.trim()
+                      ? `No audit log entries match "${auditSearch.trim()}".`
+                      : 'No audit log entries recorded yet.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

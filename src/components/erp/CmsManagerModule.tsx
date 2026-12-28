@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { SafeImage } from '../SafeImage';
 import { PublicWebsite } from '../PublicWebsite';
+import { ModalDialog } from '../ui/ModalDialog';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { isOwnerRole, normalizeRole } from '../../lib/auth/permissions';
 import { DEFAULT_WEBSITE_CONFIG } from '../../lib/seedData';
@@ -269,7 +270,7 @@ export const CmsManagerModule: React.FC<Props> = ({
       setMsg({
         tone: 'ok',
         text: r2Key
-          ? `Published "${newItem.title}" with Cloudflare R2 asset (${r2Key}).`
+          ? `Published "${newItem.title}" with attached media.`
           : `Published "${newItem.title}" to ${section}.`,
       });
       setTitle('');
@@ -432,6 +433,7 @@ export const CmsManagerModule: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
               <input
                 type="text"
+                aria-label="Optional release note"
                 value={publishNote}
                 onChange={(e) => setPublishNote(e.target.value)}
                 placeholder="Optional release note (e.g., Added admissions CTA & updated notice order)..."
@@ -443,13 +445,17 @@ export const CmsManagerModule: React.FC<Props> = ({
                 onClick={() => void handlePublish()}
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
               >
-                {builderAction === 'publish' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Rocket className="h-3.5 w-3.5" />}
+                {builderAction === 'publish' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Rocket className="h-3.5 w-3.5" aria-hidden="true" />}
                 Publish Changes
               </button>
             </div>
 
             {builderMsg && (
-              <p className={`text-xs font-medium ${builderMsg.tone === 'err' ? 'text-rose-700' : 'text-emerald-700'}`}>
+              <p
+                role={builderMsg.tone === 'err' ? 'alert' : 'status'}
+                aria-live="polite"
+                className={`text-xs font-medium ${builderMsg.tone === 'err' ? 'text-rose-700' : 'text-emerald-700'}`}
+              >
                 {builderMsg.text}
               </p>
             )}
@@ -460,8 +466,9 @@ export const CmsManagerModule: React.FC<Props> = ({
             <h3 className="text-sm font-semibold text-[#0F2942]">Site-Wide Highlights, Theme Colors &amp; Footer</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-600">NFC Highlight Label</label>
+                <label htmlFor="cms-nfc-label" className="block font-medium text-slate-600">NFC Highlight Label</label>
                 <input
+                  id="cms-nfc-label"
                   value={draftConfig.nfcLabel || ''}
                   onChange={(e) => setDraftConfig((prev) => ({ ...prev, nfcLabel: e.target.value }))}
                   placeholder="Attendance System"
@@ -469,8 +476,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600">NFC Highlight Value</label>
+                <label htmlFor="cms-nfc-title" className="block font-medium text-slate-600">NFC Highlight Value</label>
                 <input
+                  id="cms-nfc-title"
                   value={draftConfig.nfcTitle || ''}
                   onChange={(e) => setDraftConfig((prev) => ({ ...prev, nfcTitle: e.target.value }))}
                   placeholder="13.56 MHz"
@@ -478,8 +486,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600">NFC Highlight Subtitle</label>
+                <label htmlFor="cms-nfc-subtitle" className="block font-medium text-slate-600">NFC Highlight Subtitle</label>
                 <input
+                  id="cms-nfc-subtitle"
                   value={draftConfig.nfcSubtitle || ''}
                   onChange={(e) => setDraftConfig((prev) => ({ ...prev, nfcSubtitle: e.target.value }))}
                   placeholder="NTAG213 tap confirmation < 2s"
@@ -487,18 +496,20 @@ export const CmsManagerModule: React.FC<Props> = ({
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-600">Footer Tagline / Attribution</label>
+                <label htmlFor="cms-footer-text" className="block font-medium text-slate-600">Footer Tagline / Attribution</label>
                 <input
+                  id="cms-footer-text"
                   value={draftConfig.footerText || ''}
                   onChange={(e) => setDraftConfig((prev) => ({ ...prev, footerText: e.target.value }))}
-                  placeholder="Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase"
+                  placeholder="Official School Portal"
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block font-medium text-slate-600">Primary Color</label>
+                  <label htmlFor="cms-primary-color" className="block font-medium text-slate-600">Primary Color</label>
                   <input
+                    id="cms-primary-color"
                     type="color"
                     value={draftConfig.primaryColor || '#0F2942'}
                     onChange={(e) => setDraftConfig((prev) => ({ ...prev, primaryColor: e.target.value }))}
@@ -506,8 +517,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-600">Accent Color</label>
+                  <label htmlFor="cms-accent-color" className="block font-medium text-slate-600">Accent Color</label>
                   <input
+                    id="cms-accent-color"
                     type="color"
                     value={draftConfig.accentColor || '#C99A32'}
                     onChange={(e) => setDraftConfig((prev) => ({ ...prev, accentColor: e.target.value }))}
@@ -555,7 +567,6 @@ export const CmsManagerModule: React.FC<Props> = ({
                           #{idx + 1}
                         </span>
                         <span className="truncate text-xs font-semibold text-[#0F2942]">{sec.label}</span>
-                        <span className="font-mono text-[10px] text-slate-400">({sec.id})</span>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -564,18 +575,18 @@ export const CmsManagerModule: React.FC<Props> = ({
                           onClick={() => moveSectionByStep(sec.id, -1)}
                           disabled={idx === 0}
                           aria-label={`Move ${sec.label} up`}
-                          className="rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
+                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
                         >
-                          <ArrowUp className="h-3.5 w-3.5" />
+                          <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           onClick={() => moveSectionByStep(sec.id, 1)}
                           disabled={idx === sortedSections.length - 1}
                           aria-label={`Move ${sec.label} down`}
-                          className="rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
+                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
                         >
-                          <ArrowDown className="h-3.5 w-3.5" />
+                          <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -586,11 +597,12 @@ export const CmsManagerModule: React.FC<Props> = ({
                               : 'border-slate-300 bg-white text-slate-500'
                           }`}
                         >
-                          {sec.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                          {sec.enabled ? <Eye className="h-3 w-3" aria-hidden="true" /> : <EyeOff className="h-3 w-3" aria-hidden="true" />}
                           {sec.enabled ? 'Enabled' : 'Hidden'}
                         </button>
                         <button
                           type="button"
+                          aria-expanded={isExpanded}
                           onClick={() => setExpandedSectionId(isExpanded ? null : sec.id)}
                           className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                         >
@@ -752,6 +764,7 @@ export const CmsManagerModule: React.FC<Props> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <input
                 type="text"
+                aria-label="Entry headline or title"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -760,6 +773,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               />
               <input
                 type="text"
+                aria-label="Entry category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="Category (e.g., Facilities)"
@@ -767,6 +781,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               />
             </div>
             <textarea
+              aria-label="Entry description or notice text"
               rows={2}
               value={subtitle}
               onChange={(e) => setSubtitle(e.target.value)}
@@ -818,7 +833,11 @@ export const CmsManagerModule: React.FC<Props> = ({
               </button>
             </div>
             {msg && (
-              <p className={`text-xs ${msg.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}>
+              <p
+                role={msg.tone === 'err' ? 'alert' : 'status'}
+                aria-live="polite"
+                className={`text-xs ${msg.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}
+              >
                 {msg.text}
               </p>
             )}
@@ -845,7 +864,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     <p className="text-xs text-slate-500">
                       #{idx + 1} · {item.category} · {item.visible ? 'Visible' : 'Hidden'}
                       {item.section === 'gallery' ? (item.consentVerified ? ' · Consent OK' : ' · Consent Pending') : ''}
-                      {item.r2Key ? ` · R2: ${item.r2Key}` : ''}
+                      {item.r2Key ? ' · Media attached' : ''}
                     </p>
                     <p className="mt-0.5 truncate text-sm font-semibold text-[#0F2942]">{item.title}</p>
                     <p className="mt-0.5 truncate text-xs text-slate-600">{item.subtitle}</p>
@@ -856,19 +875,19 @@ export const CmsManagerModule: React.FC<Props> = ({
                     type="button"
                     onClick={() => reorder(item.id, -1)}
                     disabled={idx === 0}
-                    className="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-                    aria-label="Move up"
+                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                    aria-label={`Move ${item.title} up`}
                   >
-                    <ArrowUp className="h-4 w-4" />
+                    <ArrowUp className="h-4 w-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => reorder(item.id, 1)}
                     disabled={idx === filtered.length - 1}
-                    className="rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-                    aria-label="Move down"
+                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                    aria-label={`Move ${item.title} down`}
                   >
-                    <ArrowDown className="h-4 w-4" />
+                    <ArrowDown className="h-4 w-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -878,26 +897,26 @@ export const CmsManagerModule: React.FC<Props> = ({
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-slate-100 text-slate-600 border border-slate-200'
                     }`}
-                    aria-label="Toggle visibility"
+                    aria-label={`Toggle visibility for ${item.title}`}
                   >
                     {item.visible ? 'Enabled' : 'Disabled'}
                   </button>
                   <button
                     type="button"
                     onClick={() => duplicateItem(item)}
-                    className="rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                    aria-label="Duplicate entry"
+                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    aria-label={`Duplicate ${item.title}`}
                     title="Duplicate Item"
                   >
-                    <Copy className="h-4 w-4" />
+                    <Copy className="h-4 w-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditing({ ...item })}
-                    className="rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                    aria-label="Edit entry"
+                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    aria-label={`Edit ${item.title}`}
                   >
-                    <Edit3 className="h-4 w-4" />
+                    <Edit3 className="h-4 w-4" aria-hidden="true" />
                   </button>
                   {confirmDeleteId === item.id ? (
                     <span className="inline-flex items-center gap-1 pl-1">
@@ -917,10 +936,10 @@ export const CmsManagerModule: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(item.id)}
-                      className="rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      aria-label="Delete entry"
+                      className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      aria-label={`Delete ${item.title}`}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -934,37 +953,40 @@ export const CmsManagerModule: React.FC<Props> = ({
       )}
 
       {/* Edit CMS Item Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="font-display text-lg font-semibold text-[#0F2942] capitalize">
-                Edit {editing.section} Entry
-              </h3>
-              <button type="button" onClick={() => setEditing(null)} className="rounded p-1 hover:bg-slate-100 cursor-pointer">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      <ModalDialog
+        open={Boolean(editing)}
+        onClose={() => setEditing(null)}
+        title={editing ? `Edit ${editing.section.charAt(0).toUpperCase() + editing.section.slice(1)} Entry` : undefined}
+        showCloseButton
+        closeButtonLabel="Close edit entry dialog"
+        maxWidthClass="max-w-lg"
+        panelClassName="max-h-[90vh] w-full overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-4"
+      >
+        {editing && (
+          <>
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-600">Title</label>
+                <label htmlFor="cms-edit-title" className="block font-medium text-slate-600">Title</label>
                 <input
+                  id="cms-edit-title"
                   value={editing.title}
                   onChange={(e) => setEditing({ ...editing, title: e.target.value })}
                   className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600">Category</label>
+                <label htmlFor="cms-edit-category" className="block font-medium text-slate-600">Category</label>
                 <input
+                  id="cms-edit-category"
                   value={editing.category}
                   onChange={(e) => setEditing({ ...editing, category: e.target.value })}
                   className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-600">Description / Body</label>
+                <label htmlFor="cms-edit-subtitle" className="block font-medium text-slate-600">Description / Body</label>
                 <textarea
+                  id="cms-edit-subtitle"
                   rows={3}
                   value={editing.subtitle}
                   onChange={(e) => setEditing({ ...editing, subtitle: e.target.value })}
@@ -1011,8 +1033,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                 }}
               />
               <div>
-                <label className="block font-medium text-slate-600">Media URL (Direct override)</label>
+                <label htmlFor="cms-edit-media-url" className="block font-medium text-slate-600">Media URL (Direct override)</label>
                 <input
+                  id="cms-edit-media-url"
                   value={editing.mediaUrl}
                   onChange={(e) => setEditing({ ...editing, mediaUrl: e.target.value })}
                   placeholder="https://..."
@@ -1038,49 +1061,59 @@ export const CmsManagerModule: React.FC<Props> = ({
                 onClick={() => void handleSaveEdit()}
                 className="inline-flex items-center gap-1.5 rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-60 cursor-pointer"
               >
-                {isSavingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {isSavingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                 {isSavingEdit ? 'Saving...' : 'Save Changes'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
 
       {/* Live Website Draft Preview Modal */}
-      {previewOpen && settings && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-slate-900/75 p-4">
-          <div className="mx-auto flex w-full max-w-[1260px] items-center justify-between rounded-t-xl border-b border-slate-200 bg-white px-5 py-3">
-            <div>
-              <p className="text-sm font-semibold text-[#0F2942]">Live Website Draft Preview</p>
-              <p className="text-[11px] text-slate-500">
-                Previewing unsaved / draft configuration before publishing.
-              </p>
+      <ModalDialog
+        open={Boolean(previewOpen && settings)}
+        onClose={() => setPreviewOpen(false)}
+        titleId="cms-preview-title"
+        maxWidthClass="max-w-[1260px]"
+        overlayClassName="fixed inset-0 z-50 flex flex-col items-center bg-slate-900/75 p-4"
+        panelClassName="flex flex-col flex-1 w-full overflow-hidden rounded-xl bg-[#F8F9FA] shadow-2xl"
+      >
+        {settings && (
+          <>
+            <div className="flex w-full items-center justify-between border-b border-slate-200 bg-white px-5 py-3">
+              <div>
+                <p id="cms-preview-title" className="text-sm font-semibold text-[#0F2942]">Live Website Draft Preview</p>
+                <p className="text-[11px] text-slate-500">
+                  Previewing unsaved / draft configuration before publishing.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(false)}
+                aria-label="Close website draft preview"
+                className="inline-flex min-h-7 items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+                Close Preview
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setPreviewOpen(false)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-              Close Preview
-            </button>
-          </div>
-          <div className="mx-auto flex-1 w-full max-w-[1260px] overflow-y-auto rounded-b-xl bg-[#F8F9FA] shadow-2xl">
-            <PublicWebsite
-              content={items}
-              settings={settings}
-              classes={classes}
-              activeDbProvider={settings.dbProvider}
-              toppers={toppers}
-              studentCount={studentCount}
-              classCount={classCount}
-              websiteConfigOverride={draftConfig}
-              onOpenPortal={() => setPreviewOpen(false)}
-              onAdmissionCreated={() => {}}
-            />
-          </div>
-        </div>
-      )}
+            <div className="flex-1 overflow-y-auto bg-[#F8F9FA]">
+              <PublicWebsite
+                content={items}
+                settings={settings}
+                classes={classes}
+                activeDbProvider={settings.dbProvider}
+                toppers={toppers}
+                studentCount={studentCount}
+                classCount={classCount}
+                websiteConfigOverride={draftConfig}
+                onOpenPortal={() => setPreviewOpen(false)}
+                onAdmissionCreated={() => {}}
+              />
+            </div>
+          </>
+        )}
+      </ModalDialog>
     </div>
   );
 };

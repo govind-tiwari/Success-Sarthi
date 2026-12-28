@@ -71,6 +71,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const bellRef = useRef<HTMLButtonElement | null>(null);
 
   const getHeaders = useCallback(async () => {
     if (authMode === 'student') {
@@ -169,7 +170,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schoolId, authMode]);
 
-  // Close popover when clicking outside
+  // Close popover when clicking outside or pressing Escape
   useEffect(() => {
     if (!open) return;
     const onMouseDown = (e: MouseEvent) => {
@@ -177,8 +178,19 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+        bellRef.current?.focus();
+      }
+    };
     document.addEventListener('mousedown', onMouseDown);
-    return () => document.removeEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [open]);
 
   const handleEnableBrowserPush = async () => {
@@ -197,7 +209,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     } else if (res.status === 'permission_denied') {
       setPushFeedback('Notifications blocked in browser settings. Enable them for instant alerts.');
     } else if (res.status === 'unconfigured_vapid') {
-      setPushFeedback('Browser push awaits NEXT_PUBLIC_FIREBASE_VAPID_KEY configuration.');
+      setPushFeedback('Browser push notifications are not yet enabled for this school.');
     } else if (res.error) {
       setPushFeedback(res.error);
     }
@@ -246,17 +258,20 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   return (
     <div ref={panelRef} className="relative no-print print:hidden">
       <button
+        ref={bellRef}
         type="button"
         onClick={() => {
           const next = !open;
           setOpen(next);
           if (next) void fetchList({ reset: true });
         }}
+        aria-expanded={open}
+        aria-haspopup="dialog"
         aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
         data-testid="notification-bell-button"
         className="relative inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer"
       >
-        <Bell className="h-4 w-4" />
+        <Bell className="h-4 w-4" aria-hidden="true" />
         {unreadCount > 0 && (
           <span className="absolute -right-1.5 -top-1.5 flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white">
             {unreadCount > 99 ? '99+' : unreadCount}
@@ -268,7 +283,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         <div
           role="dialog"
           aria-label="Notification Center"
-          className="absolute right-0 top-11 z-50 w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+          className="fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <div>
@@ -282,27 +297,33 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleMarkAllRead()}
+                  aria-label="Mark all notifications as read"
                   title="Mark all as read"
-                  className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
                 >
-                  <CheckCheck className="h-4 w-4" />
+                  <CheckCheck className="h-4 w-4" aria-hidden="true" />
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => void fetchList({ reset: true })}
+                aria-label="Refresh notifications"
                 title="Refresh"
-                className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
               >
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setOpen(false);
+                  bellRef.current?.focus();
+                }}
+                aria-label="Close notifications"
                 title="Close"
-                className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -312,7 +333,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
               {pushState === 'permission_default' ? (
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5">
-                    <BellRing className="h-3.5 w-3.5 text-[#0F2942]" />
+                    <BellRing className="h-3.5 w-3.5 text-[#0F2942]" aria-hidden="true" />
                     Get instant browser alerts
                   </span>
                   <button
@@ -325,7 +346,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   </button>
                 </div>
               ) : (
-                <p>{pushFeedback}</p>
+                <p role="status" aria-live="polite">{pushFeedback}</p>
               )}
             </div>
           )}
@@ -354,7 +375,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           </div>
 
           {error && (
-            <div className="m-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <div role="alert" className="m-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
               {error}
             </div>
           )}

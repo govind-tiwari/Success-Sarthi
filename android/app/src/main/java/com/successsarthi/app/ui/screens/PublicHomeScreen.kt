@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,12 +26,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Phone
@@ -58,14 +60,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,7 +83,6 @@ import com.successsarthi.app.data.model.WebsiteSectionConfig
 import com.successsarthi.app.data.model.defaultWebsiteConfig
 import com.successsarthi.app.data.model.defaultWebsiteSections
 import com.successsarthi.app.ui.components.BrandCrest
-import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
@@ -122,6 +127,7 @@ private val DEFAULT_WINGS = listOf(
 
 private val TARGET_CLASSES = listOf("Nursery", "Grade 1", "Grade 3", "Grade 5", "Grade 8", "Grade 10")
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun PublicHomeScreen(
     state: SarthiUiState,
@@ -141,6 +147,7 @@ fun PublicHomeScreen(
 ) {
     val vm = rememberSarthiViewModel()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) {
         vm?.ensureConnectivityObserver(context.applicationContext)
     }
@@ -228,8 +235,8 @@ fun PublicHomeScreen(
                                         color = SarthiColors.Navy,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    EnvironmentBadge(isProduction = state.envConfig.isProduction)
                                 }
                                 Text(
                                     text = "Session ${branding.academicSession ?: "2026–27"} · Portal & Campus",
@@ -293,7 +300,8 @@ fun PublicHomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 680.dp)
-                        .windowInsetsPadding(WindowInsets.navigationBars),
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
@@ -412,11 +420,19 @@ fun PublicHomeScreen(
                                             )
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            val rawNfcTitle = websiteConfig.nfcTitle?.ifBlank { null }
+                                            val rawNfcSubtitle = websiteConfig.nfcSubtitle?.ifBlank { null }
+                                            val friendlyTitle = if (rawNfcTitle == null || rawNfcTitle.contains("13.56", ignoreCase = true)) {
+                                                "Instant"
+                                            } else rawNfcTitle
+                                            val friendlySubtitle = if (rawNfcSubtitle == null || rawNfcSubtitle.contains("NTAG213", ignoreCase = true)) {
+                                                "Instant Smart Card Attendance"
+                                            } else rawNfcSubtitle
                                             KpiCard(
-                                                label = websiteConfig.nfcLabel?.ifBlank { null } ?: "Attendance System",
-                                                value = websiteConfig.nfcTitle?.ifBlank { null } ?: "13.56 MHz",
+                                                label = websiteConfig.nfcLabel?.ifBlank { null } ?: "Smart Attendance",
+                                                value = friendlyTitle,
                                                 accent = SarthiColors.SuccessText,
-                                                subtitle = websiteConfig.nfcSubtitle?.ifBlank { null } ?: "NTAG213 tap confirmation < 2s",
+                                                subtitle = friendlySubtitle,
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
@@ -437,7 +453,10 @@ fun PublicHomeScreen(
                                         }
                                         if (catalogItems.isNotEmpty()) {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                items(catalogItems) { item ->
+                                                items(
+                                                    items = catalogItems,
+                                                    key = { it.id.ifBlank { "${it.section}_${it.title}_${it.sortOrder}" } },
+                                                ) { item ->
                                                     CampusCatalogCard(
                                                         title = item.title,
                                                         subtitle = item.subtitle,
@@ -449,7 +468,7 @@ fun PublicHomeScreen(
                                             }
                                         } else {
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                items(DEFAULT_WINGS) { wing ->
+                                                items(DEFAULT_WINGS, key = { it.title }) { wing ->
                                                     CampusCatalogCard(
                                                         title = wing.title,
                                                         subtitle = wing.subtitle,
@@ -477,7 +496,10 @@ fun PublicHomeScreen(
                                                 Text(sec.subheading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                                             }
                                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                items(galleryItems) { item ->
+                                                items(
+                                                    items = galleryItems,
+                                                    key = { it.id.ifBlank { "${it.section}_${it.title}_${it.sortOrder}" } },
+                                                ) { item ->
                                                     CampusCatalogCard(
                                                         title = item.title,
                                                         subtitle = item.subtitle,
@@ -567,7 +589,8 @@ fun PublicHomeScreen(
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
                                                     text = sec.subheading?.ifBlank { null }
-                                                        ?: "Submitted directly to the shared ${state.providerLabel} backend.",
+                                                        ?.takeIf { !it.contains("Cloudflare R2", ignoreCase = true) }
+                                                        ?: "Enquiries are received directly by our school admissions desk.",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = SarthiColors.InkSubtle,
                                                 )
@@ -586,6 +609,11 @@ fun PublicHomeScreen(
                                                 onValueChange = { applicantName = it },
                                                 label = { Text("Student Full Name") },
                                                 singleLine = true,
+                                                keyboardOptions = KeyboardOptions(
+                                                    capitalization = KeyboardCapitalization.Words,
+                                                    imeAction = ImeAction.Next,
+                                                ),
+                                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("admission_student_name"),
@@ -598,7 +626,7 @@ fun PublicHomeScreen(
                                                     color = SarthiColors.InkMuted,
                                                 )
                                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    items(admissionClasses) { cls ->
+                                                    items(admissionClasses, key = { it }) { cls ->
                                                         FilterChip(
                                                             selected = targetClass == cls,
                                                             onClick = { targetClass = cls },
@@ -617,6 +645,11 @@ fun PublicHomeScreen(
                                                 onValueChange = { guardianName = it },
                                                 label = { Text("Parent / Guardian Name") },
                                                 singleLine = true,
+                                                keyboardOptions = KeyboardOptions(
+                                                    capitalization = KeyboardCapitalization.Words,
+                                                    imeAction = ImeAction.Next,
+                                                ),
+                                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("admission_guardian_name"),
@@ -627,7 +660,11 @@ fun PublicHomeScreen(
                                                 onValueChange = { phone = it },
                                                 label = { Text("Mobile Number") },
                                                 singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Phone,
+                                                    imeAction = ImeAction.Next,
+                                                ),
+                                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("admission_phone"),
@@ -638,7 +675,11 @@ fun PublicHomeScreen(
                                                 onValueChange = { email = it },
                                                 label = { Text("Email (optional)") },
                                                 singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Email,
+                                                    imeAction = ImeAction.Next,
+                                                ),
+                                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
 
@@ -648,6 +689,11 @@ fun PublicHomeScreen(
                                                 label = { Text("Questions or Notes (optional)") },
                                                 minLines = 2,
                                                 maxLines = 4,
+                                                keyboardOptions = KeyboardOptions(
+                                                    capitalization = KeyboardCapitalization.Sentences,
+                                                    imeAction = ImeAction.Done,
+                                                ),
+                                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
 
@@ -746,7 +792,9 @@ fun PublicHomeScreen(
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             Text(
-                                                text = sec.heading?.ifBlank { null } ?: "Campus Contact & Backend Status",
+                                                text = sec.heading?.ifBlank { null }
+                                                    ?.takeIf { !it.contains("Backend", ignoreCase = true) }
+                                                    ?: "Campus Helpdesk",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = SarthiColors.Navy,
                                             )
@@ -758,50 +806,11 @@ fun PublicHomeScreen(
                                                 modifier = Modifier.padding(vertical = 4.dp),
                                                 color = SarthiColors.Border,
                                             )
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = state.providerLabel,
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        color = SarthiColors.Navy,
-                                                    )
-                                                    Text(
-                                                        text = state.envConfig.apiBaseUrl.ifBlank { "Set -PAPP_URL for AWS Amplify prod" },
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                                        color = SarthiColors.InkSubtle,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    val h = state.healthStatus
-                                                    if (h != null) {
-                                                        Text(
-                                                            text = if (h.ok) {
-                                                                "Online · env=${h.appEnv} · backend=${h.backendProvider}"
-                                                            } else {
-                                                                "Status: ${h.error ?: "Offline"}"
-                                                            },
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = if (h.ok) SarthiColors.SuccessText else SarthiColors.WarningText,
-                                                        )
-                                                    }
-                                                }
-                                                OutlinedButton(
-                                                    onClick = onRefreshHealth,
-                                                    enabled = !state.healthLoading,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.CloudSync,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Ping")
-                                                }
-                                            }
+                                            Text(
+                                                text = "Campus Helpdesk · Mon–Sat, 8:30 AM – 3:30 PM",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SarthiColors.InkMuted,
+                                            )
                                         }
                                     }
                                 }
@@ -809,13 +818,18 @@ fun PublicHomeScreen(
 
                             "footer" -> {
                                 item(key = "section_footer") {
-                                    val footerCopy = websiteConfig.footerText?.ifBlank { null }
+                                    val rawFooter = websiteConfig.footerText?.ifBlank { null }
                                         ?: sec.subheading?.ifBlank { null }
+                                    val footerCopy = if (rawFooter != null && (rawFooter.contains("AWS", ignoreCase = true) || rawFooter.contains("Cloudflare", ignoreCase = true))) {
+                                        "${state.publicSettings.schoolName.ifBlank { stringResource(R.string.school_display_name) }} · Campus & Family Portal"
+                                    } else {
+                                        rawFooter
+                                    }
                                     if (!footerCopy.isNullOrBlank()) {
                                         Text(
                                             text = footerCopy,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = SarthiColors.InkSubtle,
+                                            color = SarthiColors.InkMuted,
                                             modifier = Modifier.padding(vertical = 4.dp),
                                         )
                                     }
@@ -847,24 +861,24 @@ private fun HeroSectionCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp),
+                .heightIn(min = 280.dp),
         ) {
             SmartSchoolImage(
                 url = heroItem?.mediaUrl,
                 contentDescription = stringResource(R.string.cd_campus_hero),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
             ) {
                 Image(
                     painter = painterResource(R.drawable.img_campus),
                     contentDescription = stringResource(R.string.cd_campus_hero),
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                 )
             }
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -877,7 +891,8 @@ private fun HeroSectionCard(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(20.dp),
+                    .fillMaxWidth()
+                    .padding(top = 56.dp, start = 20.dp, end = 20.dp, bottom = 20.dp),
             ) {
                 StatusPill(
                     text = heroItem?.category?.ifBlank { null }
@@ -885,7 +900,7 @@ private fun HeroSectionCard(
                         ?: section.badgeText?.ifBlank { null }
                         ?: "Admissions 2027–28",
                     containerColor = SarthiColors.Gold,
-                    contentColor = Color.White,
+                    contentColor = SarthiColors.NavyDeep,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -900,7 +915,7 @@ private fun HeroSectionCard(
                 Text(
                     text = heroItem?.subtitle?.ifBlank { null }
                         ?: section.subheading?.ifBlank { null }
-                        ?: "Classroom learning, NFC attendance, transparent fee billing, and family updates on one shared backend.",
+                        ?: "Classroom learning, smart card attendance, transparent fee receipts, and family updates in one place.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.88f),
                     maxLines = 3,

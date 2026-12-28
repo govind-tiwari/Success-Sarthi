@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
+import { SafeImage } from '../SafeImage';
+import { ModalDialog } from '../ui/ModalDialog';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import {
   attachUsbKeyboardWedgeListener,
@@ -204,6 +206,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
   // Edit Attendance event modal
   const [editingEvent, setEditingEvent] = useState<AttendanceEvent | null>(null);
+  const [showAllQuickTap, setShowAllQuickTap] = useState(false);
 
   useEffect(() => {
     if (!selectedReaderId && readers.length > 0) {
@@ -1121,7 +1124,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             <span className="font-mono text-[11px] text-slate-500">Last USB: {lastUsbTapCode}</span>
           )}
           {readerStatusMsg && (
-            <span className="text-[11px] font-medium text-[#0F2942]">{readerStatusMsg}</span>
+            <span role="status" aria-live="polite" className="text-[11px] font-medium text-[#0F2942]">{readerStatusMsg}</span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1176,8 +1179,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-6 space-y-4">
           <div className="flex flex-col gap-3 sm:flex-row">
             <div className="flex-1">
-              <label className="block text-xs font-medium text-slate-700">Active Reader / Phone</label>
+              <label htmlFor="nfc-active-reader" className="block text-xs font-medium text-slate-700">Active Reader / Phone</label>
               <select
+                id="nfc-active-reader"
                 value={selectedReaderId}
                 onChange={(e) => setSelectedReaderId(e.target.value)}
                 disabled={isProcessingTap}
@@ -1191,7 +1195,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               </select>
             </div>
             <div className="flex-1">
-              <label className="block text-xs font-medium text-slate-700">Tap / Enter Card UID or Code</label>
+              <label htmlFor="nfc-card-input" className="block text-xs font-medium text-slate-700">Tap / Enter Card UID or Code</label>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -1200,6 +1204,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 className="mt-1 flex gap-2"
               >
                 <input
+                  id="nfc-card-input"
                   type="text"
                   data-rfid-capture="true"
                   value={cardInput}
@@ -1213,7 +1218,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                   disabled={isProcessingTap || !cardInput.trim()}
                   className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
-                  {isProcessingTap ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Nfc className="h-3.5 w-3.5" />}
+                  {isProcessingTap ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Nfc className="h-3.5 w-3.5" aria-hidden="true" />}
                   {isProcessingTap ? 'Processing...' : 'Tap'}
                 </button>
               </form>
@@ -1221,9 +1226,20 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           </div>
 
           <div>
-            <p className="text-xs font-medium text-slate-500">Quick tap linked cards (uses UID when registered):</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500">Quick tap linked cards (uses UID when registered):</p>
+              {students.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllQuickTap((v) => !v)}
+                  className="text-xs font-medium text-[#0F2942] underline underline-offset-4 cursor-pointer"
+                >
+                  {showAllQuickTap ? 'Show fewer' : `Show all (${students.length})`}
+                </button>
+              )}
+            </div>
             <div className="mt-2 flex flex-wrap gap-2">
-              {students.map((s) => {
+              {(showAllQuickTap ? students : students.slice(0, 8)).map((s) => {
                 const tapToken = s.cardUid ? normalizeNfcUid(s.cardUid) : s.cardCode;
                 return (
                   <button
@@ -1273,6 +1289,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
           {lastFeedback && (
             <div
+              role={lastFeedback.tone === 'err' ? 'alert' : 'status'}
+              aria-live="polite"
               className={`rounded-md border p-4 text-xs space-y-1.5 ${
                 lastFeedback.tone === 'ok'
                   ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
@@ -1354,6 +1372,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#0F2942]">Manual Attendance Correction</h3>
             <div className="flex flex-wrap gap-2">
               <select
+                aria-label="Select student for manual correction"
                 value={manualStudentId}
                 onChange={(e) => setManualStudentId(e.target.value)}
                 disabled={isSavingManual}
@@ -1367,6 +1386,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               </select>
               <input
                 type="text"
+                aria-label="Reason for manual attendance correction"
                 value={manualReason}
                 onChange={(e) => setManualReason(e.target.value)}
                 disabled={isSavingManual}
@@ -1436,10 +1456,10 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         setRdrGate(r.gate);
                         setRdrKind(r.kind);
                       }}
-                      className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       aria-label={`Edit ${r.name}`}
                     >
-                      <Edit3 className="h-3.5 w-3.5" />
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     {confirmDeleteKey === delKey ? (
                       <span className="inline-flex items-center gap-1">
@@ -1472,10 +1492,10 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteKey(delKey)}
-                        className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                         aria-label={`Delete ${r.name}`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -1497,6 +1517,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             </div>
             <input
               required
+              aria-label="Reader name"
               disabled={isSavingReader}
               value={rdrName}
               onChange={(e) => setRdrName(e.target.value)}
@@ -1506,6 +1527,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <input
                 required
+                aria-label="Device code"
                 disabled={isSavingReader}
                 value={rdrCode}
                 onChange={(e) => setRdrCode(e.target.value)}
@@ -1513,6 +1535,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 className="rounded border border-slate-300 px-2.5 py-1.5 font-mono"
               />
               <input
+                aria-label="Gate location"
                 disabled={isSavingReader}
                 value={rdrGate}
                 onChange={(e) => setRdrGate(e.target.value)}
@@ -1522,6 +1545,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             </div>
             <div className="flex gap-2">
               <select
+                aria-label="Reader type"
                 disabled={isSavingReader}
                 value={rdrKind}
                 onChange={(e) => setRdrKind(e.target.value as CardReaderDevice['kind'])}
@@ -1593,10 +1617,10 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setEditingEvent({ ...evt })}
-                          className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                           aria-label={`Edit attendance entry for ${evt.personName}`}
                         >
-                          <Edit3 className="h-3.5 w-3.5" />
+                          <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         {confirmDeleteKey === delKey ? (
                           <span className="inline-flex items-center gap-1">
@@ -1628,10 +1652,10 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteKey(delKey)}
-                            className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             aria-label={`Delete attendance entry for ${evt.personName}`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -1644,27 +1668,25 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         </div>
       </div>
 
-      {editingEvent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Attendance Entry</h3>
-              <button
-                type="button"
-                onClick={() => setEditingEvent(null)}
-                className="rounded p-1 hover:bg-slate-100 cursor-pointer"
-                aria-label="Close modal"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      <ModalDialog
+        open={Boolean(editingEvent)}
+        onClose={() => setEditingEvent(null)}
+        title="Edit Attendance Entry"
+        showCloseButton
+        closeButtonLabel="Close dialog"
+        maxWidthClass="max-w-md"
+        panelClassName="w-full rounded-xl bg-white p-6 shadow-xl space-y-4"
+      >
+        {editingEvent && (
+          <>
             <div className="space-y-3 text-xs">
               <p className="font-medium text-slate-700">
                 {editingEvent.personName} · {editingEvent.cardCode}
               </p>
               <div>
-                <label className="block font-medium text-slate-600">Outcome</label>
+                <label htmlFor="edit-att-outcome" className="block font-medium text-slate-600">Outcome</label>
                 <select
+                  id="edit-att-outcome"
                   value={editingEvent.eventType}
                   onChange={(e) =>
                     setEditingEvent({
@@ -1683,8 +1705,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="block font-medium text-slate-600">Admin Note / Reason</label>
+                <label htmlFor="edit-att-reason" className="block font-medium text-slate-600">Admin Note / Reason</label>
                 <textarea
+                  id="edit-att-reason"
                   rows={2}
                   value={editingEvent.reason || ''}
                   onChange={(e) => setEditingEvent({ ...editingEvent, reason: e.target.value })}
@@ -1720,21 +1743,29 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 }}
                 className="inline-flex items-center gap-1.5 rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white disabled:opacity-60 cursor-pointer"
               >
-                {isSavingEdit && <Loader2 className="h-3 w-3 animate-spin" />}
+                {isSavingEdit && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
                 {isSavingEdit ? 'Saving...' : 'Save Entry'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
       </div>
       )}
 
       {/* ID-Card Style Confirmation Popup for NFC Taps */}
-      {popupFeedback && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
+      <ModalDialog
+        open={Boolean(popupFeedback)}
+        onClose={() => setPopupFeedback(null)}
+        titleId="tap-popup-title"
+        maxWidthClass="max-w-sm"
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
+        panelClassName="w-full overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200"
+      >
+        {popupFeedback && (
+          <>
             <div
+              id="tap-popup-title"
               className={`px-5 py-3 text-center text-sm font-extrabold tracking-wide text-white ${
                 popupFeedback.tone === 'ok'
                   ? popupFeedback.badge === 'TAPPED OUT'
@@ -1750,14 +1781,16 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             <div className="p-5 flex items-center gap-4">
               <div className="h-28 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-100 flex flex-col items-center justify-center">
                 {popupFeedback.studentPhotoUrl ? (
-                  <img
+                  <SafeImage
                     src={popupFeedback.studentPhotoUrl}
                     alt={popupFeedback.studentName || 'Student'}
+                    fallbackLabel={popupFeedback.studentName || 'Student'}
+                    schoolName={schoolName}
                     className="h-full w-full object-cover"
                   />
                 ) : (
                   <>
-                    <User className="h-8 w-8 text-slate-400" />
+                    <User className="h-8 w-8 text-slate-400" aria-hidden="true" />
                     <span className="mt-1 text-[10px] text-slate-400">No Photo</span>
                   </>
                 )}
@@ -1811,9 +1844,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 OK
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
     </div>
   );
 };

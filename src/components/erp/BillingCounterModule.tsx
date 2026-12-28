@@ -46,11 +46,18 @@ export const BillingCounterModule: React.FC<Props> = ({
 
   const matchedStudent = useMemo(() => {
     const q = lookup.trim().toUpperCase();
+    if (!q) return null;
     return (
-      students.find((s) => s.loginId.toUpperCase() === q || s.cardCode.toUpperCase() === q || s.name.toUpperCase().includes(q)) ||
-      students[0]
+      students.find(
+        (s) =>
+          s.loginId.toUpperCase() === q ||
+          s.cardCode.toUpperCase() === q ||
+          s.name.toUpperCase().includes(q)
+      ) ?? null
     );
   }, [lookup, students]);
+
+  const noLookupMatch = lookup.trim().length > 0 && !matchedStudent;
 
   const sellableItems = inventory.filter((i) => i.kind === 'book_set' || i.kind === 'book' || i.kind === 'stationery' || i.kind === 'uniform');
 
@@ -218,17 +225,10 @@ export const BillingCounterModule: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleTestDuplicateWebhook}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            Test Duplicate Webhook
-          </button>
-          <button
-            type="button"
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
             Export CSV
           </button>
         </div>
@@ -248,7 +248,7 @@ export const BillingCounterModule: React.FC<Props> = ({
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#0F2942]">{bills.length}</p>
         </div>
         <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <p className="text-xs text-slate-500">Sellable SKUs</p>
+          <p className="text-xs text-slate-500">Books &amp; Uniforms</p>
           <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#0F2942]">{sellableItems.length}</p>
         </div>
       </div>
@@ -257,21 +257,40 @@ export const BillingCounterModule: React.FC<Props> = ({
         <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-6 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Search Student by ID, Card Code or Name</label>
+              <label htmlFor="billing-student-lookup" className="block text-xs font-medium text-slate-700">
+                Search Student by ID, Card Code or Name
+              </label>
               <input
+                id="billing-student-lookup"
                 type="text"
                 value={lookup}
                 onChange={(e) => setLookup(e.target.value)}
                 placeholder="SS-2026-101 or NTAG-..."
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono"
+                aria-invalid={noLookupMatch ? 'true' : undefined}
+                className={`mt-1 w-full rounded-md border px-3 py-2 text-xs font-mono ${
+                  noLookupMatch ? 'border-rose-400 bg-rose-50/40' : 'border-slate-300'
+                }`}
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Matched Student</label>
-              <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                <span className="font-semibold text-slate-900">{matchedStudent?.name}</span> ·{' '}
-                {matchedStudent ? formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled) : ''}
-              </div>
+              <p className="block text-xs font-medium text-slate-700">Matched Student</p>
+              {matchedStudent ? (
+                <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                  <span className="font-semibold text-slate-900">{matchedStudent.name}</span> ·{' '}
+                  {formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled)}
+                </div>
+              ) : noLookupMatch ? (
+                <div
+                  role="alert"
+                  className="mt-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+                >
+                  No student matches &ldquo;{lookup.trim()}&rdquo;
+                </div>
+              ) : (
+                <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                  Enter a Student ID, card code, or name
+                </div>
+              )}
             </div>
           </div>
 
@@ -308,8 +327,9 @@ export const BillingCounterModule: React.FC<Props> = ({
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700">Discount (₹)</label>
+              <label htmlFor="billing-discount" className="block text-xs font-medium text-slate-700">Discount (₹)</label>
               <input
+                id="billing-discount"
                 type="number"
                 min={0}
                 value={discount}
@@ -318,8 +338,9 @@ export const BillingCounterModule: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Late Fee (₹)</label>
+              <label htmlFor="billing-late-fee" className="block text-xs font-medium text-slate-700">Late Fee (₹)</label>
               <input
+                id="billing-late-fee"
                 type="number"
                 min={0}
                 value={lateFee}
@@ -328,8 +349,9 @@ export const BillingCounterModule: React.FC<Props> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Payment Mode</label>
+              <label htmlFor="billing-payment-mode" className="block text-xs font-medium text-slate-700">Payment Mode</label>
               <select
+                id="billing-payment-mode"
                 value={paymentMode}
                 onChange={(e) => setPaymentMode(e.target.value as FeeBill['paymentMode'])}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
@@ -342,8 +364,9 @@ export const BillingCounterModule: React.FC<Props> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Status</label>
+              <label htmlFor="billing-status" className="block text-xs font-medium text-slate-700">Status</label>
               <select
+                id="billing-status"
                 value={billStatus}
                 onChange={(e) => setBillStatus(e.target.value as 'paid' | 'pending')}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
@@ -362,16 +385,18 @@ export const BillingCounterModule: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => void handleIssueBill()}
-              disabled={cartItems.length === 0 || isIssuing}
+              disabled={!matchedStudent || cartItems.length === 0 || isIssuing}
               className="inline-flex items-center gap-2 rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
             >
-              {isIssuing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
+              {isIssuing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Receipt className="h-4 w-4" aria-hidden="true" />}
               {isIssuing ? 'Issuing Receipt...' : 'Issue Receipt'}
             </button>
           </div>
 
           {feedback && (
             <p
+              role={feedback.tone === 'err' ? 'alert' : 'status'}
+              aria-live="polite"
               className={`rounded-md border px-3.5 py-2 text-xs ${
                 feedback.tone === 'err'
                   ? 'border-rose-200 bg-rose-50 text-rose-900'
@@ -440,8 +465,9 @@ export const BillingCounterModule: React.FC<Props> = ({
           <h3 className="text-sm font-semibold text-[#0F2942]">Billing Ledger ({filteredBills.length})</h3>
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
               <input
+                aria-label="Search bills by number or student"
                 value={ledgerSearch}
                 onChange={(e) => setLedgerSearch(e.target.value)}
                 placeholder="Search bill # or student..."
@@ -449,6 +475,7 @@ export const BillingCounterModule: React.FC<Props> = ({
               />
             </div>
             <select
+              aria-label="Filter bills by status"
               value={ledgerFilter}
               onChange={(e) => setLedgerFilter(e.target.value as 'all' | FeeBill['status'])}
               className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
@@ -539,10 +566,11 @@ export const BillingCounterModule: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(b.id)}
-                            className="rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            aria-label={`Delete bill ${b.billNumber}`}
+                            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete bill"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         )
                       )}
@@ -550,6 +578,13 @@ export const BillingCounterModule: React.FC<Props> = ({
                   </td>
                 </tr>
               ))}
+              {filteredBills.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                    No billing receipts match your current search or status filter.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -558,6 +593,7 @@ export const BillingCounterModule: React.FC<Props> = ({
           <div className="border-t border-slate-200 bg-rose-50/60 p-4 flex flex-wrap items-center gap-3">
             <input
               type="text"
+              aria-label="Reason for return or cancellation"
               value={returnReason}
               onChange={(e) => setReturnReason(e.target.value)}
               placeholder="Mandatory reason for return / cancellation..."
@@ -585,6 +621,24 @@ export const BillingCounterModule: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      <details className="rounded-lg border border-slate-200 bg-white px-5 py-3 text-xs no-print">
+        <summary className="cursor-pointer font-semibold text-slate-700 select-none">
+          System Diagnostics (Payment Gateway Idempotency)
+        </summary>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <p className="text-slate-600">
+            Verify duplicate Razorpay/Cashfree webhook replay protection against an existing online receipt.
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleTestDuplicateWebhook()}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Test Duplicate Webhook
+          </button>
+        </div>
+      </details>
     </div>
   );
 };

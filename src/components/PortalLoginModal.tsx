@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
-import { KeyRound, LogIn, ShieldAlert, UserCheck, X } from 'lucide-react';
+import React, { useId, useState } from 'react';
+import { Eye, EyeOff, KeyRound, LogIn, ShieldAlert, UserCheck, X } from 'lucide-react';
 import { validateNewStudentPassword } from '@/lib/server/policy';
+import { ModalDialog } from './ui/ModalDialog';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 
 interface LoginModalProps {
@@ -29,8 +30,12 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
   const [tab, setTab] = useState<'student' | 'staff'>('student');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const titleId = useId();
+  const loginInputId = useId();
+  const passwordInputId = useId();
 
   if (!open) return null;
 
@@ -56,8 +61,13 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      titleId={titleId}
+      maxWidthClass="max-w-md"
+      panelClassName="w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+    >
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
             {authLoading || submitting ? (
@@ -66,23 +76,31 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
               <SchoolLogoMark logoUrl={schoolLogoUrl} schoolName={schoolName} size="md" />
             )}
             <div className="min-w-0">
-              <h2 className="truncate font-display text-lg font-semibold text-[#0F2942]">Sign in to {schoolName}</h2>
+              <h2 id={titleId} className="truncate font-display text-lg font-semibold text-[#0F2942]">
+                Sign in to {schoolName}
+              </h2>
               <p className="text-[11px] text-slate-500">Choose Student / Parent login or Staff &amp; Admin Google Sign-In.</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
             aria-label="Close sign-in dialog"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 p-1 text-xs font-medium">
+        <div
+          role="tablist"
+          aria-label="Sign-in account type"
+          className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 p-1 text-xs font-medium"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'student'}
             onClick={() => {
               setTab('student');
               setLocalError(null);
@@ -95,6 +113,8 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'staff'}
             onClick={() => {
               setTab('staff');
               setLocalError(null);
@@ -109,8 +129,11 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
 
         <div className="p-6">
           {(localError || authError) && (
-            <div className="mb-4 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900"
+            >
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{localError || authError}</span>
             </div>
           )}
@@ -118,8 +141,11 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
           {tab === 'student' ? (
             <form onSubmit={handleStudentSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700">Student Login ID</label>
+                <label htmlFor={loginInputId} className="block text-xs font-medium text-slate-700">
+                  Student Login ID
+                </label>
                 <input
+                  id={loginInputId}
                   type="text"
                   required
                   autoComplete="username"
@@ -127,20 +153,34 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                   value={loginId}
                   onChange={(e) => setLoginId(e.target.value)}
                   placeholder="e.g., SS-2026-101"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/15"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Password</label>
-                <input
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter password"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/15"
-                />
+                <label htmlFor={passwordInputId} className="block text-xs font-medium text-slate-700">
+                  Password
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    id={passwordInputId}
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-pressed={showPassword}
+                    className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                  </button>
+                </div>
                 <p className="mt-1.5 text-[11px] text-slate-500">
                   First-time login: use your Student ID and default password <span className="font-mono font-medium text-slate-700">password</span>. You will be asked to create a new password immediately.
                 </p>
@@ -150,7 +190,7 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                 disabled={submitting}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-[#0F2942] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
               >
-                <KeyRound className="h-4 w-4" />
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
                 {submitting ? 'Signing in...' : 'Open Student & Parent Portal'}
               </button>
             </form>
@@ -158,7 +198,7 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
             <div className="space-y-4">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700 space-y-1.5">
                 <p className="flex items-center gap-1.5 font-semibold text-[#0F2942]">
-                  <UserCheck className="h-4 w-4" />
+                  <UserCheck className="h-4 w-4" aria-hidden="true" />
                   Role-Approved Access
                 </p>
                 <p>
@@ -172,14 +212,13 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                 onClick={() => void onGoogleSignIn()}
                 className="flex w-full items-center justify-center gap-2 rounded-md bg-[#0F2942] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
               >
-                <LogIn className="h-4 w-4" />
+                <LogIn className="h-4 w-4" aria-hidden="true" />
                 {authLoading ? 'Opening Google Sign-In...' : 'Continue with Google'}
               </button>
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
 
@@ -201,8 +240,14 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const currentId = useId();
+  const newId = useId();
+  const confirmId = useId();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -250,7 +295,7 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
         </p>
 
         {error && (
-          <div className="mt-4 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
+          <div role="alert" className="mt-4 rounded-md border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
             {error}
           </div>
         )}
@@ -258,42 +303,78 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
           {!forced && (
             <div>
-              <label className="block text-xs font-medium text-slate-700">Current Password</label>
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none"
-              />
+              <label htmlFor={currentId} className="block text-xs font-medium text-slate-700">Current Password</label>
+              <div className="relative mt-1">
+                <input
+                  id={currentId}
+                  type={showCurrentPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPassword((v) => !v)}
+                  aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                  aria-pressed={showCurrentPassword}
+                  className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                >
+                  {showCurrentPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+                </button>
+              </div>
             </div>
           )}
           <div>
-            <label className="block text-xs font-medium text-slate-700">New Password (min 8 characters)</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Choose a strong password"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none"
-            />
+            <label htmlFor={newId} className="block text-xs font-medium text-slate-700">New Password (min 8 characters)</label>
+            <div className="relative mt-1">
+              <input
+                id={newId}
+                type={showNewPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Choose a strong password"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPassword((v) => !v)}
+                aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                aria-pressed={showNewPassword}
+                className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              >
+                {showNewPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+              </button>
+            </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700">Confirm New Password</label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter new password"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none"
-            />
+            <label htmlFor={confirmId} className="block text-xs font-medium text-slate-700">Confirm New Password</label>
+            <div className="relative mt-1">
+              <input
+                id={confirmId}
+                type={showConfirmPassword ? 'text' : 'password'}
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword((v) => !v)}
+                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                aria-pressed={showConfirmPassword}
+                className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              >
+                {showConfirmPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center justify-between gap-3 pt-2">

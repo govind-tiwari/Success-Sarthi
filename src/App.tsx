@@ -214,30 +214,30 @@ export default function App() {
   const persistOne = <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string) => {
     if (!hydrated) return;
     upsertErpRecord(collection, record)
-      .then(() => flashStatus(`Saved ${label} to DB`))
+      .then(() => flashStatus(`Saved ${label}`))
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
-        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
       });
   };
 
   const persistMany = <T extends { id: string }>(collection: ErpCollectionKey, records: T[], label: string) => {
     if (!hydrated || !records.length) return;
     upsertErpRecords(collection, records)
-      .then(() => flashStatus(`Saved ${label} to DB`))
+      .then(() => flashStatus(`Saved ${label}`))
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
-        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+        flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
       });
   };
 
   const removeOne = (collection: ErpCollectionKey, id: string, label: string) => {
     if (!hydrated) return;
     deleteErpRecord(collection, id)
-      .then(() => flashStatus(`Deleted ${label} from DB`))
+      .then(() => flashStatus(`Deleted ${label}`))
       .catch((err) => {
         console.error(`Failed deleting ${collection}:`, err);
-        flashStatus(`Delete error (${label}): ${err instanceof Error ? err.message : 'Check DB'}`);
+        flashStatus(`Delete error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
       });
   };
 
@@ -982,7 +982,7 @@ export default function App() {
     setHolidays(snap.holidays);
     setAuditLogs(snap.audit_logs);
     setUsers(snap.users ?? []);
-    flashStatus('Local DB reset to initial seed');
+    flashStatus('Local preview data reset to initial seed');
   };
 
   const activeStudentRecord = studentSession

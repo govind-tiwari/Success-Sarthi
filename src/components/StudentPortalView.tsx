@@ -144,6 +144,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const [studyKindFilter, setStudyKindFilter] = useState<'all' | 'homework' | 'timetable' | 'exam'>('all');
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [consentFeedback, setConsentFeedback] = useState<string | null>(null);
 
   const handleOpenAttachment = async (att: AcademicAttachment) => {
     setAttachmentError(null);
@@ -327,6 +328,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#0F172A]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
+        Skip to main content
+      </a>
       <header className="print:hidden sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
@@ -389,7 +396,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1160px] px-6 py-6 space-y-6">
+      <main id="main-content" className="mx-auto max-w-[1160px] px-6 py-6 space-y-6">
         <div className="print:hidden rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             {(student.photoUrl || student.photoR2Key) && (
@@ -431,7 +438,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               )}
             </div>
           </div>
-          <div className="flex flex-wrap gap-1.5 rounded-lg bg-slate-100 p-1 text-xs font-medium">
+          <div
+            role="tablist"
+            aria-label="Student portal sections"
+            className="flex flex-wrap gap-1.5 rounded-lg bg-slate-100 p-1 text-xs font-medium"
+          >
             {([
               ['overview', 'Overview'],
               ['academics', 'Marksheet & Study'],
@@ -442,6 +453,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               <button
                 key={key}
                 type="button"
+                role="tab"
+                aria-selected={tab === key}
                 onClick={() => setTab(key)}
                 className={`rounded-md px-3 py-1.5 cursor-pointer ${
                   tab === key ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
@@ -491,13 +504,28 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   {student.cardCode || 'Unlinked'}
                 </p>
                 {onToggleConsent ? (
-                  <button
-                    type="button"
-                    onClick={() => onToggleConsent({ ...student, parentalConsent: !student.parentalConsent })}
-                    className="mt-1 text-[11px] font-semibold text-[#0F2942] underline underline-offset-4 cursor-pointer"
-                  >
-                    Photo: {student.parentalConsent ? 'Granted (Revoke)' : 'Private (Grant)'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextGranted = !student.parentalConsent;
+                        onToggleConsent({ ...student, parentalConsent: nextGranted });
+                        setConsentFeedback(
+                          nextGranted
+                            ? 'Photo consent granted (DPDP). Student photo may appear on approved school notices.'
+                            : 'Photo consent revoked (DPDP). Student photo is now kept private.'
+                        );
+                      }}
+                      className="mt-1 text-[11px] font-semibold text-[#0F2942] underline underline-offset-4 cursor-pointer"
+                    >
+                      Photo: {student.parentalConsent ? 'Granted (Revoke)' : 'Private (Grant)'}
+                    </button>
+                    {consentFeedback && (
+                      <p role="status" aria-live="polite" className="mt-1.5 text-[11px] font-medium text-emerald-700">
+                        {consentFeedback}
+                      </p>
+                    )}
+                  </>
                 ) : (
                   <p className="mt-1 text-[11px] text-slate-500">
                     Photo consent: {student.parentalConsent ? 'Granted' : 'Private'}
@@ -578,6 +606,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <StudentMarksheetCard
               student={student}
               schoolName={schoolName}
+              sectionsEnabled={sectionsEnabled}
               showPrintButton
               showAchievements
             />
@@ -586,9 +615,11 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
         {tab === 'academics' && (
           <div className="space-y-4">
-            <div className="print:hidden inline-flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+            <div role="tablist" aria-label="Academic records view" className="print:hidden inline-flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
               <button
                 type="button"
+                role="tab"
+                aria-selected={studySubTab === 'marksheet'}
                 onClick={() => setStudySubTab('marksheet')}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 cursor-pointer ${
                   studySubTab === 'marksheet'
@@ -596,11 +627,13 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
                 Marksheet
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={studySubTab === 'study'}
                 onClick={() => setStudySubTab('study')}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 cursor-pointer ${
                   studySubTab === 'study'
@@ -608,7 +641,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <BookOpen className="h-3.5 w-3.5" />
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
                 Homework, Timetable &amp; Exams ({myAcademics.length})
               </button>
             </div>

@@ -107,7 +107,7 @@ fun VirtualCardScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "Android Host Card Emulation (HCE)",
+                                text = "Digital Student Smart Card",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SarthiColors.InkSubtle,
                             )
@@ -143,7 +143,7 @@ fun VirtualCardScreen(
                 item {
                     InlineNoticeBanner(
                         message = when {
-                            !hceSupported -> "This device does not report Android HCE hardware support."
+                            !hceSupported -> "This phone does not support tap-to-scan virtual ID cards."
                             nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "NFC is turned off. Enable NFC in device settings to tap this phone."
                             else -> "NFC hardware unavailable."
                         },
@@ -185,7 +185,7 @@ fun VirtualCardScreen(
                                 },
                             )
                             if (runtime.isDevTestCard) {
-                                StatusPill("DEV TEST ONLY", SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                                StatusPill("TEST CARD", SarthiColors.GoldSoft, SarthiColors.GoldDark)
                             }
                         }
 
@@ -227,7 +227,7 @@ fun VirtualCardScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column {
-                                Text("AID", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                                Text("Card Group", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
                                 Text(
                                     runtime.aidHex,
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
@@ -235,7 +235,7 @@ fun VirtualCardScreen(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Credential Status", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
+                                Text("Card Status", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.65f))
                                 Text(
                                     runtime.cardStatus.uppercase(),
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
@@ -292,17 +292,17 @@ fun VirtualCardScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Outlined.Shield, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("How Phone-to-Phone Testing Works", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                            Text("How to Use Your Virtual Card", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                         }
                         Text(
-                            "1. Open NFC Reader Mode on Phone A (teacher/staff device).\n" +
-                                "2. Enable Virtual Card here on Phone B (keep screen unlocked).\n" +
-                                "3. Touch the backs of both Motorola Edge 50 Neo phones together until Phone A displays the attendance result.",
+                            "1. Open the Smart Card Scanner on the teacher or gate phone.\n" +
+                                "2. Turn on Virtual Card here (keep screen unlocked).\n" +
+                                "3. Hold the back of your phone near the scanner phone until attendance is marked.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SarthiColors.InkMuted,
                         )
                         Text(
-                            "Note: Only the opaque card credential is sent over NFC — never passwords or personal details.",
+                            "Privacy note: Only your encrypted card pass is shared over tap — never passwords or personal details.",
                             style = MaterialTheme.typography.labelSmall,
                             color = SarthiColors.InkSubtle,
                         )
@@ -310,10 +310,10 @@ fun VirtualCardScreen(
                 }
             }
 
-            // Live APDU Exchange Log
+            // Recent Card Scans
             item {
                 Text(
-                    "Live APDU Exchange Log (${runtime.apduLog.size})",
+                    "Recent Card Scans (${runtime.apduLog.size})",
                     style = MaterialTheme.typography.titleSmall,
                     color = SarthiColors.Navy,
                 )
@@ -322,8 +322,8 @@ fun VirtualCardScreen(
                 item {
                     EmptyStateCard(
                         icon = Icons.Outlined.Contactless,
-                        title = "No Reader Commands Yet",
-                        message = "APDU exchanges (SELECT AID, GET CARD TOKEN, status words) appear here when tapped.",
+                        title = "No Scans Yet",
+                        message = "Tap activity appears here whenever your phone is scanned at the gate.",
                     )
                 }
             } else {

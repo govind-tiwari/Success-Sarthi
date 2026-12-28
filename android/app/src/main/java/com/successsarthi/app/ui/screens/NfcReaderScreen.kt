@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -224,7 +225,8 @@ fun NfcReaderScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .windowInsetsPadding(WindowInsets.navigationBars),
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -332,7 +334,7 @@ fun NfcReaderScreen(
                                     Column {
                                         Text("Offline Pending Queue", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                                         Text(
-                                            "${state.pendingOfflineTapsCount} tap(s) awaiting backend confirmation",
+                                            "${state.pendingOfflineTapsCount} scan(s) waiting to sync with school server",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = SarthiColors.InkSubtle,
                                         )
@@ -383,13 +385,13 @@ fun NfcReaderScreen(
                         Text("Authorized Reader", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                         if (state.availableReaders.isEmpty()) {
                             Text(
-                                "No readers loaded. Tap refresh to pull reader config from backend.",
+                                "No scanner profiles loaded. Tap refresh to load scanner settings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SarthiColors.InkSubtle,
                             )
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.availableReaders) { reader ->
+                                items(state.availableReaders, key = { it.id }) { reader ->
                                     FilterChip(
                                         selected = reader.id == selectedReader?.id,
                                         onClick = { onSelectReader(reader.id) },
@@ -425,7 +427,7 @@ fun NfcReaderScreen(
                             )
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.availableSessions) { session ->
+                                items(state.availableSessions, key = { it.id }) { session ->
                                     FilterChip(
                                         selected = session.id == selectedSession?.id,
                                         onClick = { onSelectSession(session.id) },
@@ -445,7 +447,7 @@ fun NfcReaderScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TextButton(onClick = { showDiagnostics = !showDiagnostics }) {
-                                Text(if (showDiagnostics) "Hide Diagnostics" else "Manual RFID / UID Test")
+                                Text(if (showDiagnostics) "Hide Manual Entry" else "Manual Card Number Check")
                             }
                         }
                     }
@@ -465,7 +467,7 @@ fun NfcReaderScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                "Manual RFID / NFC Card Test",
+                                "Manual Card Check-In",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SarthiColors.Navy,
                             )
@@ -474,14 +476,22 @@ fun NfcReaderScreen(
                                     FilterChip(
                                         selected = manualCredType == type,
                                         onClick = { manualCredType = type },
-                                        label = { Text(type) },
+                                        label = {
+                                            Text(
+                                                when (type) {
+                                                    CredentialTypes.RAW_UID -> "Card Serial"
+                                                    CredentialTypes.NDEF -> "Smart Tag"
+                                                    else -> "ID Card Chip"
+                                                }
+                                            )
+                                        },
                                     )
                                 }
                             }
                             OutlinedTextField(
                                 value = manualCredential,
                                 onValueChange = { manualCredential = it },
-                                label = { Text("Credential Payload") },
+                                label = { Text("Card Number / Code") },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
                                 modifier = Modifier.fillMaxWidth(),
@@ -494,7 +504,7 @@ fun NfcReaderScreen(
                                             credentialType = manualCredType,
                                             credential = manualCredential.trim(),
                                             success = manualCredential.trim().isNotBlank(),
-                                            errorMessage = if (manualCredential.isBlank()) "Enter a credential payload." else null,
+                                            errorMessage = if (manualCredential.isBlank()) "Enter a card number or code." else null,
                                         )
                                     )
                                 },
@@ -511,7 +521,7 @@ fun NfcReaderScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Processing...")
                                 } else {
-                                    Text("Submit Test Tap to Backend")
+                                    Text("Verify Card & Mark Attendance")
                                 }
                             }
                         }
@@ -533,11 +543,14 @@ fun NfcReaderScreen(
                     EmptyStateCard(
                         icon = Icons.Outlined.Nfc,
                         title = "Ready to Scan",
-                        message = "Hold an Android HCE phone or 13.56 MHz NTAG/ISO-DEP card against the back of this device.",
+                        message = "Hold a student smart card or virtual ID phone against the back of this device.",
                     )
                 }
             } else {
-                items(state.nfcScanHistory.take(20)) { item ->
+                items(
+                    items = state.nfcScanHistory.take(20),
+                    key = { it.clientEventId.ifBlank { "${it.timestampMs}_${it.credentialPreview}" } },
+                ) { item ->
                     Surface(
                         color = SarthiColors.SurfaceWhite,
                         shape = MaterialTheme.shapes.medium,
@@ -602,13 +615,24 @@ private fun ScanningStatusCard(
     readerCode: String,
     onOpenNfcSettings: () -> Unit,
 ) {
-    val pulseTransition = rememberInfiniteTransition(label = "nfc_pulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.14f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse_scale",
-    )
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        }.getOrDefault(true)
+    }
+    val pulseScale = if (animationsEnabled && readerActive && !isProcessing) {
+        val pulseTransition = rememberInfiniteTransition(label = "nfc_pulse")
+        val animated by pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.14f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "pulse_scale",
+        )
+        animated
+    } else {
+        1f
+    }
 
     Surface(
         color = SarthiColors.Navy,
@@ -665,7 +689,7 @@ private fun ScanningStatusCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            isProcessing -> "Validating with server…"
+                            isProcessing -> "Checking card with school server…"
                             readerActive -> "Scanning Active"
                             nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "NFC Is Turned Off"
                             nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "No NFC Hardware"
@@ -676,9 +700,9 @@ private fun ScanningStatusCard(
                     )
                     Text(
                         text = when {
-                            readerActive -> "Hold a registered physical RFID/NFC card near the back NFC antenna."
+                            readerActive -> "Hold a registered student smart card near the back of this phone."
                             nfcStatus == NfcHardwareStatus.AVAILABLE_DISABLED -> "Enable NFC in device settings to scan cards."
-                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "Use Manual RFID / UID Test below to verify attendance API."
+                            nfcStatus == NfcHardwareStatus.UNAVAILABLE -> "Use Manual Card Number Check below to record attendance."
                             else -> "Reader: $readerName"
                         },
                         style = MaterialTheme.typography.bodySmall,

@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Download, Wifi, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { ModalDialog } from './ui/ModalDialog';
 
 const OFFLINE_DISMISS_MS = 12_000;
 const ONLINE_DISMISS_MS = 3_000;
@@ -10,6 +11,7 @@ const ONLINE_DISMISS_MS = 3_000;
 export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const iosTitleId = useId();
 
   if (isInstalled) {
     return null;
@@ -44,35 +46,37 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
           Install App
         </button>
 
-        {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-6">
-              <div className="flex items-start justify-between gap-4">
-                <h3 className="text-base font-semibold text-slate-900">Install Success Sarthi on iOS</h3>
-                <button
-                  type="button"
-                  onClick={() => setShowIOSGuide(false)}
-                  aria-label="Close install instructions"
-                  className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <p className="mt-3 text-sm leading-relaxed text-slate-600">
-                1. Tap the <strong>Share</strong> icon in Safari.<br />
-                2. Scroll down and select <strong>Add to Home Screen</strong>.<br />
-                3. Open <strong>Sarthi</strong> from your home screen for full-screen access.
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#1A3D5C]"
-              >
-                Done
-              </button>
-            </div>
+        <ModalDialog
+          open={showIOSGuide}
+          onClose={() => setShowIOSGuide(false)}
+          titleId={iosTitleId}
+          maxWidthClass="max-w-sm"
+          panelClassName="w-full rounded-lg border border-slate-200 bg-white p-6 shadow-xl"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <h3 id={iosTitleId} className="text-base font-semibold text-slate-900">Install Success Sarthi on iOS</h3>
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              aria-label="Close install instructions"
+              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
-        )}
+          <p className="mt-3 text-sm leading-relaxed text-slate-600">
+            1. Tap the <strong>Share</strong> icon in Safari.<br />
+            2. Scroll down and select <strong>Add to Home Screen</strong>.<br />
+            3. Open <strong>Sarthi</strong> from your home screen for full-screen access.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowIOSGuide(false)}
+            className="mt-5 w-full rounded-md bg-[#0F2942] px-4 py-2 text-sm font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+          >
+            Done
+          </button>
+        </ModalDialog>
       </>
     );
   }
@@ -185,7 +189,7 @@ export const OfflineIndicator: React.FC = () => {
           setToastMode(null);
         }}
         aria-label={isOfflineToast ? 'Dismiss offline notification' : 'Dismiss online notification'}
-        className={`ml-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
+        className={`ml-1 inline-flex min-h-7 min-w-7 h-7 w-7 shrink-0 items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 cursor-pointer ${
           isOfflineToast
             ? 'text-amber-800 hover:bg-amber-200/70 focus-visible:outline-amber-700'
             : 'text-emerald-800 hover:bg-emerald-200/70 focus-visible:outline-emerald-700'

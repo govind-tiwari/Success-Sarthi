@@ -341,7 +341,7 @@ private fun ReportCountTile(
                 ),
                 color = fg,
             )
-            Text(label, style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.85f), maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
         }
     }
 }
@@ -368,7 +368,7 @@ private fun StudentAttendanceReportRow(row: AttendanceDailyRow, sectionsEnabled:
         ) {
             SmartSchoolImage(
                 url = row.student.photoUrl,
-                contentDescription = row.student.name,
+                contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

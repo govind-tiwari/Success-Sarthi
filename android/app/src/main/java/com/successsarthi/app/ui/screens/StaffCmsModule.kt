@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Publish
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -158,6 +159,7 @@ private fun CmsContentItemsSection(
     var sortOrderText by remember { mutableStateOf("1") }
     var visible by remember { mutableStateOf(true) }
     var consentVerified by remember { mutableStateOf(true) }
+    var pendingDeleteItem by remember { mutableStateOf<PublicContentItem?>(null) }
 
     val sortedItems = remember(snapshot.content) {
         snapshot.content.sortedWith(compareBy<PublicContentItem> { it.section }.thenBy { it.sortOrder }.thenBy { it.title })
@@ -188,7 +190,7 @@ private fun CmsContentItemsSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Website & App Content CMS", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    Text("Owner control over banners, wings, gallery & public notices", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                    Text("Manage website banners, campus wings, gallery & public notices", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                 }
                 OutlinedButton(
                     onClick = {
@@ -247,7 +249,7 @@ private fun CmsContentItemsSection(
 
                         if (section != "notice") {
                             UnifiedFileUploaderBar(
-                                label = "Upload Image to Cloudflare R2 ($r2Folder)",
+                                label = "Upload Image to Cloud Storage",
                                 folder = r2Folder,
                                 allowDocuments = false,
                                 allowCrop = true,
@@ -371,12 +373,12 @@ private fun CmsContentItemsSection(
                         }
                     }
                     if (idxInSection > 0) {
-                        IconButton(onClick = { swapOrder(item, -1) }, modifier = Modifier.size(34.dp)) {
+                        IconButton(onClick = { swapOrder(item, -1) }) {
                             Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                     if (idxInSection in 0 until sectionItems.lastIndex) {
-                        IconButton(onClick = { swapOrder(item, 1) }, modifier = Modifier.size(34.dp)) {
+                        IconButton(onClick = { swapOrder(item, 1) }) {
                             Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -396,7 +398,7 @@ private fun CmsContentItemsSection(
                         Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
                     }
                     val isDeleting = "cms_del_${item.id}" in busyKeys
-                    IconButton(onClick = { onDeleteItem(item) }, enabled = !isDeleting) {
+                    IconButton(onClick = { pendingDeleteItem = item }, enabled = !isDeleting) {
                         if (isDeleting) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
                         } else {
@@ -407,6 +409,30 @@ private fun CmsContentItemsSection(
                 HorizontalDivider(color = SarthiColors.Border)
             }
         }
+    }
+
+    pendingDeleteItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            title = { Text("Delete Content Item?", color = SarthiColors.Navy) },
+            text = { Text("Remove \"${target.title}\" from the school website and app? This action cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteItem = null
+                        onDeleteItem(target)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
@@ -429,6 +455,7 @@ private fun WebsiteBuilderSection(
     }
     var expandedSectionId by remember { mutableStateOf<String?>(null) }
     var publishNote by remember { mutableStateOf("") }
+    var pendingRollbackVersion by remember { mutableStateOf<Int?>(null) }
 
     fun updateSection(sectionId: String, transform: (WebsiteSectionConfig) -> WebsiteSectionConfig) {
         draft = draft.copy(
@@ -468,7 +495,7 @@ private fun WebsiteBuilderSection(
                         color = SarthiColors.GoldDark,
                     )
                 }
-                StatusPill("v${liveConfig.version} LIVE", SarthiColors.SuccessBg, SarthiColors.SuccessText)
+                StatusPill("v${liveConfig.version} Live", SarthiColors.SuccessBg, SarthiColors.SuccessText)
             }
 
             val orderedSections = remember(draft.sections) { draft.sections.sortedBy { it.order } }
@@ -488,24 +515,23 @@ private fun WebsiteBuilderSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${idx + 1}. ${sec.label}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
                                 if (!sec.heading.isNullOrBlank()) {
-                                    Text(sec.heading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sec.heading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (idx > 0) {
-                                IconButton(onClick = { moveSection(idx, -1) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move section up", tint = SarthiColors.InkMuted, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { moveSection(idx, -1) }) {
+                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move section up", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             if (idx < orderedSections.lastIndex) {
-                                IconButton(onClick = { moveSection(idx, 1) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move section down", tint = SarthiColors.InkMuted, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { moveSection(idx, 1) }) {
+                                    Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move section down", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                             IconButton(
                                 onClick = { expandedSectionId = if (isExpanded) null else sec.id },
-                                modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Edit section copy", tint = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit section copy", tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
                             }
                             Switch(
                                 checked = sec.enabled,
@@ -663,7 +689,7 @@ private fun WebsiteBuilderSection(
                             )
                         }
                         TextButton(
-                            onClick = { onRollbackWebsite(ver.version) },
+                            onClick = { pendingRollbackVersion = ver.version },
                             enabled = !isPublishing,
                         ) {
                             Text("Rollback")
@@ -673,6 +699,30 @@ private fun WebsiteBuilderSection(
                 }
             }
         }
+    }
+
+    pendingRollbackVersion?.let { verNum ->
+        AlertDialog(
+            onDismissRequest = { pendingRollbackVersion = null },
+            title = { Text("Restore Version v$verNum?", color = SarthiColors.Navy) },
+            text = { Text("This will replace the live school website layout and section copy with version v$verNum.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingRollbackVersion = null
+                        onRollbackWebsite(verNum)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) {
+                    Text("Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRollbackVersion = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

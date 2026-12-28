@@ -2,7 +2,6 @@ package com.successsarthi.app.notifications
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -288,12 +288,13 @@ private fun NotificationRowCard(
     val borderColor = if (item.isRead) SarthiColors.Border else SarthiColors.Navy.copy(alpha = 0.25f)
 
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = bgColor,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .semantics { stateDescription = if (item.isRead) "Read" else "Unread" },
     ) {
         Row(
             modifier = Modifier
@@ -318,13 +319,13 @@ private fun NotificationRowCard(
                     Text(
                         text = item.category.uppercase(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (item.priority == "high") SarthiColors.DangerText else SarthiColors.InkSubtle,
+                        color = if (item.priority == "high") SarthiColors.DangerText else SarthiColors.InkMuted,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = formatNotifTimestamp(item.createdAt),
                         style = MaterialTheme.typography.labelSmall,
-                        color = SarthiColors.InkSubtle,
+                        color = SarthiColors.InkMuted,
                     )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
@@ -340,7 +341,7 @@ private fun NotificationRowCard(
                 Text(
                     text = item.body,
                     style = MaterialTheme.typography.bodySmall,
-                    color = SarthiColors.InkSubtle,
+                    color = SarthiColors.InkMuted,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )

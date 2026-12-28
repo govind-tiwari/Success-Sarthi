@@ -4,7 +4,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'Success Sarthi — School Website, PWA Portal & ERP',
   description:
-    'School website, mobile-first PWA portal, and ERP for Success Sarthi. Dual-environment Next.js architecture: Vercel + Supabase (UAT) and AWS Amplify + AWS Backend (Production).',
+    'Official school website, parent & student portal, NFC attendance, and academic ERP.',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
