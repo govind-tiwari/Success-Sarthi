@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { ArrowDown, ArrowUp, Download, Eye, EyeOff, Layers, RefreshCw } from 'lucide-react';
 import { SAMPLE_EDITABLE_SVG } from '../lib/seedData';
 import { uploadAssetToR2 } from '../lib/storage/r2';
+import { getFirebaseAuthHeaders } from '../lib/backend/providers/firebase/auth';
 
 interface LayerInfo {
   id: string;
@@ -122,9 +123,10 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
     setErrorMessage(null);
     setStatusMessage(null);
     try {
+      const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/studio/layered-svg', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ prompt, aspectRatio }),
       });
       const data = await res.json();

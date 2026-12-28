@@ -1,3 +1,5 @@
+import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
+
 export interface R2UploadResult {
   key: string;
   url: string;
@@ -10,9 +12,10 @@ export async function uploadAssetToR2(
   folder: 'banners' | 'gallery' | 'catalog' | 'admissions' | 'students' | 'receipts' | 'certificates' | 'svg-studio',
   schoolId = 'success-sarthi'
 ): Promise<R2UploadResult> {
+  const headers = await getFirebaseAuthHeaders();
   const res = await fetch('/api/storage/r2/presign-upload', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       schoolId,
       folder,

@@ -2,13 +2,28 @@ import { NextResponse } from 'next/server';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { verifyFirebaseBearerToken } from '@/lib/server/auth';
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!identity) {
+      return NextResponse.json({ error: 'Authentication required to download files.' }, { status: 401 });
+    }
+
+    const body = await req.json().catch(() => null);
     const { key } = body ?? {};
-    if (typeof key !== 'string' || !key.trim() || key.includes('..') || key.startsWith('/')) {
-      return NextResponse.json({ error: 'Valid object key is required.' }, { status: 400 });
+    const trimmedKey = typeof key === 'string' ? key.trim() : '';
+    const schoolPrefix = `${(process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim()}/`;
+    if (
+      !trimmedKey ||
+      trimmedKey.includes('..') ||
+      trimmedKey.includes('\\') ||
+      trimmedKey.includes('\0') ||
+      trimmedKey.startsWith('/') ||
+      !trimmedKey.startsWith(schoolPrefix)
+    ) {
+      return NextResponse.json({ error: 'Valid scoped object key is required.' }, { status: 400 });
     }
 
     const accountId = process.env.R2_ACCOUNT_ID?.trim();
@@ -22,7 +37,7 @@ export async function POST(req: Request) {
         endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
         credentials: { accessKeyId, secretAccessKey },
       });
-      const command = new GetObjectCommand({ Bucket: r2Bucket, Key: key.trim() });
+      const command = new GetObjectCommand({ Bucket: r2Bucket, Key: trimmedKey });
       const downloadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
       return NextResponse.json({ downloadUrl, expiresIn: 300, mode: 'cloudflare-r2' });
     }
@@ -31,7 +46,7 @@ export async function POST(req: Request) {
     const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
     if (appEnv === 'production' && s3Bucket) {
       const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
-      const command = new GetObjectCommand({ Bucket: s3Bucket, Key: key.trim() });
+      const command = new GetObjectCommand({ Bucket: s3Bucket, Key: trimmedKey });
       const downloadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
       return NextResponse.json({ downloadUrl, expiresIn: 300, mode: 'aws-s3' });
     }

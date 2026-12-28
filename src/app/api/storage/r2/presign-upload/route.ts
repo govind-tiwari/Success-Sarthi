@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { verifyFirebaseBearerToken } from '@/lib/server/auth';
 
 const ALLOWED_FOLDERS = new Set([
   'banners',
@@ -24,6 +25,8 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
 function sanitizeSegment(input: string, fallback: string, maxLen = 64): string {
   const cleaned = input.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, maxLen);
   return cleaned || fallback;
@@ -31,8 +34,14 @@ function sanitizeSegment(input: string, fallback: string, maxLen = 64): string {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { schoolId = 'success-sarthi', folder = 'gallery', fileName, contentType, fileSize } = body ?? {};
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!identity) {
+      return NextResponse.json({ error: 'Authentication required to upload files.' }, { status: 401 });
+    }
+
+    const configuredSchool = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
+    const body = await req.json().catch(() => null);
+    const { schoolId = configuredSchool, folder = 'gallery', fileName, contentType, fileSize } = body ?? {};
 
     if (typeof fileName !== 'string' || typeof contentType !== 'string') {
       return NextResponse.json({ error: 'fileName and contentType are required.' }, { status: 400 });
@@ -43,11 +52,11 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    if (typeof fileSize === 'number' && fileSize > 15 * 1024 * 1024) {
-      return NextResponse.json({ error: 'File exceeds 15 MB limit.' }, { status: 400 });
+    if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_UPLOAD_BYTES) {
+      return NextResponse.json({ error: 'fileSize must be between 1 byte and 15 MB.' }, { status: 400 });
     }
 
-    const safeSchool = sanitizeSegment(String(schoolId), 'success-sarthi', 40);
+    const safeSchool = sanitizeSegment(String(schoolId), configuredSchool, 40);
     const safeFolder = ALLOWED_FOLDERS.has(String(folder)) ? String(folder) : 'gallery';
     const safeFile = sanitizeSegment(path.basename(fileName), 'asset', 80);
     const key = `${safeSchool}/${safeFolder}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;

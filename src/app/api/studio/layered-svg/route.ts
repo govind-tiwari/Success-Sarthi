@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
+import { verifyFirebaseBearerToken } from '@/lib/server/auth';
 
 function getImageBetaAi() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -16,7 +17,12 @@ function getImageBetaAi() {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
+    const identity = await verifyFirebaseBearerToken(req);
+    if (!identity) {
+      return NextResponse.json({ error: 'Authentication required to generate SVGs.' }, { status: 401 });
+    }
+
+    const body = await req.json().catch(() => null);
     const { prompt, aspectRatio = '1:1' } = body ?? {};
     if (typeof prompt !== 'string' || prompt.trim().length < 5 || prompt.trim().length > 800) {
       return NextResponse.json({ error: 'Please enter a prompt between 5 and 800 characters.' }, { status: 400 });
