@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicWebsite } from './components/PublicWebsite';
 import { PortalWorkspace } from './components/PortalWorkspace';
 import { ForcePasswordResetScreen, PortalLoginModal } from './components/PortalLoginModal';
 import { StudentPortalView } from './components/StudentPortalView';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { SchoolLogoLoader } from './components/ui/SchoolLogoLoader';
 import { getBackendAdapter, type AppUser } from './lib/backend';
 import { getFirebaseAuthHeaders } from './lib/backend/providers/firebase/auth';
 import { getPublicEnvironment } from './lib/config/environment';
@@ -32,6 +33,7 @@ import {
 } from './lib/db/provider';
 import { areSectionsEnabled, computeToppers, downloadJsonFile, formatClassLabel } from './lib/erpHelpers';
 import {
+  DEFAULT_WEBSITE_CONFIG,
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
   INITIAL_ATTENDANCE,
@@ -65,6 +67,8 @@ import type {
   StaffRecord,
   StudentRecord,
   UserProfileRecord,
+  WebsiteConfig,
+  WebsiteSnapshotVersion,
 } from './types/erp';
 
 interface StudentAuthSession {
@@ -237,34 +241,66 @@ export default function App() {
       });
   };
 
+  const hydrateSnapshot = useCallback(async () => {
+    try {
+      const snap = await loadAllErpData();
+      setSettings(snap.settings);
+      setContent(snap.content);
+      setClasses(snap.classes);
+      setStudents(snap.students);
+      setStaff(snap.staff);
+      setAdmissions(snap.admissions);
+      setReaders(snap.readers);
+      setAttendanceEvents(snap.attendance);
+      setInventory(snap.inventory);
+      setBills(snap.bills);
+      setNotices(snap.notices);
+      setAcademics(snap.academics);
+      setHolidays(snap.holidays);
+      setAuditLogs(snap.audit_logs);
+      setUsers(snap.users ?? []);
+      setHydrated(true);
+    } catch (err) {
+      console.warn('Hydration warning, falling back to seed state:', err);
+      setHydrated(true);
+    }
+  }, []);
+
+  const refreshPublicOverview = useCallback(async () => {
+    if (adapter.kind !== 'supabase') return;
+    try {
+      const res = await fetch(
+        `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        settings?: SchoolSettings;
+        items?: PublicContentItem[];
+        toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
+        studentCount?: number;
+        classCount?: number;
+      } | null;
+      if (!data) return;
+      if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+      if (Array.isArray(data.items) && data.items.length > 0) setContent(data.items);
+      if (data.toppers) {
+        setPublicOverview({
+          toppers: data.toppers,
+          studentCount: data.studentCount ?? 0,
+          classCount: data.classCount ?? 0,
+        });
+      }
+    } catch {
+      // keep existing state when offline
+    }
+  }, [adapter.kind, envConfig.schoolId]);
+
   // Hydrate full ERP state from the active backend adapter on mount and after sign-in
   useEffect(() => {
     let active = true;
-    const hydrateSnapshot = () => {
-      loadAllErpData()
-        .then((snap) => {
-          if (!active) return;
-          setSettings(snap.settings);
-          setContent(snap.content);
-          setClasses(snap.classes);
-          setStudents(snap.students);
-          setStaff(snap.staff);
-          setAdmissions(snap.admissions);
-          setReaders(snap.readers);
-          setAttendanceEvents(snap.attendance);
-          setInventory(snap.inventory);
-          setBills(snap.bills);
-          setNotices(snap.notices);
-          setAcademics(snap.academics);
-          setHolidays(snap.holidays);
-          setAuditLogs(snap.audit_logs);
-          setUsers(snap.users ?? []);
-          setHydrated(true);
-        })
-        .catch((err) => {
-          console.warn('Hydration warning, falling back to seed state:', err);
-          if (active) setHydrated(true);
-        });
+    const runHydration = () => {
+      void hydrateSnapshot();
     };
 
     let unsubscribe = () => {};
@@ -279,50 +315,21 @@ export default function App() {
         if (syncedUserRef.current !== currentUser.id) {
           syncedUserRef.current = currentUser.id;
           syncSignedInUser(currentUser, true);
-          hydrateSnapshot();
+          runHydration();
         }
       });
     } catch (error) {
       console.warn('Backend auth listener unavailable in current setup:', error);
     }
 
-    hydrateSnapshot();
-
-    if (adapter.kind === 'supabase') {
-      fetch(`/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`, {
-        cache: 'no-store',
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then(
-          (
-            data: {
-              settings?: SchoolSettings;
-              items?: PublicContentItem[];
-              toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
-              studentCount?: number;
-              classCount?: number;
-            } | null
-          ) => {
-            if (!active || !data) return;
-            if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
-            if (Array.isArray(data.items) && data.items.length > 0) setContent(data.items);
-            if (data.toppers) {
-              setPublicOverview({
-                toppers: data.toppers,
-                studentCount: data.studentCount ?? 0,
-                classCount: data.classCount ?? 0,
-              });
-            }
-          }
-        )
-        .catch(() => {});
-    }
+    runHydration();
+    void refreshPublicOverview();
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [adapter, envConfig.schoolId]);
+  }, [adapter, hydrateSnapshot, refreshPublicOverview]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -588,6 +595,155 @@ export default function App() {
     setSettings(next);
     await persistSchoolSettings(next);
     flashStatus('Saved settings & Student ID sequence');
+  };
+
+  const handleSaveWebsiteDraft = async (draft: WebsiteConfig) => {
+    const next: SchoolSettings = {
+      ...settings,
+      websiteDraft: draft,
+    };
+    setSettings(next);
+    await persistSchoolSettings(next);
+    flashStatus('Saved website draft');
+  };
+
+  const handlePublishWebsite = async (config: WebsiteConfig, note?: string) => {
+    if (adapter.kind === 'supabase') {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'publishWebsite',
+          schoolId: settings.schoolId,
+          config,
+          note,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        version?: number;
+        websiteConfig?: WebsiteConfig;
+        websiteHistory?: WebsiteSnapshotVersion[];
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.websiteConfig) {
+        throw new Error(data?.error || 'Failed to publish website configuration.');
+      }
+      setSettings((prev) => ({
+        ...prev,
+        websiteConfig: data.websiteConfig,
+        websiteHistory: data.websiteHistory ?? prev.websiteHistory,
+        websiteDraft: undefined,
+      }));
+      flashStatus(`Published website v${data.version ?? data.websiteConfig.version}`);
+      return;
+    }
+
+    const existingConfig = settings.websiteConfig ?? DEFAULT_WEBSITE_CONFIG;
+    const existingHistory = settings.websiteHistory ?? [];
+    const maxHistVer = existingHistory.reduce((max, h) => Math.max(max, h.version), 0);
+    const nextVersion = Math.max(existingConfig.version, maxHistVer, 0) + 1;
+    const now = new Date().toISOString();
+    const actorName = user?.displayName || user?.email || 'Owner';
+    const publishedConfig: WebsiteConfig = {
+      ...config,
+      version: nextVersion,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    const snapshot: WebsiteSnapshotVersion = {
+      version: nextVersion,
+      publishedAt: now,
+      publishedBy: actorName,
+      note,
+      config: publishedConfig,
+    };
+    const next: SchoolSettings = {
+      ...settings,
+      websiteConfig: publishedConfig,
+      websiteHistory: [snapshot, ...existingHistory].slice(0, 15),
+      websiteDraft: undefined,
+    };
+    setSettings(next);
+    await persistSchoolSettings(next);
+    addAudit('PUBLISH_WEBSITE', 'website', `v${nextVersion}`, note || `Published website v${nextVersion}`);
+    flashStatus(`Published website v${nextVersion}`);
+  };
+
+  const handleRollbackWebsite = async (version: number) => {
+    if (adapter.kind === 'supabase') {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/uat/erp', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'rollbackWebsite',
+          schoolId: settings.schoolId,
+          version,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        version?: number;
+        restoredFromVersion?: number;
+        websiteConfig?: WebsiteConfig;
+        websiteHistory?: WebsiteSnapshotVersion[];
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.websiteConfig) {
+        throw new Error(data?.error || 'Failed to restore website version.');
+      }
+      setSettings((prev) => ({
+        ...prev,
+        websiteConfig: data.websiteConfig,
+        websiteHistory: data.websiteHistory ?? prev.websiteHistory,
+        websiteDraft: undefined,
+      }));
+      flashStatus(`Restored website from v${version} as v${data.version ?? data.websiteConfig.version}`);
+      return;
+    }
+
+    const existingHistory = settings.websiteHistory ?? [];
+    const target = existingHistory.find((h) => h.version === version);
+    if (!target) {
+      throw new Error(`Website snapshot v${version} not found.`);
+    }
+    const existingConfig = settings.websiteConfig ?? DEFAULT_WEBSITE_CONFIG;
+    const maxHistVer = existingHistory.reduce((max, h) => Math.max(max, h.version), 0);
+    const nextVersion = Math.max(existingConfig.version, maxHistVer, 0) + 1;
+    const now = new Date().toISOString();
+    const actorName = user?.displayName || user?.email || 'Owner';
+    const restoredConfig: WebsiteConfig = {
+      ...target.config,
+      version: nextVersion,
+      updatedAt: now,
+      updatedBy: actorName,
+    };
+    const snapshot: WebsiteSnapshotVersion = {
+      version: nextVersion,
+      publishedAt: now,
+      publishedBy: actorName,
+      note: `Rollback to v${version}`,
+      config: restoredConfig,
+    };
+    const next: SchoolSettings = {
+      ...settings,
+      websiteConfig: restoredConfig,
+      websiteHistory: [snapshot, ...existingHistory].slice(0, 15),
+      websiteDraft: undefined,
+    };
+    setSettings(next);
+    await persistSchoolSettings(next);
+    addAudit('ROLLBACK_WEBSITE', 'website', `v${nextVersion}`, `Rolled back to v${version}`);
+    flashStatus(`Restored website from v${version} as v${nextVersion}`);
+  };
+
+  const handleReturnToWebsite = () => {
+    setView('website');
+    handleTrackNavigation('public_website');
+    void refreshPublicOverview();
+    void hydrateSnapshot();
   };
 
   const handleAllocateStudentId = async (enrollmentType: 'school' | 'coaching' = 'school'): Promise<string> => {
@@ -902,6 +1058,7 @@ export default function App() {
           <StudentPortalView
             schoolId={settings.schoolId}
             schoolName={settings.schoolName}
+            schoolLogoUrl={settings.schoolLogoUrl}
             sectionsEnabled={studentSession.remoteData?.sectionsEnabled ?? areSectionsEnabled(settings)}
             student={activeStudentRecord}
             attendance={studentSession.remoteData?.attendance ?? attendanceEvents}
@@ -918,17 +1075,19 @@ export default function App() {
                 : undefined
             }
             onChangePassword={() => setShowStudentPasswordChange(true)}
-            onBackToWebsite={() => setView('website')}
+            onBackToWebsite={handleReturnToWebsite}
             onSignOut={() => void handleStudentSignOut()}
           />
         ) : (
           <PublicWebsite
             content={content}
             settings={settings}
+            classes={classes}
             activeDbProvider={settings.dbProvider}
             toppers={effectiveToppers}
             studentCount={effectiveStudentCount}
             classCount={effectiveClassCount}
+            hydrated={hydrated}
             pendingNotice={pendingWebsiteNotice}
             onSignOutPending={handleSignOut}
             onOpenPortal={handleOpenPortalEntry}
@@ -942,10 +1101,12 @@ export default function App() {
         <PublicWebsite
           content={content}
           settings={settings}
+          classes={classes}
           activeDbProvider={settings.dbProvider}
           toppers={effectiveToppers}
           studentCount={effectiveStudentCount}
           classCount={effectiveClassCount}
+          hydrated={hydrated}
           pendingNotice={pendingWebsiteNotice}
           onSignOutPending={handleSignOut}
           onOpenPortal={handleOpenPortalEntry}
@@ -963,17 +1124,19 @@ export default function App() {
           onClearAuthError={() => setAuthError(null)}
           backendDisplayName={adapter.displayName}
           canResetLocalDemo={adapter.kind === 'local'}
+          hydrated={hydrated}
           saveStatus={saveStatus}
+          toppers={effectiveToppers}
           onSignIn={handleSignIn}
           onSignOut={handleSignOut}
           onTrackModule={handleTrackNavigation}
-          onBackToWebsite={() => {
-            setView('website');
-            handleTrackNavigation('public_website');
-          }}
+          onBackToWebsite={handleReturnToWebsite}
           settings={settings}
           onUpdateSettings={setSettings}
           onSaveSettings={handleSaveSettings}
+          onSaveWebsiteDraft={handleSaveWebsiteDraft}
+          onPublishWebsite={handlePublishWebsite}
+          onRollbackWebsite={handleRollbackWebsite}
           onAllocateStudentId={handleAllocateStudentId}
           onExportBackup={handleExportBackup}
           onResetDemoData={adapter.kind === 'local' ? handleResetDemoData : undefined}
@@ -1155,12 +1318,24 @@ export default function App() {
       <PortalLoginModal
         open={loginModalOpen}
         schoolName={settings.schoolName}
+        schoolLogoUrl={settings.schoolLogoUrl}
         authLoading={authLoading}
         authError={authError}
         onClose={() => setLoginModalOpen(false)}
         onGoogleSignIn={handleSignIn}
         onStudentLogin={handleStudentLogin}
       />
+      {!hydrated && (
+        <div className="pointer-events-none fixed bottom-4 left-4 z-40 rounded-full border border-slate-200 bg-white/95 px-3.5 py-1.5 shadow-md backdrop-blur-xs">
+          <SchoolLogoLoader
+            logoUrl={settings.schoolLogoUrl}
+            schoolName={settings.schoolName}
+            size="sm"
+            inline
+            label="Loading campus data…"
+          />
+        </div>
+      )}
       <OfflineIndicator />
     </ErrorBoundary>
   );

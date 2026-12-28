@@ -1,8 +1,5 @@
 package com.successsarthi.app.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,14 +11,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Publish
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,8 +34,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,14 +45,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.PublicContentItem
+import com.successsarthi.app.data.model.WebsiteConfig
+import com.successsarthi.app.data.model.WebsiteSectionConfig
+import com.successsarthi.app.data.model.defaultWebsiteConfig
+import com.successsarthi.app.data.model.defaultWebsiteSections
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
-import com.successsarthi.app.ui.components.encodeLogoDataUrl
+import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
+import com.successsarthi.app.ui.components.UploadedMediaResult
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 
 @Composable
@@ -57,8 +71,82 @@ fun WebsiteCmsModule(
     onUpsertItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteItem: (String) -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
+    var subTab by remember { mutableIntStateOf(0) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = subTab == 0,
+                onClick = { subTab = 0 },
+                label = { Text("Content Items (${snapshot.content.size})") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SarthiColors.Navy,
+                    selectedLabelColor = Color.White,
+                ),
+            )
+            FilterChip(
+                selected = subTab == 1,
+                onClick = { subTab = 1 },
+                label = { Text("Website Builder & Versions") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SarthiColors.Navy,
+                    selectedLabelColor = Color.White,
+                ),
+            )
+        }
+
+        if (subTab == 0) {
+            CmsContentItemsSection(
+                snapshot = snapshot,
+                busyKeys = busyKeys,
+                onUploadBytes = { folder, fileName, contentType, bytes, width, height, magicHex ->
+                    vm?.uploadMediaToR2(folder, fileName, contentType, bytes, width, height, magicHex)
+                        ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                },
+                onUpsertItem = onUpsertItem,
+                onDeleteItem = { item ->
+                    if (!item.r2Key.isNullOrBlank()) {
+                        vm?.deleteR2Object(item.r2Key)
+                    }
+                    onDeleteItem(item.id)
+                },
+            )
+        } else {
+            WebsiteBuilderSection(
+                snapshot = snapshot,
+                busyKeys = busyKeys,
+                onSaveDraft = { draft ->
+                    vm?.saveSchoolSettings(snapshot.settings.copy(websiteDraft = draft))
+                },
+                onPublishWebsite = { config, note ->
+                    vm?.publishWebsiteConfig(config, note)
+                },
+                onRollbackWebsite = { version ->
+                    vm?.rollbackWebsiteConfig(version)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CmsContentItemsSection(
+    snapshot: ErpSnapshot,
+    busyKeys: Set<String>,
+    onUploadBytes: suspend (
+        folder: String,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        width: Int?,
+        height: Int?,
+        magicHex: String?,
+    ) -> Result<UploadedMediaResult>,
+    onUpsertItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
+    onDeleteItem: (PublicContentItem) -> Unit,
+) {
     val isSavingCms = "cms_save" in busyKeys
-    val context = LocalContext.current
     var formOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<PublicContentItem?>(null) }
     var section by remember { mutableStateOf("banner") }
@@ -66,166 +154,519 @@ fun WebsiteCmsModule(
     var subtitle by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
     var mediaUrl by remember { mutableStateOf("") }
+    var r2Key by remember { mutableStateOf<String?>(null) }
+    var sortOrderText by remember { mutableStateOf("1") }
     var visible by remember { mutableStateOf(true) }
+    var consentVerified by remember { mutableStateOf(true) }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val encoded = encodeLogoDataUrl(context, uri, 640)
-            if (encoded != null) mediaUrl = encoded
-        }
+    val sortedItems = remember(snapshot.content) {
+        snapshot.content.sortedWith(compareBy<PublicContentItem> { it.section }.thenBy { it.sortOrder }.thenBy { it.title })
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(
-            color = SarthiColors.SurfaceWhite,
-            shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, SarthiColors.Border),
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Website & App Content CMS", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                        Text("Owner control over banners, wings, gallery & public notices", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            editing = null; section = "banner"; title = ""; subtitle = ""; category = ""; mediaUrl = ""; visible = true
-                            formOpen = !formOpen
-                        },
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (formOpen) "Close" else "New Item")
-                    }
-                }
+    fun swapOrder(item: PublicContentItem, delta: Int) {
+        val group = sortedItems.filter { it.section == item.section }
+        val idx = group.indexOfFirst { it.id == item.id }
+        val targetIdx = idx + delta
+        if (idx < 0 || targetIdx !in group.indices) return
+        val other = group[targetIdx]
+        val itemOrder = if (item.sortOrder == other.sortOrder) idx + 1 else item.sortOrder
+        val otherOrder = if (item.sortOrder == other.sortOrder) targetIdx + 1 else other.sortOrder
+        onUpsertItem(item.copy(sortOrder = otherOrder)) {}
+        onUpsertItem(other.copy(sortOrder = itemOrder)) {}
+    }
 
-                if (formOpen) {
-                    Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SarthiDropdown(
-                                label = "Section",
-                                selectedValue = section,
-                                options = listOf(
-                                    "banner" to "Hero Banner",
-                                    "catalog" to "Campus Wing / Facility",
-                                    "gallery" to "Gallery Photo",
-                                    "notice" to "Public Noticeboard",
-                                ),
-                                onSelect = { section = it },
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Website & App Content CMS", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text("Owner control over banners, wings, gallery & public notices", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                }
+                OutlinedButton(
+                    onClick = {
+                        editing = null
+                        section = "banner"
+                        title = ""
+                        subtitle = ""
+                        category = ""
+                        mediaUrl = ""
+                        r2Key = null
+                        sortOrderText = "${snapshot.content.size + 1}"
+                        visible = true
+                        consentVerified = true
+                        formOpen = !formOpen
+                    },
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (formOpen) "Close" else "New Item")
+                }
+            }
+
+            if (formOpen) {
+                val r2Folder = when (section) {
+                    "banner" -> "banners"
+                    "catalog" -> "catalog"
+                    else -> "gallery"
+                }
+                Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SarthiDropdown(
+                            label = "Section",
+                            selectedValue = section,
+                            options = listOf(
+                                "banner" to "Hero Banner",
+                                "catalog" to "Campus Wing / Facility",
+                                "gallery" to "Gallery Photo",
+                                "notice" to "Public Noticeboard",
+                            ),
+                            onSelect = { section = it },
+                        )
+                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = subtitle, onValueChange = { subtitle = it }, label = { Text("Description / Body") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Badge / Category") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = sortOrderText,
+                                onValueChange = { sortOrderText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Sort Order") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(104.dp),
                             )
-                            OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = subtitle, onValueChange = { subtitle = it }, label = { Text("Description / Body") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                            OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Badge / Category") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = if (mediaUrl.startsWith("data:")) "(Uploaded Image)" else mediaUrl,
-                                    onValueChange = { mediaUrl = it },
-                                    label = { Text("Image URL (optional)") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Icon(Icons.Outlined.PhotoCamera, contentDescription = "Pick image", modifier = Modifier.size(18.dp))
-                                }
-                            }
+                        }
+
+                        if (section != "notice") {
+                            UnifiedFileUploaderBar(
+                                label = "Upload Image to Cloudflare R2 ($r2Folder)",
+                                folder = r2Folder,
+                                allowDocuments = false,
+                                allowCrop = true,
+                                defaultAspectRatio = if (section == "banner") 16f / 9f else 4f / 3f,
+                                currentUrl = mediaUrl.takeIf { it.isNotBlank() },
+                                currentName = r2Key?.substringAfterLast('/') ?: if (mediaUrl.isNotBlank()) "Current Image" else null,
+                                onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                                    onUploadBytes(r2Folder, fileName, contentType, bytes, width, height, magicHex)
+                                },
+                                onUploaded = { res ->
+                                    mediaUrl = res.url
+                                    r2Key = res.key.takeIf { it.isNotBlank() }
+                                },
+                                onRemove = {
+                                    mediaUrl = ""
+                                    r2Key = null
+                                },
+                            )
+                            OutlinedTextField(
+                                value = if (mediaUrl.startsWith("data:")) "(Embedded Image)" else mediaUrl,
+                                onValueChange = {
+                                    mediaUrl = it
+                                    if (it.isBlank()) r2Key = null
+                                },
+                                label = { Text("Or paste Image URL (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Visible on website & app", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                            Switch(checked = visible, onCheckedChange = { visible = it })
+                        }
+                        if (section == "gallery") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Visible on website & app", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
-                                Switch(checked = visible, onCheckedChange = { visible = it })
+                                Text(
+                                    "Parental consent verified (required for public gallery)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkMuted,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Switch(checked = consentVerified, onCheckedChange = { consentVerified = it })
                             }
-                            Button(
-                                onClick = {
-                                    onUpsertItem(
-                                        (editing ?: PublicContentItem()).copy(
-                                            section = section,
-                                            title = title.trim(),
-                                            subtitle = subtitle.trim(),
-                                            category = category.trim(),
-                                            mediaUrl = mediaUrl.trim(),
-                                            visible = visible,
-                                        )
-                                    ) { ok ->
-                                        if (ok) {
-                                            formOpen = false
-                                            editing = null
-                                        }
+                        }
+                        Button(
+                            onClick = {
+                                onUpsertItem(
+                                    (editing ?: PublicContentItem()).copy(
+                                        section = section,
+                                        title = title.trim(),
+                                        subtitle = subtitle.trim(),
+                                        category = category.trim(),
+                                        mediaUrl = mediaUrl.trim(),
+                                        r2Key = r2Key,
+                                        sortOrder = sortOrderText.toIntOrNull() ?: 0,
+                                        visible = visible,
+                                        consentVerified = if (section == "gallery") consentVerified else editing?.consentVerified,
+                                    )
+                                ) { ok ->
+                                    if (ok) {
+                                        formOpen = false
+                                        editing = null
                                     }
-                                },
-                                enabled = !isSavingCms && title.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                            ) {
-                                if (isSavingCms) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Saving...")
-                                } else {
-                                    Text(if (editing != null) "Update Item" else "Publish Item")
                                 }
+                            },
+                            enabled = !isSavingCms && title.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            if (isSavingCms) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Saving...")
+                            } else {
+                                Text(if (editing != null) "Update Item" else "Publish Item")
                             }
                         }
                     }
                 }
+            }
 
-                snapshot.content.forEach { item ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (item.mediaUrl.isNotBlank()) {
-                            SmartSchoolImage(
-                                url = item.mediaUrl,
-                                contentDescription = item.title,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                            ) {}
+            sortedItems.forEach { item ->
+                val sectionItems = sortedItems.filter { it.section == item.section }
+                val idxInSection = sectionItems.indexOfFirst { it.id == item.id }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (item.mediaUrl.isNotBlank()) {
+                        SmartSchoolImage(
+                            url = item.mediaUrl,
+                            contentDescription = item.title,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        ) {}
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            StatusPill("${item.section.uppercase()} #${item.sortOrder}", SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                            if (!item.visible) {
+                                StatusPill("HIDDEN", SarthiColors.SurfaceSubtle, SarthiColors.InkSubtle)
+                            }
+                            if (item.section == "gallery" && item.consentVerified == false) {
+                                StatusPill("NO CONSENT", SarthiColors.WarningBg, SarthiColors.WarningText)
+                            }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(item.section.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                                if (!item.visible) {
-                                    StatusPill("HIDDEN", SarthiColors.SurfaceSubtle, SarthiColors.InkSubtle)
+                        Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (item.subtitle.isNotBlank()) {
+                            Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 2)
+                        }
+                    }
+                    if (idxInSection > 0) {
+                        IconButton(onClick = { swapOrder(item, -1) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    if (idxInSection in 0 until sectionItems.lastIndex) {
+                        IconButton(onClick = { swapOrder(item, 1) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(onClick = {
+                        editing = item
+                        section = item.section
+                        title = item.title
+                        subtitle = item.subtitle
+                        category = item.category
+                        mediaUrl = item.mediaUrl
+                        r2Key = item.r2Key
+                        sortOrderText = item.sortOrder.toString()
+                        visible = item.visible
+                        consentVerified = item.consentVerified != false
+                        formOpen = true
+                    }) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
+                    }
+                    val isDeleting = "cms_del_${item.id}" in busyKeys
+                    IconButton(onClick = { onDeleteItem(item) }, enabled = !isDeleting) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
+                        } else {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete content item", tint = SarthiColors.DangerText)
+                        }
+                    }
+                }
+                HorizontalDivider(color = SarthiColors.Border)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebsiteBuilderSection(
+    snapshot: ErpSnapshot,
+    busyKeys: Set<String>,
+    onSaveDraft: (WebsiteConfig) -> Unit,
+    onPublishWebsite: (WebsiteConfig, String?) -> Unit,
+    onRollbackWebsite: (Int) -> Unit,
+) {
+    val isPublishing = "website_publish" in busyKeys
+    val isSavingSettings = "settings_save" in busyKeys
+    val liveConfig = snapshot.settings.websiteConfig ?: defaultWebsiteConfig()
+    val seedConfig = snapshot.settings.websiteDraft ?: liveConfig
+
+    var draft by remember(seedConfig) {
+        val mergedSections = mergeCanonicalSections(seedConfig.sections)
+        mutableStateOf(seedConfig.copy(sections = mergedSections))
+    }
+    var expandedSectionId by remember { mutableStateOf<String?>(null) }
+    var publishNote by remember { mutableStateOf("") }
+
+    fun updateSection(sectionId: String, transform: (WebsiteSectionConfig) -> WebsiteSectionConfig) {
+        draft = draft.copy(
+            sections = draft.sections.map { sec ->
+                if (sec.id == sectionId) transform(sec) else sec
+            }
+        )
+    }
+
+    fun moveSection(index: Int, delta: Int) {
+        val ordered = draft.sections.sortedBy { it.order }.toMutableList()
+        val target = index + delta
+        if (index !in ordered.indices || target !in ordered.indices) return
+        val swapped = ordered.removeAt(index)
+        ordered.add(target, swapped)
+        draft = draft.copy(
+            sections = ordered.mapIndexed { idx, sec -> sec.copy(order = idx + 1) }
+        )
+    }
+
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Website Sections & Theme", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text(
+                        text = "Live v${liveConfig.version} · ${if (snapshot.settings.websiteDraft != null) "Draft changes saved" else "Synced with live"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                        color = SarthiColors.GoldDark,
+                    )
+                }
+                StatusPill("v${liveConfig.version} LIVE", SarthiColors.SuccessBg, SarthiColors.SuccessText)
+            }
+
+            val orderedSections = remember(draft.sections) { draft.sections.sortedBy { it.order } }
+            orderedSections.forEachIndexed { idx, sec ->
+                val isExpanded = expandedSectionId == sec.id
+                Surface(
+                    color = SarthiColors.SurfaceSubtle,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("${idx + 1}. ${sec.label}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                                if (!sec.heading.isNullOrBlank()) {
+                                    Text(sec.heading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            if (item.subtitle.isNotBlank()) {
-                                Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 2)
+                            if (idx > 0) {
+                                IconButton(onClick = { moveSection(idx, -1) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move section up", tint = SarthiColors.InkMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            if (idx < orderedSections.lastIndex) {
+                                IconButton(onClick = { moveSection(idx, 1) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move section down", tint = SarthiColors.InkMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = { expandedSectionId = if (isExpanded) null else sec.id },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit section copy", tint = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                            }
+                            Switch(
+                                checked = sec.enabled,
+                                onCheckedChange = { enabled -> updateSection(sec.id) { it.copy(enabled = enabled) } },
+                            )
+                        }
+
+                        if (isExpanded) {
+                            OutlinedTextField(
+                                value = sec.heading.orEmpty(),
+                                onValueChange = { v -> updateSection(sec.id) { it.copy(heading = v) } },
+                                label = { Text("Section Heading") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = sec.subheading.orEmpty(),
+                                onValueChange = { v -> updateSection(sec.id) { it.copy(subheading = v) } },
+                                label = { Text("Subheading / Intro") },
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = sec.badgeText.orEmpty(),
+                                    onValueChange = { v -> updateSection(sec.id) { it.copy(badgeText = v) } },
+                                    label = { Text("Badge Text") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SarthiDropdown(
+                                    label = "Tone",
+                                    selectedValue = sec.backgroundTone ?: "light",
+                                    options = listOf("light" to "Light", "slate" to "Slate", "navy" to "Navy", "warm" to "Warm"),
+                                    onSelect = { tone -> updateSection(sec.id) { it.copy(backgroundTone = tone) } },
+                                    modifier = Modifier.weight(0.9f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = sec.primaryCtaLabel.orEmpty(),
+                                    onValueChange = { v -> updateSection(sec.id) { it.copy(primaryCtaLabel = v) } },
+                                    label = { Text("Primary CTA") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = sec.secondaryCtaLabel.orEmpty(),
+                                    onValueChange = { v -> updateSection(sec.id) { it.copy(secondaryCtaLabel = v) } },
+                                    label = { Text("Secondary CTA") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
-                        IconButton(onClick = {
-                            editing = item
-                            section = item.section
-                            title = item.title
-                            subtitle = item.subtitle
-                            category = item.category
-                            mediaUrl = item.mediaUrl
-                            visible = item.visible
-                            formOpen = true
-                        }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = SarthiColors.Border)
+            Text("Highlights & Footer Copy", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.nfcTitle.orEmpty(),
+                    onValueChange = { draft = draft.copy(nfcTitle = it) },
+                    label = { Text("NFC Stat Title") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.nfcLabel.orEmpty(),
+                    onValueChange = { draft = draft.copy(nfcLabel = it) },
+                    label = { Text("NFC Stat Label") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            OutlinedTextField(
+                value = draft.footerText.orEmpty(),
+                onValueChange = { draft = draft.copy(footerText = it) },
+                label = { Text("Footer Caption") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = publishNote,
+                onValueChange = { publishNote = it },
+                label = { Text("Publish Note (optional)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onSaveDraft(draft) },
+                    enabled = !isSavingSettings && !isPublishing,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) {
+                    Text(if (isSavingSettings) "Saving..." else "Save Draft")
+                }
+                Button(
+                    onClick = {
+                        onPublishWebsite(draft, publishNote.trim().ifBlank { null })
+                        publishNote = ""
+                    },
+                    enabled = !isPublishing,
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    modifier = Modifier.weight(1.2f).height(48.dp),
+                ) {
+                    if (isPublishing) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Publishing...")
+                    } else {
+                        Icon(Icons.Outlined.Publish, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Publish Live")
+                    }
+                }
+            }
+        }
+    }
+
+    val history = snapshot.settings.websiteHistory.orEmpty()
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.History, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                Text("Published Versions & Rollback (${history.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+            }
+            if (history.isEmpty()) {
+                Text("Publish changes above to record versioned snapshots for one-tap rollback.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+            } else {
+                history.forEach { ver ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "v${ver.version} · ${ver.publishedBy}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SarthiColors.Ink,
+                            )
+                            Text(
+                                text = listOfNotNull(ver.publishedAt.take(16).replace('T', ' '), ver.note?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 2,
+                            )
                         }
-                        val isDeleting = "cms_del_${item.id}" in busyKeys
-                        IconButton(onClick = { onDeleteItem(item.id) }, enabled = !isDeleting) {
-                            if (isDeleting) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
-                            } else {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete content item", tint = SarthiColors.DangerText)
-                            }
+                        TextButton(
+                            onClick = { onRollbackWebsite(ver.version) },
+                            enabled = !isPublishing,
+                        ) {
+                            Text("Rollback")
                         }
                     }
                     HorizontalDivider(color = SarthiColors.Border)
@@ -233,4 +674,12 @@ fun WebsiteCmsModule(
             }
         }
     }
+}
+
+private fun mergeCanonicalSections(sections: List<WebsiteSectionConfig>): List<WebsiteSectionConfig> {
+    val byId = sections.associateBy { it.id }
+    val merged = defaultWebsiteSections().map { def ->
+        byId[def.id] ?: def
+    }
+    return merged.sortedBy { it.order }
 }

@@ -3,18 +3,21 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { resolveAppEnvironment } from '@/lib/config/environment';
 import { verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { readStudentSessionFromRequest } from '@/lib/server/studentAuth';
 
 export async function POST(req: Request) {
   try {
     const identity = await verifyFirebaseBearerToken(req);
-    if (!identity) {
+    const studentSession = identity ? null : readStudentSessionFromRequest(req);
+    if (!identity && !studentSession) {
       return NextResponse.json({ error: 'Authentication required to download files.' }, { status: 401 });
     }
 
     const body = await req.json().catch(() => null);
     const { key } = body ?? {};
     const trimmedKey = typeof key === 'string' ? key.trim() : '';
-    const schoolPrefix = `${(process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim()}/`;
+    const configuredSchool = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
+    const schoolPrefix = `${configuredSchool}/`;
     if (
       !trimmedKey ||
       trimmedKey.includes('..') ||
@@ -24,6 +27,10 @@ export async function POST(req: Request) {
       !trimmedKey.startsWith(schoolPrefix)
     ) {
       return NextResponse.json({ error: 'Valid scoped object key is required.' }, { status: 400 });
+    }
+
+    if (studentSession && !trimmedKey.startsWith(`${studentSession.schoolId}/`)) {
+      return NextResponse.json({ error: 'Object key does not match student school scope.' }, { status: 403 });
     }
 
     const accountId = process.env.R2_ACCOUNT_ID?.trim();

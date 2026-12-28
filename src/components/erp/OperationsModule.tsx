@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
+import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import {
   DEFAULT_EXAMS,
   DEFAULT_SUBJECTS,
@@ -19,6 +21,7 @@ import {
   type AssignableRole,
 } from '../../lib/auth/permissions';
 import type {
+  AcademicAttachment,
   AcademicItem,
   AccountAuditRecord,
   ApprovalStatus,
@@ -37,6 +40,8 @@ import type {
 interface Props {
   section: 'academics' | 'notices' | 'operations' | 'audit';
   schoolId?: string;
+  schoolName?: string;
+  schoolLogoUrl?: string;
   sectionsEnabled?: boolean;
   currentUserRole?: UserRole | null;
   currentUserEmail?: string;
@@ -74,6 +79,8 @@ interface Props {
 export const OperationsModule: React.FC<Props> = ({
   section,
   schoolId = 'success-sarthi',
+  schoolName,
+  schoolLogoUrl,
   sectionsEnabled = true,
   currentUserRole = null,
   currentUserEmail,
@@ -114,9 +121,57 @@ export const OperationsModule: React.FC<Props> = ({
   const [acSection, setAcSection] = useState(classes[0]?.section || 'A');
   const [acSubject, setAcSubject] = useState('Mathematics');
   const [acTitle, setAcTitle] = useState('');
+  const [acDescription, setAcDescription] = useState('');
+  const [acDueDate, setAcDueDate] = useState('');
+  const [acAttachments, setAcAttachments] = useState<AcademicAttachment[]>([]);
   const [acSlot, setAcSlot] = useState('Due next working day');
   const [acTeacher, setAcTeacher] = useState(staff[0]?.name || 'Teacher');
   const [editingAc, setEditingAc] = useState<AcademicItem | null>(null);
+  const [downloadingAttKey, setDownloadingAttKey] = useState<string | null>(null);
+  const [attError, setAttError] = useState<string | null>(null);
+
+  const toAcademicAttachments = (assets: UploadedAsset[]): AcademicAttachment[] =>
+    assets.map((a) => ({
+      key: a.key,
+      name: a.name,
+      url: a.url,
+      contentType: a.contentType,
+      size: a.size,
+    }));
+
+  const toUploadedAssets = (attachments?: AcademicAttachment[]): UploadedAsset[] =>
+    (attachments ?? []).map((a) => ({
+      key: a.key,
+      name: a.name,
+      url: a.url,
+      contentType: a.contentType,
+      size: a.size,
+      mode: a.key.startsWith('local-') || a.url.startsWith('blob:') ? 'prototype-local' : 'cloudflare-r2',
+    }));
+
+  const handleOpenAcademicAttachment = async (att: AcademicAttachment) => {
+    setAttError(null);
+    if (att.key && !att.key.startsWith('local-')) {
+      setDownloadingAttKey(att.key);
+      try {
+        const res = await getPresignedDownloadUrl(att.key);
+        window.open(res.downloadUrl, '_blank', 'noopener,noreferrer');
+        return;
+      } catch (err) {
+        if (att.url) {
+          window.open(att.url, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        setAttError(err instanceof Error ? err.message : 'Unable to download attachment.');
+        return;
+      } finally {
+        setDownloadingAttKey(null);
+      }
+    }
+    if (att.url) {
+      window.open(att.url, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   // Marks entry state
   const [mkExam, setMkExam] = useState<string>(DEFAULT_EXAMS[0]);
@@ -689,21 +744,32 @@ export const OperationsModule: React.FC<Props> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!acTitle.trim()) return;
+              const resolvedTitle =
+                acTitle.trim() ||
+                (acAttachments.length > 0
+                  ? `${acSubject} ${acKind} (${acAttachments.length} attachment${acAttachments.length > 1 ? 's' : ''})`
+                  : acDescription.trim().slice(0, 60));
+              if (!resolvedTitle) return;
               const item: AcademicItem = {
                 id: `ac-${Date.now()}`,
                 kind: acKind,
                 className: acClass,
                 section: sectionsEnabled ? (acSection || 'A') : '',
                 subject: acSubject.trim() || 'General',
-                title: acTitle.trim(),
-                dateOrSlot: acSlot.trim() || 'Scheduled',
+                title: resolvedTitle,
+                dateOrSlot: acSlot.trim() || (acDueDate ? `Due ${acDueDate}` : 'Scheduled'),
                 teacherName: acTeacher || staff[0]?.name || 'Teacher',
                 published: true,
+                description: acDescription.trim() || undefined,
+                dueDate: acDueDate || undefined,
+                attachments: acAttachments.length > 0 ? acAttachments : undefined,
               };
               onAddAcademic(item);
               onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${formatClassLabel(item.className, item.section, sectionsEnabled)})`);
               setAcTitle('');
+              setAcDescription('');
+              setAcDueDate('');
+              setAcAttachments([]);
               setFeedback(`Published ${item.kind} item.`);
             }}
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
@@ -738,26 +804,116 @@ export const OperationsModule: React.FC<Props> = ({
                 ))}
               </select>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <input required value={acTitle} onChange={(e) => setAcTitle(e.target.value)} placeholder="Homework task, period title, or exam name..." className="flex-1 min-w-[220px] rounded-md border border-slate-300 px-3 py-2 text-xs" />
-              <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <input
+                value={acTitle}
+                onChange={(e) => setAcTitle(e.target.value)}
+                placeholder="Homework task, period title, or exam name (or attach files below)..."
+                className="sm:col-span-3 rounded-md border border-slate-300 px-3 py-2 text-xs"
+              />
+              <div>
+                <input
+                  type="date"
+                  value={acDueDate}
+                  onChange={(e) => setAcDueDate(e.target.value)}
+                  aria-label="Due Date"
+                  title="Due Date"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              value={acDescription}
+              onChange={(e) => setAcDescription(e.target.value)}
+              placeholder="Homework instructions, chapter details, or exam syllabus notes (optional)..."
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+            />
+            <UnifiedFileUploader
+              folder="homework"
+              schoolId={schoolId}
+              multiple
+              allowCamera
+              enableCrop
+              accept="image/*,.pdf,application/pdf"
+              maxSizeMb={10}
+              schoolLogoUrl={schoolLogoUrl}
+              schoolName={schoolName}
+              label="Attachments (Worksheets, Photos, or PDFs — optional)"
+              hint="Images or PDFs up to 10 MB each. Type text only, attach files only, or combine both."
+              value={toUploadedAssets(acAttachments)}
+              onUploaded={(assets) => {
+                const list = Array.isArray(assets) ? assets : [assets];
+                setAcAttachments(toAcademicAttachments(list));
+              }}
+              onRemove={(removed) => {
+                setAcAttachments((prev) => prev.filter((a) => a.key !== removed.key));
+              }}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-xs text-emerald-700">{feedback}</span>
+              <button
+                type="submit"
+                disabled={!acTitle.trim() && !acDescription.trim() && acAttachments.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+              >
                 <Plus className="h-3.5 w-3.5" /> Add Item
               </button>
             </div>
-            {feedback && <p className="text-xs text-emerald-700">{feedback}</p>}
           </form>
+
+          {attError && (
+            <p className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {attError}
+            </p>
+          )}
 
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
           {filteredAcademics.map((ac) => {
             const delKey = `ac:${ac.id}`;
             return (
-              <div key={ac.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
-                <div>
-                  <p className="text-slate-500 capitalize">
-                    {ac.kind} · {formatClassLabel(ac.className, ac.section, sectionsEnabled)} · {ac.subject}
-                  </p>
-                  <p className="mt-0.5 text-sm font-semibold text-[#0F2942]">{ac.title}</p>
+              <div key={ac.id} className="flex flex-wrap items-start justify-between gap-3 p-4 text-xs">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-slate-500 capitalize">
+                      {ac.kind} · {formatClassLabel(ac.className, ac.section, sectionsEnabled)} · {ac.subject}
+                    </p>
+                    {ac.dueDate && (
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-800">
+                        Due: {ac.dueDate}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm font-semibold text-[#0F2942]">{ac.title}</p>
+                  {ac.description && (
+                    <p className="text-slate-600 whitespace-pre-line">{ac.description}</p>
+                  )}
                   <p className="text-slate-500">{ac.dateOrSlot} · {ac.teacherName}</p>
+                  {ac.attachments && ac.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {ac.attachments.map((att) => {
+                        const isOpening = downloadingAttKey === att.key;
+                        return (
+                          <button
+                            key={att.key}
+                            type="button"
+                            disabled={isOpening}
+                            onClick={() => void handleOpenAcademicAttachment(att)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-[#0F2942] hover:border-[#0F2942] hover:bg-white disabled:opacity-60 cursor-pointer"
+                          >
+                            {isOpening ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : att.contentType === 'application/pdf' ? (
+                              <FileText className="h-3 w-3 text-rose-600" />
+                            ) : (
+                              <Download className="h-3 w-3 text-[#0F2942]" />
+                            )}
+                            <span className="max-w-[160px] truncate">{att.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -804,21 +960,59 @@ export const OperationsModule: React.FC<Props> = ({
 
         {editingAc && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-            <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
+            <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs">
               <div className="flex items-center justify-between border-b border-slate-200 pb-2">
                 <h3 className="font-display text-lg font-semibold text-[#0F2942]">Edit Academic Item</h3>
                 <button type="button" onClick={() => setEditingAc(null)} className="p-1 hover:bg-slate-100 rounded cursor-pointer"><X className="h-4 w-4" /></button>
               </div>
-              <input value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <input value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} placeholder="Title" className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <div className="grid grid-cols-2 gap-2">
-                <input value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} placeholder="Class" className="rounded border border-slate-300 px-3 py-1.5" />
                 {sectionsEnabled && (
-                  <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                  <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} placeholder="Section" className="rounded border border-slate-300 px-3 py-1.5" />
                 )}
-                <input value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
-                <input value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} placeholder="Subject" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} placeholder="Date / Slot" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input type="date" value={editingAc.dueDate || ''} onChange={(e) => setEditingAc({ ...editingAc, dueDate: e.target.value || undefined })} aria-label="Due Date" className="rounded border border-slate-300 px-3 py-1.5" />
+                <input value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} placeholder="Teacher Name" className="rounded border border-slate-300 px-3 py-1.5" />
               </div>
-              <input value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <textarea
+                rows={3}
+                value={editingAc.description || ''}
+                onChange={(e) => setEditingAc({ ...editingAc, description: e.target.value || undefined })}
+                placeholder="Homework instructions / description..."
+                className="w-full rounded border border-slate-300 px-3 py-1.5"
+              />
+              <UnifiedFileUploader
+                folder="homework"
+                schoolId={schoolId}
+                multiple
+                allowCamera
+                enableCrop
+                accept="image/*,.pdf,application/pdf"
+                maxSizeMb={10}
+                schoolLogoUrl={schoolLogoUrl}
+                schoolName={schoolName}
+                label="Attachments"
+                hint="Add or remove worksheets, images, or PDFs"
+                value={toUploadedAssets(editingAc.attachments)}
+                onUploaded={(assets) => {
+                  const list = Array.isArray(assets) ? assets : [assets];
+                  setEditingAc((prev) =>
+                    prev ? { ...prev, attachments: toAcademicAttachments(list) } : prev
+                  );
+                }}
+                onRemove={(removed) => {
+                  setEditingAc((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          attachments: (prev.attachments ?? []).filter((a) => a.key !== removed.key),
+                        }
+                      : prev
+                  );
+                }}
+              />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditingAc(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
                 <button

@@ -1,10 +1,14 @@
 package com.successsarthi.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,20 +23,25 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,31 +58,46 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.R
+import com.successsarthi.app.data.model.AcademicAttachment
+import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.notifications.NotificationBellButton
+import com.successsarthi.app.ui.components.BrandCrest
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
+import com.successsarthi.app.ui.components.OfflineNoticeBanner
+import com.successsarthi.app.ui.components.SchoolLogoLoader
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.formatInr
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import kotlinx.coroutines.launch
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudentPortalScreen(
     state: SarthiUiState,
@@ -84,8 +108,17 @@ fun StudentPortalScreen(
     onBackHome: () -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        vm?.ensureConnectivityObserver(context.applicationContext)
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var marksSubTab by remember { mutableIntStateOf(0) }
+    var openingAttachmentKey by remember { mutableStateOf<String?>(null) }
+    var attachmentError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.pendingDeepLinkRoute) {
         val raw = state.pendingDeepLinkRoute?.trim()?.lowercase() ?: return@LaunchedEffect
         selectedTab = when (raw) {
@@ -93,8 +126,12 @@ fun StudentPortalScreen(
                 marksSubTab = 0
                 1
             }
-            "academics" -> {
+            "academics", "homework" -> {
                 marksSubTab = 1
+                1
+            }
+            "exams", "timetable" -> {
+                marksSubTab = 2
                 1
             }
             "attendance" -> 2
@@ -108,7 +145,8 @@ fun StudentPortalScreen(
     val student = portal?.student
     val schoolName = portal?.schoolName?.takeIf { it.isNotBlank() }
         ?: state.erpSnapshot?.settings?.schoolName?.takeIf { it.isNotBlank() }
-        ?: "Success Sarthi"
+        ?: state.publicSettings.schoolName.ifBlank { "Success Sarthi" }
+    val activeLogoUrl = state.publicSettings.schoolLogoUrl ?: state.erpSnapshot?.settings?.schoolLogoUrl
 
     val todayKey = remember { com.successsarthi.app.ui.components.todayIstDateKey() }
     val sortedAttendance = remember(portal?.attendance, student?.id, student?.loginId, student?.cardCode, student?.cardUid) {
@@ -150,39 +188,61 @@ fun StudentPortalScreen(
     val marksSummary = remember(student?.marks) {
         summarizeMarksheet(student?.marks ?: emptyList())
     }
+    val homeworkItems = remember(portal?.academics) {
+        (portal?.academics ?: emptyList()).filter { it.kind.equals("homework", ignoreCase = true) }
+    }
+    val otherAcademicItems = remember(portal?.academics) {
+        (portal?.academics ?: emptyList()).filterNot { it.kind.equals("homework", ignoreCase = true) }
+    }
 
-    Scaffold(
-        containerColor = SarthiColors.Canvas,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            Surface(color = SarthiColors.SurfaceWhite, shadowElevation = 1.dp) {
-                Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = student?.name ?: "Student Portal",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = SarthiColors.Navy,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (student != null) {
-                                    "Class ${com.successsarthi.app.data.model.formatClassLabel(student.className, student.section, portal.sectionsEnabled != false)} · Roll #${student.rollNo} · ${student.loginId}"
-                                } else {
-                                    state.studentSession?.loginId.orEmpty()
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = SarthiColors.InkSubtle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+    CompositionLocalProvider(LocalSchoolLogoUrl provides activeLogoUrl) {
+        Scaffold(
+            containerColor = SarthiColors.Canvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                Surface(color = SarthiColors.SurfaceWhite, shadowElevation = 1.dp) {
+                    Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SarthiColors.SurfaceWhite,
+                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
+                            ) {
+                                SmartSchoolImage(
+                                    url = activeLogoUrl,
+                                    contentDescription = schoolName,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    BrandCrest(sizeDp = 34)
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = student?.name ?: "Student Portal",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = SarthiColors.Navy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (student != null) {
+                                        "Class ${com.successsarthi.app.data.model.formatClassLabel(student.className, student.section, portal.sectionsEnabled != false)} · Roll #${student.rollNo} · ${student.loginId}"
+                                    } else {
+                                        state.studentSession?.loginId.orEmpty()
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         NotificationBellButton(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
@@ -246,7 +306,12 @@ fun StudentPortalScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = SarthiColors.Navy)
+                SchoolLogoLoader(
+                    logoUrl = activeLogoUrl,
+                    schoolName = schoolName,
+                    size = 72.dp,
+                    label = "Loading student portal...",
+                )
             }
             return@Scaffold
         }
@@ -258,6 +323,12 @@ fun StudentPortalScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                OfflineNoticeBanner(
+                    visible = state.offlineBannerVisible,
+                    onDismiss = { vm?.dismissOfflineBanner() },
+                )
+            }
             if (!state.statusMessage.isNullOrBlank()) {
                 item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
             }
@@ -484,31 +555,88 @@ fun StudentPortalScreen(
                     }
                 }
                 1 -> {
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = marksSubTab == 0,
-                                onClick = { marksSubTab = 0 },
-                                label = { Text("Marksheet") },
-                                leadingIcon = { Icon(Icons.Outlined.Assessment, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SarthiColors.Navy,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White,
-                                ),
-                            )
-                            FilterChip(
-                                selected = marksSubTab == 1,
-                                onClick = { marksSubTab = 1 },
-                                label = { Text("Study & Exams (${portal.academics.size})") },
-                                leadingIcon = { Icon(Icons.Outlined.Book, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SarthiColors.Navy,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White,
-                                ),
-                            )
+                    fun openAttachment(att: AcademicAttachment) {
+                        val attKey = att.key.ifBlank { att.url }
+                        attachmentError = null
+                        if (att.key.isNotBlank() && vm != null) {
+                            openingAttachmentKey = attKey
+                            scope.launch {
+                                val res = vm.presignDownloadUrl(att.key)
+                                openingAttachmentKey = null
+                                res.onSuccess { signedUrl ->
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(signedUrl)))
+                                    }.onFailure {
+                                        attachmentError = "No viewer app found to open ${att.name.ifBlank { "file" }}."
+                                    }
+                                }.onFailure { err ->
+                                    if (att.url.startsWith("http")) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.url)))
+                                        }.onFailure {
+                                            attachmentError = err.message ?: "Unable to open attachment."
+                                        }
+                                    } else {
+                                        attachmentError = err.message ?: "Unable to download attachment."
+                                    }
+                                }
+                            }
+                        } else if (att.url.startsWith("http")) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.url)))
+                            }.onFailure {
+                                attachmentError = "Unable to open attachment link."
+                            }
+                        } else {
+                            attachmentError = "Attachment download key is missing."
                         }
+                    }
+
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = marksSubTab == 0,
+                                    onClick = { marksSubTab = 0 },
+                                    label = { Text("Marksheet") },
+                                    leadingIcon = { Icon(Icons.Outlined.Assessment, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                        selectedLeadingIconColor = Color.White,
+                                    ),
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = marksSubTab == 1,
+                                    onClick = { marksSubTab = 1 },
+                                    label = { Text("Homework (${homeworkItems.size})") },
+                                    leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                        selectedLeadingIconColor = Color.White,
+                                    ),
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = marksSubTab == 2,
+                                    onClick = { marksSubTab = 2 },
+                                    label = { Text("Exams & Timetable (${otherAcademicItems.size})") },
+                                    leadingIcon = { Icon(Icons.Outlined.Book, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                        selectedLeadingIconColor = Color.White,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (!attachmentError.isNullOrBlank()) {
+                        item { InlineNoticeBanner(attachmentError!!, isError = true) }
                     }
                     if (marksSubTab == 0) {
                         item {
@@ -520,40 +648,26 @@ fun StudentPortalScreen(
                             )
                         }
                     } else {
-                        val items = portal.academics
-                        if (items.isEmpty()) {
+                        val itemsToShow = if (marksSubTab == 1) homeworkItems else otherAcademicItems
+                        if (itemsToShow.isEmpty()) {
                             item {
                                 EmptyStateCard(
-                                    icon = Icons.Outlined.Book,
-                                    title = "No Academic Posts Yet",
-                                    message = "Homework, timetables, and exam dates for your class will appear here.",
+                                    icon = if (marksSubTab == 1) Icons.Outlined.MenuBook else Icons.Outlined.Book,
+                                    title = if (marksSubTab == 1) "No Homework Assigned" else "No Exams or Timetable Posts",
+                                    message = if (marksSubTab == 1) {
+                                        "Homework instructions, due dates, and worksheets for your class will appear here."
+                                    } else {
+                                        "Timetables and exam schedules for your class will appear here."
+                                    },
                                 )
                             }
                         } else {
-                            items(items) { ac ->
-                                Surface(
-                                    color = SarthiColors.SurfaceWhite,
-                                    shape = MaterialTheme.shapes.medium,
-                                    border = BorderStroke(1.dp, SarthiColors.Border),
-                                ) {
-                                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            StatusPill(ac.kind.uppercase(Locale.US), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                                            Text(
-                                                ac.dateOrSlot,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                                color = SarthiColors.InkSubtle,
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                                        Text("${ac.subject} · ${ac.teacherName}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
-                                    }
-                                }
+                            items(itemsToShow) { ac ->
+                                StudentAcademicItemCard(
+                                    item = ac,
+                                    openingKey = openingAttachmentKey,
+                                    onClickAttachment = ::openAttachment,
+                                )
                             }
                         }
                     }
@@ -745,6 +859,90 @@ fun StudentPortalScreen(
                         item {
                             HolidayListCard(sortedHolidays)
                         }
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StudentAcademicItemCard(
+    item: AcademicItem,
+    openingKey: String?,
+    onClickAttachment: (AcademicAttachment) -> Unit,
+) {
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StatusPill(item.kind.uppercase(Locale.US), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                    if (item.dueDate.isNotBlank()) {
+                        StatusPill("Due ${item.dueDate}", SarthiColors.WarningBg, SarthiColors.WarningText)
+                    }
+                }
+                Text(
+                    item.dateOrSlot,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                    color = SarthiColors.InkSubtle,
+                )
+            }
+            Text(item.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+            Text("${item.subject} · ${item.teacherName}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+            if (item.description.isNotBlank()) {
+                Text(
+                    text = item.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.Ink,
+                )
+            }
+            if (item.attachments.isNotEmpty()) {
+                HorizontalDivider(color = SarthiColors.Border)
+                Text(
+                    text = "Attachments (${item.attachments.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.Navy,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item.attachments.forEach { att ->
+                        val attKey = att.key.ifBlank { att.url }
+                        val isBusy = openingKey == attKey
+                        AssistChip(
+                            onClick = { if (!isBusy) onClickAttachment(att) },
+                            label = {
+                                Text(
+                                    text = att.name.ifBlank { att.key.substringAfterLast('/').ifBlank { "Open File" } },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                if (isBusy) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                } else {
+                                    Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            },
+                            trailingIcon = {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                            },
+                        )
                     }
                 }
             }

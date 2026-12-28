@@ -1,9 +1,5 @@
 package com.successsarthi.app.ui.screens
 
-import android.app.Activity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +24,6 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -80,7 +75,8 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
-import com.successsarthi.app.ui.components.encodePassportPhotoDataUrl
+import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 import java.util.Locale
@@ -284,7 +280,7 @@ private fun StudentsSubSection(
 ) {
     val isSavingStudent = "student_save" in busyKeys
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
-    val context = LocalContext.current
+    val vm = rememberSarthiViewModel()
     var search by remember { mutableStateOf("") }
     var streamFilter by remember { mutableStateOf("all") }
     var formOpen by remember { mutableStateOf(false) }
@@ -304,16 +300,8 @@ private fun StudentsSubSection(
     var cardUid by remember { mutableStateOf("") }
     var cardStatus by remember { mutableStateOf("active") }
     var photoUrl by remember { mutableStateOf<String?>(null) }
+    var photoR2Key by remember { mutableStateOf<String?>(null) }
     var parentalConsent by remember { mutableStateOf(false) }
-
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val encoded = encodePassportPhotoDataUrl(context, uri, 240, 320)
-            if (encoded != null) photoUrl = encoded
-        }
-    }
 
     val classOptions = remember(snapshot.classes, snapshot.students) {
         val names = (snapshot.classes.map { it.name } + snapshot.students.map { it.className } + listOf("Nursery", "Grade 1", "Grade 2", "Grade 3", "Grade 4", "Grade 5", "Grade 6", "Grade 7", "Grade 8", "Grade 9", "Grade 10"))
@@ -359,6 +347,7 @@ private fun StudentsSubSection(
         cardUid = ""
         cardStatus = "active"
         photoUrl = null
+        photoR2Key = null
         parentalConsent = false
     }
 
@@ -421,7 +410,7 @@ private fun StudentsSubSection(
                             color = SarthiColors.Navy,
                         )
 
-                        // 3:4 Passport Photo Row
+                        // 3:4 Passport Photo Uploader (Camera + Gallery + Crop + R2)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -444,25 +433,29 @@ private fun StudentsSubSection(
                                     }
                                 }
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        photoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    modifier = Modifier.height(48.dp),
-                                ) {
-                                    Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Upload Passport Photo (3:4)")
-                                }
-                                Text(
-                                    text = "Auto-cropped & compressed for Topper banner and ID card",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SarthiColors.InkSubtle,
-                                )
-                            }
+                            UnifiedFileUploaderBar(
+                                label = "Passport Photo (3:4)",
+                                folder = "students",
+                                allowDocuments = false,
+                                allowCrop = true,
+                                defaultAspectRatio = 3f / 4f,
+                                currentUrl = photoUrl,
+                                currentName = photoR2Key?.substringAfterLast('/') ?: if (!photoUrl.isNullOrBlank()) "Passport Photo" else null,
+                                onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                                    vm?.uploadMediaToR2("students", fileName, contentType, bytes, width, height, magicHex)
+                                        ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                                },
+                                onUploaded = { res ->
+                                    photoUrl = res.url
+                                    photoR2Key = res.key.takeIf { it.isNotBlank() }
+                                },
+                                onRemove = {
+                                    photoR2Key?.let { vm?.deleteR2Object(it) }
+                                    photoUrl = null
+                                    photoR2Key = null
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
 
                         OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Student Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -602,6 +595,7 @@ private fun StudentsSubSection(
                                             cardUid = normUid.ifBlank { null },
                                             cardStatus = cardStatus,
                                             photoUrl = photoUrl,
+                                            photoR2Key = photoR2Key,
                                             parentalConsent = parentalConsent,
                                         )
                                     ) { ok ->
@@ -611,14 +605,27 @@ private fun StudentsSubSection(
                                         }
                                     }
                                 } else {
-                                    onAddStudent(
-                                        name, className, if (sectionsEnabled) section else "", guardian, phone,
-                                        cardCode, normUid, cardStatus, photoUrl, parentalConsent,
-                                        enrollmentType, customStudentId, customRollNo, dateOfBirth, address
-                                    ) { ok ->
-                                        if (ok) {
-                                            resetForm()
-                                            formOpen = false
+                                    if (vm != null) {
+                                        vm.addStudentWithPhotoKey(
+                                            name, className, if (sectionsEnabled) section else "", guardian, phone,
+                                            cardCode, normUid, cardStatus, photoUrl, photoR2Key, parentalConsent,
+                                            enrollmentType, customStudentId, customRollNo, dateOfBirth, address
+                                        ) { ok ->
+                                            if (ok) {
+                                                resetForm()
+                                                formOpen = false
+                                            }
+                                        }
+                                    } else {
+                                        onAddStudent(
+                                            name, className, if (sectionsEnabled) section else "", guardian, phone,
+                                            cardCode, normUid, cardStatus, photoUrl, parentalConsent,
+                                            enrollmentType, customStudentId, customRollNo, dateOfBirth, address
+                                        ) { ok ->
+                                            if (ok) {
+                                                resetForm()
+                                                formOpen = false
+                                            }
                                         }
                                     }
                                 }
@@ -715,6 +722,7 @@ private fun StudentsSubSection(
                                 cardUid = stu.cardUid.orEmpty()
                                 cardStatus = stu.cardStatus ?: "active"
                                 photoUrl = stu.photoUrl
+                                photoR2Key = stu.photoR2Key
                                 parentalConsent = stu.parentalConsent
                                 formOpen = true
                             }

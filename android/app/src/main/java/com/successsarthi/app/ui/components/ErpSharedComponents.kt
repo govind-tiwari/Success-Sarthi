@@ -1,16 +1,26 @@
 package com.successsarthi.app.ui.components
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -24,8 +34,18 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CropRotate
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -33,16 +53,26 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,19 +81,34 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.successsarthi.app.BuildConfig
+import com.successsarthi.app.SarthiApplication
 import com.successsarthi.app.data.model.PublicTopper
 import com.successsarthi.app.data.model.PublicToppers
 import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.ui.state.SarthiViewModel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 val DEFAULT_SUBJECTS = listOf(
@@ -190,6 +235,98 @@ fun rememberDecodedDataUrlBitmap(url: String?): ImageBitmap? {
     }
 }
 
+val LocalSchoolLogoUrl = staticCompositionLocalOf<String?> { null }
+
+@Composable
+fun rememberSarthiViewModel(): SarthiViewModel? {
+    val app = LocalContext.current.applicationContext as? SarthiApplication ?: return null
+    return viewModel(factory = SarthiViewModel.Factory(app.container))
+}
+
+fun resolveSchoolMediaUrl(url: String?): String? {
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isBlank() || trimmed.startsWith("data:image/")) return null
+    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed
+    if (trimmed.startsWith("/")) {
+        val base = BuildConfig.API_BASE_URL.trimEnd('/')
+        if (base.isNotBlank()) return "$base$trimmed"
+    }
+    return null
+}
+
+@Composable
+fun SchoolLogoLoader(
+    logoUrl: String?,
+    schoolName: String = "Success Sarthi",
+    size: Dp = 56.dp,
+    label: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val decoded = rememberDecodedDataUrlBitmap(logoUrl)
+    val resolvedUrl = remember(logoUrl) { resolveSchoolMediaUrl(logoUrl) }
+    val crestDp = max(20, (size.value * 0.68f).roundToInt())
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.fillMaxSize(),
+                color = SarthiColors.Gold,
+                trackColor = SarthiColors.Border,
+                strokeWidth = if (size >= 48.dp) 3.dp else 2.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .size(crestDp.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    decoded != null -> {
+                        Image(
+                            bitmap = decoded,
+                            contentDescription = schoolName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    resolvedUrl != null -> {
+                        var loadFailed by remember(resolvedUrl) { mutableStateOf(false) }
+                        if (loadFailed) {
+                            BrandCrest(sizeDp = crestDp)
+                        } else {
+                            AsyncImage(
+                                model = resolvedUrl,
+                                contentDescription = schoolName,
+                                contentScale = ContentScale.Fit,
+                                onError = { loadFailed = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    else -> BrandCrest(sizeDp = crestDp)
+                }
+            }
+        }
+        if (!label.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = SarthiColors.InkMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 fun SmartSchoolImage(
     url: String?,
@@ -199,6 +336,8 @@ fun SmartSchoolImage(
     fallback: @Composable () -> Unit,
 ) {
     val decoded = rememberDecodedDataUrlBitmap(url)
+    val resolvedUrl = remember(url) { resolveSchoolMediaUrl(url) }
+    val activeLogoUrl = LocalSchoolLogoUrl.current
     when {
         decoded != null -> {
             Image(
@@ -208,15 +347,670 @@ fun SmartSchoolImage(
                 modifier = modifier,
             )
         }
-        !url.isNullOrBlank() && url.startsWith("https://") -> {
-            AsyncImage(
-                model = url,
+        resolvedUrl != null -> {
+            SubcomposeAsyncImage(
+                model = resolvedUrl,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 modifier = modifier,
+                loading = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SarthiColors.SurfaceSubtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        SchoolLogoLoader(
+                            logoUrl = activeLogoUrl,
+                            size = 34.dp,
+                        )
+                    }
+                },
+                error = { fallback() },
             )
         }
         else -> fallback()
+    }
+}
+
+data class UploadedMediaResult(
+    val url: String,
+    val key: String,
+    val fileName: String,
+    val contentType: String,
+    val size: Long,
+    val usedR2: Boolean,
+)
+
+private enum class CropAspectPreset(val label: String, val ratio: Float?) {
+    FREE("Free", null),
+    SQUARE("1:1", 1f),
+    PORTRAIT_3_4("3:4", 3f / 4f),
+    LANDSCAPE_16_9("16:9", 16f / 9f),
+    CAMPUS_4_3("4:3", 4f / 3f),
+}
+
+private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var inSampleSize = 1
+        val maxSide = max(bounds.outWidth, bounds.outHeight)
+        while (maxSide / inSampleSize > maxDim) {
+            inSampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        val orientation = context.contentResolver.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        } ?: ExifInterface.ORIENTATION_NORMAL
+
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees == 0f) return decoded
+        val matrix = Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated !== decoded) decoded.recycle()
+        rotated
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun cropAndScaleBitmap(
+    source: Bitmap,
+    rotationDegrees: Int,
+    targetRatio: Float?,
+    zoom: Float,
+    maxOutDim: Int = 1280,
+): Bitmap {
+    val rotated = if (rotationDegrees % 360 != 0) {
+        val matrix = Matrix().apply { postRotate((rotationDegrees % 360).toFloat()) }
+        Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    } else {
+        source
+    }
+    val effectiveRatio = targetRatio ?: (rotated.width.toFloat() / max(1, rotated.height).toFloat())
+    val srcRatio = rotated.width.toFloat() / max(1, rotated.height).toFloat()
+    val baseW: Int
+    val baseH: Int
+    if (srcRatio > effectiveRatio) {
+        baseH = rotated.height
+        baseW = (rotated.height * effectiveRatio).roundToInt().coerceIn(1, rotated.width)
+    } else {
+        baseW = rotated.width
+        baseH = (rotated.width / effectiveRatio).roundToInt().coerceIn(1, rotated.height)
+    }
+    val clampedZoom = zoom.coerceIn(1f, 2.5f)
+    val cropW = (baseW / clampedZoom).roundToInt().coerceIn(1, rotated.width)
+    val cropH = (baseH / clampedZoom).roundToInt().coerceIn(1, rotated.height)
+    val cropX = max(0, (rotated.width - cropW) / 2)
+    val cropY = max(0, (rotated.height - cropH) / 2)
+
+    val cropped = Bitmap.createBitmap(rotated, cropX, cropY, cropW, cropH)
+    if (rotated !== source) rotated.recycle()
+
+    val longest = max(cropped.width, cropped.height)
+    return if (longest > maxOutDim) {
+        val scale = maxOutDim.toFloat() / longest.toFloat()
+        val scaled = Bitmap.createScaledBitmap(
+            cropped,
+            max(1, (cropped.width * scale).roundToInt()),
+            max(1, (cropped.height * scale).roundToInt()),
+            true,
+        )
+        if (scaled !== cropped) cropped.recycle()
+        scaled
+    } else {
+        cropped
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ImageCropPreviewDialog(
+    sourceUri: Uri,
+    defaultAspectRatio: Float? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (bytes: ByteArray, width: Int, height: Int) -> Unit,
+) {
+    val context = LocalContext.current
+    val sourceBitmap = remember(sourceUri) { decodeSampledBitmapWithExif(context, sourceUri) }
+    var rotation by remember(sourceUri) { mutableIntStateOf(0) }
+    var zoom by remember(sourceUri) { mutableFloatStateOf(1f) }
+    var selectedPreset by remember(sourceUri, defaultAspectRatio) {
+        mutableStateOf(
+            when {
+                defaultAspectRatio == null -> CropAspectPreset.FREE
+                kotlin.math.abs(defaultAspectRatio - 1f) < 0.05f -> CropAspectPreset.SQUARE
+                kotlin.math.abs(defaultAspectRatio - 0.75f) < 0.05f -> CropAspectPreset.PORTRAIT_3_4
+                kotlin.math.abs(defaultAspectRatio - (16f / 9f)) < 0.08f -> CropAspectPreset.LANDSCAPE_16_9
+                else -> CropAspectPreset.CAMPUS_4_3
+            }
+        )
+    }
+
+    val previewBitmap = remember(sourceBitmap, rotation, selectedPreset, zoom) {
+        sourceBitmap?.let {
+            cropAndScaleBitmap(
+                source = it,
+                rotationDegrees = rotation,
+                targetRatio = selectedPreset.ratio,
+                zoom = zoom,
+                maxOutDim = 720,
+            )
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Crop & Optimize Image", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+
+                if (previewBitmap == null) {
+                    InlineNoticeBanner("Could not decode the selected image.", isError = true)
+                } else {
+                    Surface(
+                        color = SarthiColors.NavyDeep,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                    ) {
+                        Image(
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = "Cropped preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(8.dp),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${previewBitmap.width}×${previewBitmap.height} px",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                            color = SarthiColors.InkSubtle,
+                        )
+                        OutlinedButton(
+                            onClick = { rotation = (rotation + 90) % 360 },
+                            modifier = Modifier.height(38.dp),
+                        ) {
+                            Icon(Icons.Outlined.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Rotate 90°")
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        CropAspectPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = selectedPreset == preset,
+                                onClick = { selectedPreset = preset },
+                                label = { Text(preset.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SarthiColors.Navy,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = "Zoom Crop (${String.format(Locale.US, "%.1fx", zoom)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SarthiColors.InkMuted,
+                        )
+                        Slider(
+                            value = zoom,
+                            onValueChange = { zoom = it },
+                            valueRange = 1f..2.5f,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val src = sourceBitmap ?: return@Button
+                            val finalBmp = cropAndScaleBitmap(
+                                source = src,
+                                rotationDegrees = rotation,
+                                targetRatio = selectedPreset.ratio,
+                                zoom = zoom,
+                                maxOutDim = 1280,
+                            )
+                            val out = ByteArrayOutputStream()
+                            finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                            val bytes = out.toByteArray()
+                            val w = finalBmp.width
+                            val h = finalBmp.height
+                            if (finalBmp !== src) finalBmp.recycle()
+                            onConfirm(bytes, w, h)
+                        },
+                        enabled = sourceBitmap != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                        modifier = Modifier.weight(1f).height(46.dp),
+                    ) {
+                        Text("Use Image")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class PendingUploadPayload(
+    val fileName: String,
+    val contentType: String,
+    val bytes: ByteArray,
+    val width: Int?,
+    val height: Int?,
+    val magicHex: String,
+)
+
+private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "upload_${System.currentTimeMillis()}"
+    var size = -1L
+    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (nameIdx >= 0) {
+                cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+            }
+            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                size = cursor.getLong(sizeIdx)
+            }
+        }
+    }
+    return name to size
+}
+
+private fun bytesToMagicHex(bytes: ByteArray): String =
+    bytes.take(16).joinToString("") { "%02x".format(it) }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UnifiedFileUploaderBar(
+    label: String,
+    folder: String,
+    allowDocuments: Boolean = false,
+    allowCrop: Boolean = true,
+    defaultAspectRatio: Float? = null,
+    maxFileBytes: Long = 15L * 1024L * 1024L,
+    currentUrl: String? = null,
+    currentName: String? = null,
+    onUploadBytes: suspend (
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        width: Int?,
+        height: Int?,
+        magicHex: String?,
+    ) -> Result<UploadedMediaResult>,
+    onUploaded: (UploadedMediaResult) -> Unit,
+    onRemove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var uploading by remember { mutableStateOf(false) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
+    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var lastFailedPayload by remember { mutableStateOf<PendingUploadPayload?>(null) }
+
+    fun launchUpload(payload: PendingUploadPayload) {
+        if (payload.bytes.isEmpty()) {
+            uploadError = "Selected file is empty."
+            return
+        }
+        if (payload.bytes.size > maxFileBytes) {
+            val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
+            uploadError = "File exceeds ${mb} MB limit."
+            return
+        }
+        uploading = true
+        uploadError = null
+        lastFailedPayload = payload
+        scope.launch {
+            val res = onUploadBytes(
+                payload.fileName,
+                payload.contentType,
+                payload.bytes,
+                payload.width,
+                payload.height,
+                payload.magicHex,
+            )
+            uploading = false
+            res.onSuccess { uploaded ->
+                lastFailedPayload = null
+                onUploaded(uploaded)
+            }.onFailure { err ->
+                uploadError = err.message ?: "Upload failed."
+            }
+        }
+    }
+
+    fun handleRawFileUri(uri: Uri, forcedName: String? = null) {
+        val (displayName, _) = queryDisplayNameAndSize(context, uri)
+        val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
+        val isImage = mime.startsWith("image/") ||
+            displayName.endsWith(".jpg", true) ||
+            displayName.endsWith(".jpeg", true) ||
+            displayName.endsWith(".png", true) ||
+            displayName.endsWith(".webp", true)
+        val isPdf = mime == "application/pdf" || displayName.endsWith(".pdf", true)
+
+        if (!isImage && !(allowDocuments && isPdf)) {
+            uploadError = if (allowDocuments) {
+                "Unsupported file type. Choose JPEG, PNG, WebP, or PDF."
+            } else {
+                "Unsupported image type. Choose JPEG, PNG, or WebP."
+            }
+            return
+        }
+
+        if (isImage && allowCrop) {
+            uploadError = null
+            pendingCropUri = uri
+            return
+        }
+
+        scope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                val resolvedMime = when {
+                    isPdf -> "application/pdf"
+                    mime in setOf("image/jpeg", "image/png", "image/webp") -> mime
+                    else -> "image/jpeg"
+                }
+                val finalName = forcedName ?: displayName
+                PendingUploadPayload(
+                    fileName = finalName,
+                    contentType = resolvedMime,
+                    bytes = bytes,
+                    width = null,
+                    height = null,
+                    magicHex = bytesToMagicHex(bytes),
+                )
+            }
+            launchUpload(payload)
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) handleRawFileUri(uri)
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            handleRawFileUri(uri, "camera_${System.currentTimeMillis()}.jpg")
+        }
+    }
+
+    fun startCameraCapture() {
+        try {
+            val dir = File(context.cacheDir, "camera_images").apply { mkdirs() }
+            val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } catch (e: Exception) {
+            uploadError = e.message ?: "Unable to open camera."
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startCameraCapture()
+        } else {
+            uploadError = "Camera permission is required to capture photos."
+        }
+    }
+
+    val documentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) handleRawFileUri(uri)
+    }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = SarthiColors.Navy,
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                enabled = !uploading,
+                modifier = Modifier.height(44.dp),
+            ) {
+                Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Gallery")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val hasPerm = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasPerm) {
+                        startCameraCapture()
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                enabled = !uploading,
+                modifier = Modifier.height(44.dp),
+            ) {
+                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Camera")
+            }
+
+            if (allowDocuments) {
+                OutlinedButton(
+                    onClick = {
+                        documentLauncher.launch(
+                            arrayOf("application/pdf", "image/jpeg", "image/png", "image/webp")
+                        )
+                    },
+                    enabled = !uploading,
+                    modifier = Modifier.height(44.dp),
+                ) {
+                    Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("PDF / File")
+                }
+            }
+        }
+
+        if (uploading) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    color = SarthiColors.Navy,
+                    trackColor = SarthiColors.Border,
+                )
+                Text(
+                    text = "Uploading to $folder storage...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SarthiColors.InkSubtle,
+                )
+            }
+        }
+
+        if (!uploadError.isNullOrBlank()) {
+            Surface(
+                color = SarthiColors.DangerBg,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, SarthiColors.DangerText.copy(alpha = 0.25f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = uploadError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.DangerText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (lastFailedPayload != null) {
+                        TextButton(
+                            onClick = { lastFailedPayload?.let(::launchUpload) },
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retry")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!currentUrl.isNullOrBlank() || !currentName.isNullOrBlank()) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val isImagePreview = !currentUrl.isNullOrBlank() && (
+                        currentUrl.startsWith("data:image/") ||
+                            currentUrl.endsWith(".jpg", true) ||
+                            currentUrl.endsWith(".jpeg", true) ||
+                            currentUrl.endsWith(".png", true) ||
+                            currentUrl.endsWith(".webp", true) ||
+                            !allowDocuments
+                        )
+                    if (isImagePreview && !currentUrl.isNullOrBlank()) {
+                        SmartSchoolImage(
+                            url = currentUrl,
+                            contentDescription = currentName ?: "Uploaded preview",
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Outlined.Description, contentDescription = null, tint = SarthiColors.Navy)
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SarthiColors.GoldSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Description, contentDescription = null, tint = SarthiColors.GoldDark)
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = currentName?.takeIf { it.isNotBlank() } ?: "Uploaded asset ready",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SarthiColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!currentUrl.isNullOrBlank() && !currentUrl.startsWith("data:")) {
+                            Text(
+                                text = currentUrl,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (onRemove != null) {
+                        IconButton(onClick = onRemove) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Remove file", tint = SarthiColors.DangerText)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val cropUri = pendingCropUri
+    if (cropUri != null) {
+        ImageCropPreviewDialog(
+            sourceUri = cropUri,
+            defaultAspectRatio = defaultAspectRatio,
+            onDismiss = { pendingCropUri = null },
+            onConfirm = { bytes, width, height ->
+                pendingCropUri = null
+                launchUpload(
+                    PendingUploadPayload(
+                        fileName = "image_${System.currentTimeMillis()}.jpg",
+                        contentType = "image/jpeg",
+                        bytes = bytes,
+                        width = width,
+                        height = height,
+                        magicHex = bytesToMagicHex(bytes),
+                    )
+                )
+            },
+        )
     }
 }
 

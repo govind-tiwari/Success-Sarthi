@@ -215,6 +215,15 @@ data class NoticeRecord(
 )
 
 @Serializable
+data class AcademicAttachment(
+    val key: String = "",
+    val name: String = "",
+    val url: String = "",
+    val contentType: String = "",
+    val size: Long = 0L,
+)
+
+@Serializable
 data class AcademicItem(
     val id: String = "",
     val kind: String = "homework",
@@ -225,6 +234,9 @@ data class AcademicItem(
     val dateOrSlot: String = "",
     val teacherName: String = "",
     val published: Boolean = true,
+    val description: String = "",
+    val dueDate: String = "",
+    val attachments: List<AcademicAttachment> = emptyList(),
 )
 
 @Serializable
@@ -245,6 +257,149 @@ data class AuditEntry(
     val entityId: String = "",
     val reason: String = "",
     val createdAt: String = "",
+)
+
+@Serializable
+data class WebsiteSectionConfig(
+    val id: String = "",
+    val label: String = "",
+    val enabled: Boolean = true,
+    val order: Int = 0,
+    val heading: String? = null,
+    val subheading: String? = null,
+    val badgeText: String? = null,
+    val primaryCtaLabel: String? = null,
+    val secondaryCtaLabel: String? = null,
+    val backgroundTone: String? = null,
+    val accentColor: String? = null,
+)
+
+@Serializable
+data class WebsiteConfig(
+    val version: Int = 1,
+    val updatedAt: String = "",
+    val updatedBy: String? = null,
+    val primaryColor: String? = "#0F2942",
+    val accentColor: String? = "#C99A32",
+    val nfcLabel: String? = "Attendance System",
+    val nfcTitle: String? = "13.56 MHz",
+    val nfcSubtitle: String? = "NTAG213 tap confirmation < 2s",
+    val footerText: String? = null,
+    val sections: List<WebsiteSectionConfig> = emptyList(),
+)
+
+@Serializable
+data class WebsiteSnapshotVersion(
+    val version: Int = 1,
+    val publishedAt: String = "",
+    val publishedBy: String = "",
+    val note: String? = null,
+    val config: WebsiteConfig = WebsiteConfig(),
+)
+
+fun defaultWebsiteSections(): List<WebsiteSectionConfig> = listOf(
+    WebsiteSectionConfig(
+        id = "topper",
+        label = "Topper Showcase Banner",
+        enabled = true,
+        order = 1,
+        heading = "Overall School Topper",
+        subheading = "Honour Roll & Class Toppers",
+        badgeText = "Overall School Topper",
+        backgroundTone = "navy",
+        accentColor = "#FCD34D",
+    ),
+    WebsiteSectionConfig(
+        id = "hero",
+        label = "Hero Banner",
+        enabled = true,
+        order = 2,
+        heading = "Grounded academics, daily clarity for every family.",
+        subheading = "Success Sarthi unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.",
+        badgeText = "Admissions 2027–28 · K–12 Day Campus",
+        primaryCtaLabel = "Apply for Admission",
+        secondaryCtaLabel = "Student, Teacher & Admin ERP",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "stats",
+        label = "Institutional Highlights Strip",
+        enabled = true,
+        order = 3,
+        heading = "Campus Highlights",
+        subheading = "Live enrollment, 13.56 MHz NFC attendance, library collection, and academic session.",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "catalog",
+        label = "Academic Catalog & Facilities",
+        enabled = true,
+        order = 4,
+        heading = "Academic Catalog & Facilities",
+        subheading = "Updated directly from the Success Sarthi Admin CMS with no developer deployment needed.",
+        primaryCtaLabel = "Enquire for placement",
+        secondaryCtaLabel = "Manage content in ERP",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "gallery",
+        label = "Campus Gallery",
+        enabled = true,
+        order = 5,
+        heading = "Campus Gallery",
+        subheading = "Student names and photographs appear publicly only after recorded parental consent (DPDP aligned).",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "notices",
+        label = "School Notices",
+        enabled = true,
+        order = 6,
+        heading = "School Notices",
+        subheading = "Announcements published for families, prospective parents, and staff.",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "contact",
+        label = "Campus Contact Details",
+        enabled = true,
+        order = 7,
+        heading = "Campus Contact & Office Hours",
+        subheading = "Visit the admissions office or reach us by phone and email.",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "admissions",
+        label = "Admission Enquiry & Upload",
+        enabled = true,
+        order = 8,
+        heading = "Admission Enquiry & Document Upload",
+        subheading = "Submit an enquiry online. Supporting PDFs/images route directly to Cloudflare R2 presigned storage when configured.",
+        primaryCtaLabel = "Submit Enquiry",
+        backgroundTone = "light",
+    ),
+    WebsiteSectionConfig(
+        id = "footer",
+        label = "Footer",
+        enabled = true,
+        order = 9,
+        heading = "Success Sarthi",
+        subheading = "Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase",
+        backgroundTone = "slate",
+    ),
+)
+
+fun defaultWebsiteConfig(): WebsiteConfig = WebsiteConfig(
+    version = 1,
+    updatedAt = "2026-12-20T00:00:00.000Z",
+    updatedBy = "System Default",
+    primaryColor = "#0F2942",
+    accentColor = "#C99A32",
+    nfcLabel = "Attendance System",
+    nfcTitle = "13.56 MHz",
+    nfcSubtitle = "NTAG213 tap confirmation < 2s",
+    footerText = "Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase",
+    sections = defaultWebsiteSections(),
 )
 
 @Serializable
@@ -276,6 +431,9 @@ data class SchoolSettings(
     val coachingIdNextSeq: Int? = 1,
     val coachingIdPadding: Int? = 3,
     val coachingIdSuffix: String? = "",
+    val websiteConfig: WebsiteConfig? = null,
+    val websiteDraft: WebsiteConfig? = null,
+    val websiteHistory: List<WebsiteSnapshotVersion>? = null,
 )
 
 @Serializable
@@ -428,6 +586,8 @@ data class AdmissionSubmitRequest(
     val phone: String,
     val email: String = "",
     val notes: String = "",
+    val documentKey: String? = null,
+    val documentName: String? = null,
 )
 
 @Serializable
@@ -475,12 +635,48 @@ data class PublicToppers(
 )
 
 @Serializable
+data class PublicClassSummary(
+    val id: String = "",
+    val name: String = "",
+    val section: String = "",
+)
+
+@Serializable
 data class PublicOverviewResponse(
     val settings: SchoolSettings = SchoolSettings(),
     val items: List<PublicContentItem> = emptyList(),
+    val gallery: List<PublicContentItem> = emptyList(),
+    val classes: List<PublicClassSummary> = emptyList(),
     val toppers: PublicToppers = PublicToppers(),
     val studentCount: Int = 0,
     val classCount: Int = 0,
+)
+
+@Serializable
+data class R2PresignUploadResponse(
+    val configured: Boolean = false,
+    val mode: String = "",
+    val key: String = "",
+    val uploadUrl: String? = null,
+    val publicUrl: String? = null,
+    val expiresIn: Int = 300,
+    val message: String? = null,
+)
+
+@Serializable
+data class R2PresignDownloadResponse(
+    val downloadUrl: String = "",
+    val expiresIn: Int = 300,
+    val mode: String = "",
+)
+
+@Serializable
+data class WebsitePublishResponse(
+    val ok: Boolean = false,
+    val version: Int = 1,
+    val restoredFromVersion: Int? = null,
+    val websiteConfig: WebsiteConfig = WebsiteConfig(),
+    val websiteHistory: List<WebsiteSnapshotVersion> = emptyList(),
 )
 
 @Serializable

@@ -3,10 +3,12 @@
 import React, { useState } from 'react';
 import { KeyRound, LogIn, ShieldAlert, UserCheck, X } from 'lucide-react';
 import { validateNewStudentPassword } from '@/lib/server/policy';
+import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 
 interface LoginModalProps {
   open: boolean;
   schoolName: string;
+  schoolLogoUrl?: string;
   authLoading: boolean;
   authError: string | null;
   onClose: () => void;
@@ -17,6 +19,7 @@ interface LoginModalProps {
 export const PortalLoginModal: React.FC<LoginModalProps> = ({
   open,
   schoolName,
+  schoolLogoUrl,
   authLoading,
   authError,
   onClose,
@@ -56,9 +59,16 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-[#0F2942]">Sign in to {schoolName}</h2>
-            <p className="text-[11px] text-slate-500">Choose Student / Parent login or Staff &amp; Admin Google Sign-In.</p>
+          <div className="flex items-center gap-3 min-w-0">
+            {authLoading || submitting ? (
+              <SchoolLogoLoader logoUrl={schoolLogoUrl} schoolName={schoolName} size="md" />
+            ) : (
+              <SchoolLogoMark logoUrl={schoolLogoUrl} schoolName={schoolName} size="md" />
+            )}
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-lg font-semibold text-[#0F2942]">Sign in to {schoolName}</h2>
+              <p className="text-[11px] text-slate-500">Choose Student / Parent login or Staff &amp; Admin Google Sign-In.</p>
+            </div>
           </div>
           <button
             type="button"

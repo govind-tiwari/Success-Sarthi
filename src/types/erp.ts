@@ -202,6 +202,14 @@ export interface NoticeRecord {
   senderRole?: string;
 }
 
+export interface AcademicAttachment {
+  key: string;
+  name: string;
+  url: string;
+  contentType: string;
+  size: number;
+}
+
 export interface AcademicItem {
   id: string;
   kind: 'homework' | 'timetable' | 'exam';
@@ -212,6 +220,9 @@ export interface AcademicItem {
   dateOrSlot: string;
   teacherName: string;
   published: boolean;
+  description?: string;
+  dueDate?: string;
+  attachments?: AcademicAttachment[];
 }
 
 export interface HolidayEvent {
@@ -230,6 +241,52 @@ export interface AuditEntry {
   entityId: string;
   reason: string;
   createdAt: string;
+}
+
+export type WebsiteSectionId =
+  | 'topper'
+  | 'hero'
+  | 'stats'
+  | 'catalog'
+  | 'gallery'
+  | 'notices'
+  | 'contact'
+  | 'admissions'
+  | 'footer';
+
+export interface WebsiteSectionConfig {
+  id: WebsiteSectionId;
+  label: string;
+  enabled: boolean;
+  order: number;
+  heading?: string;
+  subheading?: string;
+  badgeText?: string;
+  primaryCtaLabel?: string;
+  secondaryCtaLabel?: string;
+  backgroundTone?: 'light' | 'slate' | 'navy' | 'warm';
+  accentColor?: string;
+}
+
+export interface WebsiteConfig {
+  version: number;
+  updatedAt: string;
+  updatedBy?: string;
+  primaryColor?: string;
+  accentColor?: string;
+  nfcLabel?: string;
+  nfcTitle?: string;
+  nfcSubtitle?: string;
+  footerText?: string;
+  sections: WebsiteSectionConfig[];
+}
+
+export interface WebsiteSnapshotVersion {
+  version: number;
+  publishedAt: string;
+  publishedBy: string;
+  note?: string;
+  config: WebsiteConfig;
 }
 
 export interface SchoolSettings {
@@ -262,6 +319,10 @@ export interface SchoolSettings {
   coachingIdNextSeq?: number;
   coachingIdPadding?: number;
   coachingIdSuffix?: string;
+  // Website Builder & Versioning
+  websiteConfig?: WebsiteConfig;
+  websiteDraft?: WebsiteConfig;
+  websiteHistory?: WebsiteSnapshotVersion[];
 }
 
 export interface PublicTopper {

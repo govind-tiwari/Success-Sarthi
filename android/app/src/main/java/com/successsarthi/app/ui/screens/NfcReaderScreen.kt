@@ -85,7 +85,9 @@ import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.OfflineNoticeBanner
 import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
@@ -113,6 +115,7 @@ fun NfcReaderScreen(
     val context = LocalContext.current
     val activity = context as? Activity
     val lifecycleOwner = LocalLifecycleOwner.current
+    val vm = rememberSarthiViewModel()
 
     var nfcStatus by remember { mutableStateOf(readerManager.getHardwareStatus()) }
     var readerActive by remember { mutableStateOf(false) }
@@ -127,6 +130,7 @@ fun NfcReaderScreen(
         ?: state.availableSessions.firstOrNull()
 
     LaunchedEffect(Unit) {
+        vm?.ensureConnectivityObserver(context.applicationContext)
         onRefreshConfig()
     }
 
@@ -224,6 +228,12 @@ fun NfcReaderScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                OfflineNoticeBanner(
+                    visible = state.offlineBannerVisible,
+                    onDismiss = { vm?.dismissOfflineBanner() },
+                )
+            }
             if (!state.statusMessage.isNullOrBlank()) {
                 item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
             }

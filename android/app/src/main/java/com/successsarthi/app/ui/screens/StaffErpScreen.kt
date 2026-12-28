@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Contactless
@@ -40,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,7 +51,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -74,11 +78,17 @@ import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.notifications.NotificationBellButton
 import com.successsarthi.app.ui.components.AttendanceResultCard
+import com.successsarthi.app.ui.components.BrandCrest
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
+import com.successsarthi.app.ui.components.OfflineNoticeBanner
+import com.successsarthi.app.ui.components.SchoolLogoLoader
+import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.formatInr
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
@@ -160,8 +170,15 @@ fun StaffErpScreen(
         onConsumeDeepLink()
     }
     val snapshot = state.erpSnapshot
+    val vm = rememberSarthiViewModel()
     val context = LocalContext.current
     val activity = context as? Activity
+    LaunchedEffect(Unit) {
+        vm?.ensureConnectivityObserver(context.applicationContext)
+    }
+    val activeLogoUrl = snapshot?.settings?.schoolLogoUrl ?: state.publicSettings.schoolLogoUrl
+    val activeSchoolName = snapshot?.settings?.schoolName?.ifBlank { null }
+        ?: state.publicSettings.schoolName.ifBlank { "Success Sarthi ERP" }
     val lifecycleOwner = LocalLifecycleOwner.current
     val canScanAttendance = remember(role, approval) {
         Permissions.canAccessModule(role, approval, PortalModuleKey.ATTENDANCE)
@@ -226,47 +243,63 @@ fun StaffErpScreen(
         }
     }
 
-    Scaffold(
-        containerColor = SarthiColors.Canvas,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            Surface(color = SarthiColors.SurfaceWhite, shadowElevation = 1.dp) {
-                Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+    CompositionLocalProvider(LocalSchoolLogoUrl provides activeLogoUrl) {
+        Scaffold(
+            containerColor = SarthiColors.Canvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                Surface(color = SarthiColors.SurfaceWhite, shadowElevation = 1.dp) {
+                    Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SarthiColors.SurfaceWhite,
+                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
                             ) {
+                                SmartSchoolImage(
+                                    url = activeLogoUrl,
+                                    contentDescription = activeSchoolName,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    BrandCrest(sizeDp = 34)
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = activeSchoolName,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        color = SarthiColors.Navy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    EnvironmentBadge(isProduction = state.envConfig.isProduction)
+                                    if (canScanAttendance && nfcReady) {
+                                        StatusPill(
+                                            text = if (registrationScanCallback != null) "NFC Register" else "NFC Ready",
+                                            containerColor = if (registrationScanCallback != null) SarthiColors.GoldSoft else SarthiColors.SuccessBg,
+                                            contentColor = if (registrationScanCallback != null) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = snapshot?.settings?.schoolName ?: "Success Sarthi ERP",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = SarthiColors.Navy,
+                                    text = "${staff?.displayName ?: "Staff"} · ${Permissions.roleDisplayLabel(role)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SarthiColors.InkSubtle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                EnvironmentBadge(isProduction = state.envConfig.isProduction)
-                                if (canScanAttendance && nfcReady) {
-                                    StatusPill(
-                                        text = if (registrationScanCallback != null) "NFC Register" else "NFC Ready",
-                                        containerColor = if (registrationScanCallback != null) SarthiColors.GoldSoft else SarthiColors.SuccessBg,
-                                        contentColor = if (registrationScanCallback != null) SarthiColors.GoldDark else SarthiColors.SuccessText,
-                                    )
-                                }
                             }
-                            Text(
-                                text = "${staff?.displayName ?: "Staff"} · ${Permissions.roleDisplayLabel(role)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SarthiColors.InkSubtle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                         NotificationBellButton(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
@@ -311,7 +344,12 @@ fun StaffErpScreen(
                     .padding(padding),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = SarthiColors.Navy)
+                SchoolLogoLoader(
+                    logoUrl = activeLogoUrl,
+                    schoolName = activeSchoolName,
+                    size = 72.dp,
+                    label = "Loading ERP workspace...",
+                )
             }
             return@Scaffold
         }
@@ -324,6 +362,12 @@ fun StaffErpScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                OfflineNoticeBanner(
+                    visible = state.offlineBannerVisible,
+                    onDismiss = { vm?.dismissOfflineBanner() },
+                )
+            }
             if (!state.statusMessage.isNullOrBlank()) {
                 item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
             }
@@ -589,5 +633,6 @@ fun StaffErpScreen(
                 }
             }
         }
+    }
     }
 }

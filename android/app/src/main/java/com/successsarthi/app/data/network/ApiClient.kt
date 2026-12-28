@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -87,6 +88,23 @@ class ApiClient(
             .applyAuth(bearerToken)
             .build()
     )
+
+    suspend fun putBytes(url: String, bytes: ByteArray, contentType: String) = withContext(Dispatchers.IO) {
+        val mediaType = contentType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        val request = Request.Builder()
+            .url(resolveUrl(url))
+            .put(bytes.toRequestBody(mediaType))
+            .header("Content-Type", contentType)
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsedError = extractErrorMessage(rawBody)
+                    ?: "Binary upload failed (HTTP ${response.code})"
+                throw ApiException(response.code, parsedError)
+            }
+        }
+    }
 
     suspend fun patch(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
         Request.Builder()

@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
-import { Download, WifiOff, X } from 'lucide-react';
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, Wifi, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+
+const OFFLINE_DISMISS_MS = 12_000;
+const ONLINE_DISMISS_MS = 3_000;
 
 export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -75,17 +80,119 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
   return null;
 };
 
+type ConnectivityToastMode = 'offline' | 'back-online' | null;
+
 export const OfflineIndicator: React.FC = () => {
   const isOnline = useOnlineStatus();
-  if (isOnline) return null;
+  const prevOnlineRef = useRef<boolean | null>(null);
+  const remainingMsRef = useRef<number>(0);
+
+  const [toastMode, setToastMode] = useState<ConnectivityToastMode>(null);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isFocused, setIsFocused] = useState(false);
+
+  // Show toast only on initial offline mount or meaningful connectivity transitions
+  useEffect(() => {
+    const previous = prevOnlineRef.current;
+
+    if (previous === null) {
+      prevOnlineRef.current = isOnline;
+      if (!isOnline) {
+        remainingMsRef.current = OFFLINE_DISMISS_MS;
+        setToastMode('offline');
+      }
+      return;
+    }
+
+    if (previous === isOnline) {
+      return;
+    }
+
+    prevOnlineRef.current = isOnline;
+    if (!isOnline) {
+      remainingMsRef.current = OFFLINE_DISMISS_MS;
+      setToastMode('offline');
+    } else {
+      remainingMsRef.current = ONLINE_DISMISS_MS;
+      setToastMode('back-online');
+    }
+  }, [isOnline]);
+
+  // Auto-dismiss timer that pauses while hovered or keyboard-focused
+  useEffect(() => {
+    if (!toastMode || isHovered || isFocused) {
+      return;
+    }
+
+    const duration =
+      remainingMsRef.current > 0
+        ? remainingMsRef.current
+        : toastMode === 'offline'
+          ? OFFLINE_DISMISS_MS
+          : ONLINE_DISMISS_MS;
+
+    const startedAt = Date.now();
+    const timerId = window.setTimeout(() => {
+      remainingMsRef.current = 0;
+      setToastMode(null);
+    }, duration);
+
+    return () => {
+      window.clearTimeout(timerId);
+      const elapsed = Date.now() - startedAt;
+      remainingMsRef.current = Math.max(250, duration - elapsed);
+    };
+  }, [toastMode, isHovered, isFocused]);
+
+  if (!toastMode) {
+    return null;
+  }
+
+  const isOfflineToast = toastMode === 'offline';
 
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-50 inline-flex items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900"
+      aria-live="polite"
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      onFocus={() => setIsFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsFocused(false);
+        }
+      }}
+      className={`fixed bottom-4 left-4 z-50 inline-flex max-w-[calc(100vw-2rem)] items-center gap-2.5 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-sm transition-opacity motion-reduce:transition-none ${
+        isOfflineToast
+          ? 'border-amber-300 bg-amber-50/95 text-amber-900'
+          : 'border-emerald-300 bg-emerald-50/95 text-emerald-900'
+      }`}
     >
-      <WifiOff className="h-4 w-4 shrink-0" />
-      Offline Mode — cached pages active; NFC taps queue locally
+      {isOfflineToast ? (
+        <WifiOff className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+      ) : (
+        <Wifi className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+      )}
+      <span>
+        {isOfflineToast
+          ? 'Offline Mode — cached pages active; NFC taps queue locally'
+          : 'Back online — syncing queued updates'}
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          remainingMsRef.current = 0;
+          setToastMode(null);
+        }}
+        aria-label={isOfflineToast ? 'Dismiss offline notification' : 'Dismiss online notification'}
+        className={`ml-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 ${
+          isOfflineToast
+            ? 'text-amber-800 hover:bg-amber-200/70 focus-visible:outline-amber-700'
+            : 'text-emerald-800 hover:bg-emerald-200/70 focus-visible:outline-emerald-700'
+        }`}
+      >
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
     </div>
   );
 };

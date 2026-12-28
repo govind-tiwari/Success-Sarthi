@@ -3,9 +3,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  Camera,
   Check,
+  Download,
   Edit3,
+  FileText,
   Hash,
   Loader2,
   Nfc,
@@ -19,6 +20,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { SafeImage } from '../SafeImage';
+import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
+import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import type {
   AdmissionRecord,
   AttendanceEvent,
@@ -31,7 +35,6 @@ import {
   DEFAULT_SUBJECTS,
   areSectionsEnabled,
   calculateGrade,
-  compressPassportPhotoToDataUrl,
   formatClassLabel,
   formatEnrollmentStudentId,
   formatStudentId,
@@ -171,6 +174,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuCardUid, setStuCardUid] = useState('');
   const [stuCardStatus, setStuCardStatus] = useState<'active' | 'unassigned' | 'revoked'>('active');
   const [stuPhotoUrl, setStuPhotoUrl] = useState<string>('');
+  const [stuPhotoR2Key, setStuPhotoR2Key] = useState<string>('');
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
   const [stuFeedback, setStuFeedback] = useState<string | null>(null);
@@ -194,6 +198,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
   // Admissions state
   const [admSearch, setAdmSearch] = useState('');
   const [admStatusFilter, setAdmStatusFilter] = useState('all');
+  const [openingDocKey, setOpeningDocKey] = useState<string | null>(null);
+  const [admDocError, setAdmDocError] = useState<string | null>(null);
   const [admApplicant, setAdmApplicant] = useState('');
   const [admClass, setAdmClass] = useState(classes[0]?.name || 'Grade 5');
   const [admGuardian, setAdmGuardian] = useState('');
@@ -346,21 +352,16 @@ export const PeopleClassesModule: React.FC<Props> = ({
     applyScannedNfc(target, latest.cardCode, latest.cardCode);
   };
 
-  const handlePassportPhotoSelected = async (
-    file: File | undefined,
-    target: 'add' | 'edit'
-  ) => {
-    if (!file) return;
+  const handleOpenAdmissionDoc = async (documentKey: string) => {
+    setAdmDocError(null);
+    setOpeningDocKey(documentKey);
     try {
-      const dataUrl = await compressPassportPhotoToDataUrl(file, 240, 320);
-      if (target === 'add') {
-        setStuPhotoUrl(dataUrl);
-      } else if (editingStudent) {
-        setEditingStudent({ ...editingStudent, photoUrl: dataUrl });
-      }
-      setNfcStatusMsg('Passport photo cropped (3:4) and ready to save.');
+      const res = await getPresignedDownloadUrl(documentKey);
+      window.open(res.downloadUrl, '_blank', 'noopener,noreferrer');
     } catch (err) {
-      setNfcStatusMsg(err instanceof Error ? err.message : 'Could not process image.');
+      setAdmDocError(err instanceof Error ? err.message : 'Could not open admission document.');
+    } finally {
+      setOpeningDocKey(null);
     }
   };
 
@@ -455,6 +456,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         cardUid: normalizedUid || undefined,
         cardStatus: normalizedUid || stuCard.trim() ? stuCardStatus : 'unassigned',
         photoUrl: stuPhotoUrl || undefined,
+        photoR2Key: stuPhotoR2Key || undefined,
         guardianName: stuGuardian.trim(),
         guardianPhone: stuPhone.trim() || '+91 98000 00000',
         parentalConsent: false,
@@ -487,6 +489,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       setStuCardUid('');
       setStuCardStatus('active');
       setStuPhotoUrl('');
+      setStuPhotoR2Key('');
       setStuGuardian('');
       setStuPhone('');
       setNfcStatusMsg(null);
@@ -880,35 +883,45 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     <input type="file" accept=".csv,.txt" className="sr-only" onChange={handleCsvImport} />
                   </label>
                 </div>
-                <div className="flex flex-col gap-3 sm:flex-row">
-                  {/* Passport photo upload (3:4) */}
-                  <div className="flex flex-col items-center gap-1.5 shrink-0">
-                    <div className="h-[88px] w-[66px] overflow-hidden rounded-md border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center">
-                      {stuPhotoUrl ? (
-                        <img src={stuPhotoUrl} alt="Student preview" className="h-full w-full object-cover" />
-                      ) : (
-                        <div className="text-center text-slate-400">
-                          <User className="mx-auto h-5 w-5" />
-                          <span className="text-[9px]">3:4 Photo</span>
-                        </div>
-                      )}
-                    </div>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:border-[#0F2942]">
-                      <Camera className="h-3 w-3" />
-                      {stuPhotoUrl ? 'Change' : 'Upload'}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="sr-only"
-                        onChange={(e) => {
-                          void handlePassportPhotoSelected(e.target.files?.[0], 'add');
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-                  </div>
+                <div className="space-y-3">
+                  <UnifiedFileUploader
+                    folder="students"
+                    schoolId={settings.schoolId}
+                    cropPreset="portrait"
+                    allowCamera
+                    cameraFacing="user"
+                    deleteRemoteOnRemove
+                    schoolLogoUrl={settings.schoolLogoUrl}
+                    schoolName={settings.schoolName}
+                    label="Passport Photo (3:4)"
+                    hint="Drag & drop, browse, or capture student portrait photo"
+                    value={
+                      stuPhotoUrl
+                        ? {
+                            key: stuPhotoR2Key || 'student-photo-preview',
+                            url: stuPhotoUrl,
+                            name: stuName.trim() ? `${stuName.trim()} Photo` : 'Student Photo',
+                            contentType: 'image/webp',
+                            size: 1,
+                            mode: stuPhotoR2Key && !stuPhotoUrl.startsWith('blob:') ? 'cloudflare-r2' : 'prototype-local',
+                          }
+                        : null
+                    }
+                    onUploaded={(asset) => {
+                      const single = Array.isArray(asset) ? asset[0] : asset;
+                      if (single) {
+                        setStuPhotoUrl(single.url);
+                        setStuPhotoR2Key(single.key);
+                        setNfcStatusMsg('Passport photo cropped (3:4) and ready to save.');
+                      }
+                    }}
+                    onRemove={() => {
+                      setStuPhotoUrl('');
+                      setStuPhotoR2Key('');
+                    }}
+                  />
 
-                  <div className="flex-1 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <input
                       required
                       value={stuName}
@@ -1139,8 +1152,16 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             <td className="px-4 py-2.5">
                               <div className="flex items-center gap-2.5">
                                 <div className="h-10 w-[30px] shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-100 flex items-center justify-center">
-                                  {s.photoUrl ? (
-                                    <img src={s.photoUrl} alt={s.name} className="h-full w-full object-cover" />
+                                  {(s.photoUrl || s.photoR2Key) ? (
+                                    <SafeImage
+                                      src={s.photoUrl}
+                                      r2Key={s.photoR2Key}
+                                      alt={s.name}
+                                      className="h-full w-full object-cover"
+                                      fallbackLabel={s.name}
+                                      schoolLogoUrl={settings.schoolLogoUrl}
+                                      schoolName={settings.schoolName}
+                                    />
                                   ) : (
                                     <User className="h-4 w-4 text-slate-400" />
                                   )}
@@ -1311,11 +1332,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     {docType === 'id' ? (
                       <div className="mt-4 flex items-start gap-4">
                         <div className="h-[96px] w-[72px] shrink-0 overflow-hidden rounded border border-slate-300 bg-slate-50 flex items-center justify-center">
-                          {selectedStudent.photoUrl ? (
-                            <img
+                          {(selectedStudent.photoUrl || selectedStudent.photoR2Key) ? (
+                            <SafeImage
                               src={selectedStudent.photoUrl}
+                              r2Key={selectedStudent.photoR2Key}
                               alt={selectedStudent.name}
                               className="h-full w-full object-cover"
+                              fallbackLabel={selectedStudent.name}
+                              schoolLogoUrl={settings.schoolLogoUrl}
+                              schoolName={settings.schoolName}
                             />
                           ) : (
                             <User className="h-7 w-7 text-slate-300" />
@@ -1455,41 +1480,50 @@ export const PeopleClassesModule: React.FC<Props> = ({
             )}
 
             {/* Passport photo & NFC mapping inside Edit modal */}
-            <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center text-xs">
-              <div className="flex items-center gap-3 shrink-0">
-                <div className="h-[80px] w-[60px] overflow-hidden rounded border border-slate-300 bg-white flex items-center justify-center">
-                  {editingStudent.photoUrl ? (
-                    <img src={editingStudent.photoUrl} alt={editingStudent.name} className="h-full w-full object-cover" />
-                  ) : (
-                    <User className="h-6 w-6 text-slate-300" />
-                  )}
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:border-[#0F2942]">
-                    <Camera className="h-3 w-3" />
-                    {editingStudent.photoUrl ? 'Replace Photo' : 'Upload 3:4 Photo'}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="sr-only"
-                      onChange={(e) => {
-                        void handlePassportPhotoSelected(e.target.files?.[0], 'edit');
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  {editingStudent.photoUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingStudent({ ...editingStudent, photoUrl: undefined })}
-                      className="text-left text-[10px] text-rose-600 hover:underline cursor-pointer"
-                    >
-                      Remove Photo
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="flex-1 space-y-2">
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              <UnifiedFileUploader
+                folder="students"
+                schoolId={settings.schoolId}
+                cropPreset="portrait"
+                allowCamera
+                cameraFacing="user"
+                deleteRemoteOnRemove
+                schoolLogoUrl={settings.schoolLogoUrl}
+                schoolName={settings.schoolName}
+                label="Student Portrait Photo (3:4)"
+                hint="Upload, capture, or crop student passport photo"
+                value={
+                  editingStudent.photoUrl || editingStudent.photoR2Key
+                    ? {
+                        key: editingStudent.photoR2Key || 'student-edit-photo',
+                        url: editingStudent.photoUrl || '',
+                        name: `${editingStudent.name} Photo`,
+                        contentType: 'image/webp',
+                        size: 1,
+                        mode:
+                          editingStudent.photoR2Key &&
+                          editingStudent.photoUrl &&
+                          !editingStudent.photoUrl.startsWith('blob:')
+                            ? 'cloudflare-r2'
+                            : 'prototype-local',
+                      }
+                    : null
+                }
+                onUploaded={(asset) => {
+                  const single = Array.isArray(asset) ? asset[0] : asset;
+                  if (single) {
+                    setEditingStudent((prev) =>
+                      prev ? { ...prev, photoUrl: single.url, photoR2Key: single.key } : prev
+                    );
+                  }
+                }}
+                onRemove={() => {
+                  setEditingStudent((prev) =>
+                    prev ? { ...prev, photoUrl: undefined, photoR2Key: undefined } : prev
+                  );
+                }}
+              />
+              <div className="space-y-2 border-t border-slate-200 pt-2">
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
@@ -1984,6 +2018,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
             </select>
           </div>
 
+          {admDocError && (
+            <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {admDocError}
+            </div>
+          )}
+
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -2003,7 +2043,24 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       <tr key={a.id}>
                         <td className="px-4 py-2.5">
                           <p className="font-semibold text-slate-900">{a.applicantName}</p>
-                          <p className="text-[11px] text-slate-500">{a.documentName || a.notes || a.createdAt}</p>
+                          {a.documentKey ? (
+                            <button
+                              type="button"
+                              disabled={openingDocKey === a.documentKey}
+                              onClick={() => void handleOpenAdmissionDoc(a.documentKey!)}
+                              className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#0F2942] hover:underline disabled:opacity-60 cursor-pointer"
+                            >
+                              {openingDocKey === a.documentKey ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <FileText className="h-3 w-3" />
+                              )}
+                              <span>{a.documentName || 'View Document'}</span>
+                              <Download className="h-2.5 w-2.5" />
+                            </button>
+                          ) : (
+                            <p className="text-[11px] text-slate-500">{a.documentName || a.notes || a.createdAt}</p>
+                          )}
                         </td>
                         <td className="px-4 py-2.5">{a.targetClass}</td>
                         <td className="px-4 py-2.5">

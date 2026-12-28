@@ -13,6 +13,8 @@ import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicOverviewResponse
+import com.successsarthi.app.data.model.R2PresignDownloadResponse
+import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
@@ -20,6 +22,8 @@ import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.model.SubmitMarksResponse
 import com.successsarthi.app.data.model.SyncProfileResult
+import com.successsarthi.app.data.model.WebsiteConfig
+import com.successsarthi.app.data.model.WebsitePublishResponse
 import kotlinx.serialization.KSerializer
 
 /**
@@ -114,4 +118,46 @@ interface SchoolRepository {
         idToken: String,
         events: List<NfcTapRequest>,
     ): NfcSyncResponse
+
+    // R2 Media Storage & Website Publish / Rollback APIs
+    suspend fun presignUpload(
+        token: String?,
+        schoolId: String,
+        folder: String,
+        fileName: String,
+        contentType: String,
+        fileSize: Long,
+        magicHeaderHex: String? = null,
+        width: Int? = null,
+        height: Int? = null,
+    ): R2PresignUploadResponse
+
+    suspend fun uploadBytesToPresignedUrl(
+        uploadUrl: String,
+        bytes: ByteArray,
+        contentType: String,
+    )
+
+    suspend fun presignDownload(
+        token: String,
+        key: String,
+    ): R2PresignDownloadResponse
+
+    suspend fun deleteR2Object(
+        token: String,
+        key: String,
+    )
+
+    suspend fun publishWebsite(
+        token: String,
+        schoolId: String,
+        config: WebsiteConfig,
+        note: String? = null,
+    ): WebsitePublishResponse
+
+    suspend fun rollbackWebsite(
+        token: String,
+        schoolId: String,
+        version: Int,
+    ): WebsitePublishResponse
 }

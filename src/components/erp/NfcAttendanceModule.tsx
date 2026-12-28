@@ -180,6 +180,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   const [readerStatusMsg, setReaderStatusMsg] = useState<string | null>(null);
   const [lastUsbTapCode, setLastUsbTapCode] = useState<string | null>(null);
   const nfcAbortRef = useRef<AbortController | null>(null);
+  const isAutoSyncingRef = useRef(false);
+  const prevOnlineStateRef = useRef<{ isOnline: boolean; simulateOffline: boolean } | null>(null);
+  const handleSyncRef = useRef<() => Promise<void>>(async () => {});
   const processTapRef = useRef<
     (
       rawCode: string,
@@ -913,6 +916,23 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       setIsSyncing(false);
     }
   };
+  handleSyncRef.current = handleSyncOfflineQueue;
+
+  useEffect(() => {
+    const prev = prevOnlineStateRef.current;
+    prevOnlineStateRef.current = { isOnline, simulateOffline };
+    const effectiveOnline = isOnline && !simulateOffline;
+    const transitionedOnline =
+      prev === null ? effectiveOnline : (!prev.isOnline || prev.simulateOffline) && effectiveOnline;
+
+    if (!transitionedOnline || offlineQueue.length === 0) return;
+    if (isAutoSyncingRef.current || isSyncing) return;
+
+    isAutoSyncingRef.current = true;
+    void handleSyncRef.current().finally(() => {
+      isAutoSyncingRef.current = false;
+    });
+  }, [isOnline, simulateOffline, offlineQueue.length, isSyncing]);
 
   const handleTogglePhoneNfc = async () => {
     if (isScannerActive) {

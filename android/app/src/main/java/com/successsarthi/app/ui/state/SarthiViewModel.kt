@@ -1,6 +1,10 @@
 package com.successsarthi.app.ui.state
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +13,7 @@ import com.successsarthi.app.attendance.AttendanceOutcome
 import com.successsarthi.app.attendance.AttendanceProcessResult
 import com.successsarthi.app.attendance.AttendanceSessionOption
 import com.successsarthi.app.config.AppEnvironmentConfig
+import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
 import com.successsarthi.app.data.model.AdmissionRecord
@@ -22,6 +27,7 @@ import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.NoticeRecord
 import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.data.model.PortalModuleKey
+import com.successsarthi.app.data.model.PublicClassSummary
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicToppers
 import com.successsarthi.app.data.model.SchoolClass
@@ -30,6 +36,7 @@ import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.data.model.WebsiteConfig
 import com.successsarthi.app.data.model.areSectionsEnabled
 import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.data.model.splitClassTag
@@ -41,6 +48,9 @@ import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.notifications.InAppNotificationItem
 import com.successsarthi.app.notifications.NotificationEventBus
 import com.successsarthi.app.notifications.SarthiNotificationHelper
+import com.successsarthi.app.ui.components.UploadedMediaResult
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +59,7 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AppRoute {
     PUBLIC_HOME,
@@ -70,10 +81,14 @@ data class SarthiUiState(
 
     // Public website data
     val publicContent: List<PublicContentItem> = emptyList(),
+    val publicGallery: List<PublicContentItem> = emptyList(),
+    val publicClasses: List<PublicClassSummary> = emptyList(),
     val publicSettings: SchoolSettings = SchoolSettings(),
     val publicToppers: PublicToppers = PublicToppers(),
     val publicStudentCount: Int = 0,
     val publicClassCount: Int = 0,
+    val isOffline: Boolean = false,
+    val offlineBannerVisible: Boolean = false,
     val healthStatus: HealthStatus? = null,
     val healthLoading: Boolean = false,
     val admissionSubmitting: Boolean = false,
@@ -143,18 +158,107 @@ class SarthiViewModel(
     )
     val uiState: StateFlow<SarthiUiState> = _uiState.asStateFlow()
 
+    private val connectivityRegistered = AtomicBoolean(false)
+    private var connectivityManagerRef: ConnectivityManager? = null
+    private var networkCallbackRef: ConnectivityManager.NetworkCallback? = null
+    private var lastObservedOffline: Boolean? = null
+    private var offlineBannerDismissJob: Job? = null
+
     init {
         viewModelScope.launch {
             val queued = attendanceProcessor.getPendingQueue().size
             _uiState.update { it.copy(pendingOfflineTapsCount = queued) }
             restoreExistingSession()
             loadPublicHome()
+            if (queued > 0 && !_uiState.value.isOffline) {
+                autoSyncPendingNfcQueue()
+            }
         }
         viewModelScope.launch {
             NotificationEventBus.incomingEvents.collect {
                 refreshNotifications(reset = true)
             }
         }
+    }
+
+    fun ensureConnectivityObserver(context: Context) {
+        if (!connectivityRegistered.compareAndSet(false, true)) return
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        connectivityManagerRef = cm
+
+        fun computeIsOffline(): Boolean {
+            val active = cm.activeNetwork ?: return true
+            val caps = cm.getNetworkCapabilities(active) ?: return true
+            return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+
+        val initialOffline = computeIsOffline()
+        lastObservedOffline = initialOffline
+        _uiState.update { it.copy(isOffline = initialOffline) }
+        if (!initialOffline) {
+            viewModelScope.launch { autoSyncPendingNfcQueue() }
+        }
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handleConnectivityState(nowOffline = false)
+            }
+
+            override fun onLost(network: Network) {
+                handleConnectivityState(nowOffline = computeIsOffline())
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                handleConnectivityState(nowOffline = !hasInternet)
+            }
+        }
+        networkCallbackRef = callback
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+    }
+
+    private fun handleConnectivityState(nowOffline: Boolean) {
+        val prev = lastObservedOffline
+        lastObservedOffline = nowOffline
+        if (prev == nowOffline) return
+
+        if (nowOffline) {
+            _uiState.update { it.copy(isOffline = true) }
+            if (prev == false) {
+                showOfflineNoticeWithAutoDismiss()
+            }
+        } else {
+            offlineBannerDismissJob?.cancel()
+            _uiState.update { it.copy(isOffline = false, offlineBannerVisible = false) }
+            if (prev == true) {
+                viewModelScope.launch { autoSyncPendingNfcQueue() }
+            }
+        }
+    }
+
+    private fun showOfflineNoticeWithAutoDismiss() {
+        offlineBannerDismissJob?.cancel()
+        _uiState.update { it.copy(offlineBannerVisible = true) }
+        offlineBannerDismissJob = viewModelScope.launch {
+            delay(12_000L)
+            _uiState.update { it.copy(offlineBannerVisible = false) }
+        }
+    }
+
+    fun dismissOfflineBanner() {
+        offlineBannerDismissJob?.cancel()
+        _uiState.update { it.copy(offlineBannerVisible = false) }
+    }
+
+    private suspend fun autoSyncPendingNfcQueue() {
+        val state = _uiState.value
+        val staff = state.staffSession ?: return
+        if (!Permissions.isApproved(staff.approvalStatus)) return
+        if (state.isSyncingOffline) return
+        val pending = attendanceProcessor.getPendingQueue()
+        if (pending.isEmpty()) return
+        syncPendingNfcQueueInternal(silent = true)
     }
 
     private suspend fun restoreExistingSession() {
@@ -206,6 +310,7 @@ class SarthiViewModel(
                 voluntaryPasswordChangeOpen = false,
             )
         }
+        loadPublicHome()
     }
 
     fun openCurrentPortalIfSignedIn() {
@@ -240,6 +345,8 @@ class SarthiViewModel(
                 _uiState.update {
                     it.copy(
                         publicContent = overview.items,
+                        publicGallery = overview.gallery,
+                        publicClasses = overview.classes,
                         publicSettings = overview.settings,
                         publicToppers = overview.toppers,
                         publicStudentCount = overview.studentCount,
@@ -285,6 +392,29 @@ class SarthiViewModel(
         email: String,
         notes: String,
     ) {
+        submitAdmissionEnquiryWithDocument(
+            applicantName = applicantName,
+            targetClass = targetClass,
+            guardianName = guardianName,
+            phone = phone,
+            email = email,
+            notes = notes,
+            documentKey = null,
+            documentName = null,
+        )
+    }
+
+    fun submitAdmissionEnquiryWithDocument(
+        applicantName: String,
+        targetClass: String,
+        guardianName: String,
+        phone: String,
+        email: String,
+        notes: String,
+        documentKey: String?,
+        documentName: String?,
+        onSuccess: () -> Unit = {},
+    ) {
         if (applicantName.isBlank() || guardianName.isBlank() || phone.trim().length < 8) {
             _uiState.update {
                 it.copy(
@@ -305,6 +435,8 @@ class SarthiViewModel(
                         phone = phone.trim(),
                         email = email.trim(),
                         notes = notes.trim(),
+                        documentKey = documentKey?.takeIf { k -> k.isNotBlank() },
+                        documentName = documentName?.takeIf { n -> n.isNotBlank() },
                     )
                 )
                 _uiState.update {
@@ -314,6 +446,7 @@ class SarthiViewModel(
                         admissionFeedbackIsError = false,
                     )
                 }
+                onSuccess()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -819,36 +952,42 @@ class SarthiViewModel(
     }
 
     fun syncPendingNfcQueue() {
+        viewModelScope.launch {
+            syncPendingNfcQueueInternal(silent = false)
+        }
+    }
+
+    private suspend fun syncPendingNfcQueueInternal(silent: Boolean) {
         val state = _uiState.value
         val staff = state.staffSession ?: return
         if (state.isSyncingOffline) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSyncingOffline = true, errorMessage = null) }
-            try {
-                val token = maybeRefreshStaffToken(staff).idToken
-                val (syncedCount, results) = attendanceProcessor.syncPendingQueue(token)
-                val remaining = attendanceProcessor.getPendingQueue().size
-                _uiState.update { current ->
-                    current.copy(
-                        isSyncingOffline = false,
-                        pendingOfflineTapsCount = remaining,
-                        lastAttendanceResult = results.firstOrNull() ?: current.lastAttendanceResult,
-                        nfcScanHistory = (results + current.nfcScanHistory).take(50),
-                        statusMessage = if (remaining > 0) {
-                            "Synced $syncedCount tap(s). $remaining tap(s) remain queued for retry."
-                        } else {
-                            "Synchronized $syncedCount offline tap event(s)."
-                        },
-                    )
-                }
+        _uiState.update { it.copy(isSyncingOffline = true, errorMessage = if (silent) it.errorMessage else null) }
+        try {
+            val token = maybeRefreshStaffToken(staff).idToken
+            val (syncedCount, results) = attendanceProcessor.syncPendingQueue(token)
+            val remaining = attendanceProcessor.getPendingQueue().size
+            _uiState.update { current ->
+                current.copy(
+                    isSyncingOffline = false,
+                    pendingOfflineTapsCount = remaining,
+                    lastAttendanceResult = results.firstOrNull() ?: current.lastAttendanceResult,
+                    nfcScanHistory = (results + current.nfcScanHistory).take(50),
+                    statusMessage = when {
+                        syncedCount == 0 && silent -> current.statusMessage
+                        remaining > 0 -> "Synced $syncedCount tap(s). $remaining tap(s) remain queued for retry."
+                        else -> "Synchronized $syncedCount offline tap event(s)."
+                    },
+                )
+            }
+            if (!silent || syncedCount > 0) {
                 loadNfcReaderConfig()
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isSyncingOffline = false,
-                        errorMessage = e.message ?: "Offline sync failed.",
-                    )
-                }
+            }
+        } catch (e: Exception) {
+            _uiState.update {
+                it.copy(
+                    isSyncingOffline = false,
+                    errorMessage = if (silent) it.errorMessage else (e.message ?: "Offline sync failed."),
+                )
             }
         }
     }
@@ -950,6 +1089,46 @@ class SarthiViewModel(
         address: String = "",
         onResult: (Boolean) -> Unit = {},
     ) {
+        addStudentWithPhotoKey(
+            name = name,
+            className = className,
+            section = section,
+            guardianName = guardianName,
+            guardianPhone = guardianPhone,
+            cardCode = cardCode,
+            cardUid = cardUid,
+            cardStatus = cardStatus,
+            photoUrl = photoUrl,
+            photoR2Key = null,
+            parentalConsent = parentalConsent,
+            enrollmentType = enrollmentType,
+            customStudentId = customStudentId,
+            customRollNo = customRollNo,
+            dateOfBirth = dateOfBirth,
+            address = address,
+            onResult = onResult,
+        )
+    }
+
+    fun addStudentWithPhotoKey(
+        name: String,
+        className: String,
+        section: String,
+        guardianName: String,
+        guardianPhone: String,
+        cardCode: String = "",
+        cardUid: String = "",
+        cardStatus: String = "active",
+        photoUrl: String? = null,
+        photoR2Key: String? = null,
+        parentalConsent: Boolean = false,
+        enrollmentType: String = "school",
+        customStudentId: String = "",
+        customRollNo: String = "",
+        dateOfBirth: String = "",
+        address: String = "",
+        onResult: (Boolean) -> Unit = {},
+    ) {
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("student_save")) return
@@ -1019,6 +1198,7 @@ class SarthiViewModel(
                     cardUid = normalizedUid.ifBlank { null },
                     cardStatus = cardStatus.ifBlank { "active" },
                     photoUrl = photoUrl?.takeIf { it.isNotBlank() },
+                    photoR2Key = photoR2Key?.takeIf { it.isNotBlank() },
                     guardianName = guardianName.trim(),
                     guardianPhone = guardianPhone.trim(),
                     parentalConsent = parentalConsent,
@@ -1494,23 +1674,41 @@ class SarthiViewModel(
         slot: String,
         onResult: (Boolean) -> Unit = {},
     ) {
-        val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("academic_publish")) return
-        if (title.isBlank() || subject.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Subject and title are required.") }
-            onResult(false)
-            return
-        }
         val item = AcademicItem(
-            id = "acd_${System.currentTimeMillis()}",
             kind = kind,
             className = className.trim().ifBlank { "Grade 5" },
             section = if (snapshot.settings.areSectionsEnabled()) section.trim().ifBlank { "A" } else "",
             subject = subject.trim(),
             title = title.trim(),
             dateOrSlot = slot.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
-            teacherName = session.displayName.ifBlank { "Faculty" },
+        )
+        saveAcademicItem(item, onResult)
+    }
+
+    fun saveAcademicItem(
+        draft: AcademicItem,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("academic_publish")) return
+        if (draft.title.isBlank() || draft.subject.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Subject and title are required.") }
+            onResult(false)
+            return
+        }
+        val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+        val item = draft.copy(
+            id = draft.id.ifBlank { "acd_${System.currentTimeMillis()}" },
+            className = draft.className.trim().ifBlank { "Grade 5" },
+            section = if (sectionsEnabled) draft.section.trim().ifBlank { "A" } else "",
+            subject = draft.subject.trim(),
+            title = draft.title.trim(),
+            dateOrSlot = draft.dateOrSlot.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
+            teacherName = draft.teacherName.ifBlank { session.displayName.ifBlank { "Faculty" } },
+            description = draft.description.trim(),
+            dueDate = draft.dueDate.trim(),
             published = true,
         )
         viewModelScope.launch {
@@ -1519,18 +1717,217 @@ class SarthiViewModel(
                 repo.upsertRecords(session.idToken, "academics", listOf(item), AcademicItem.serializer())
                 _uiState.update {
                     val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val updatedList = if (currentSnapshot.academics.any { a -> a.id == item.id }) {
+                        currentSnapshot.academics.map { a -> if (a.id == item.id) item else a }
+                    } else {
+                        listOf(item) + currentSnapshot.academics
+                    }
                     it.copy(
-                        erpSnapshot = currentSnapshot.copy(academics = listOf(item) + currentSnapshot.academics),
-                        statusMessage = "Academic entry published.",
+                        erpSnapshot = currentSnapshot.copy(academics = updatedList),
+                        statusMessage = if (draft.id.isBlank()) "Academic entry published." else "Academic entry updated.",
                         errorMessage = null,
                     )
                 }
                 onResult(true)
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish academic item.") }
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save academic item.") }
                 onResult(false)
             } finally {
                 setBusy("academic_publish", false)
+            }
+        }
+    }
+
+    fun deleteAcademicItem(id: String) {
+        val session = _uiState.value.staffSession ?: return
+        val snapshot = _uiState.value.erpSnapshot ?: return
+        val busyKey = "acd_del_$id"
+        if (_uiState.value.isBusy(busyKey)) return
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                repo.deleteRecord(session.idToken, "academics", id)
+                _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    it.copy(
+                        erpSnapshot = currentSnapshot.copy(
+                            academics = currentSnapshot.academics.filterNot { a -> a.id == id }
+                        ),
+                        statusMessage = "Deleted academic entry.",
+                        errorMessage = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to delete academic entry.") }
+            } finally {
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
+    suspend fun uploadMediaToR2(
+        folder: String,
+        fileName: String,
+        contentType: String,
+        bytes: ByteArray,
+        width: Int? = null,
+        height: Int? = null,
+        magicHex: String? = null,
+    ): Result<UploadedMediaResult> {
+        return try {
+            val staff = _uiState.value.staffSession
+            val token = if (staff != null) maybeRefreshStaffToken(staff).idToken else null
+            val schoolId = _uiState.value.envConfig.schoolId
+            val presign = repo.presignUpload(
+                token = token,
+                schoolId = schoolId,
+                folder = folder,
+                fileName = fileName,
+                contentType = contentType,
+                fileSize = bytes.size.toLong(),
+                magicHeaderHex = magicHex,
+                width = width,
+                height = height,
+            )
+            if (presign.configured && !presign.uploadUrl.isNullOrBlank()) {
+                repo.uploadBytesToPresignedUrl(presign.uploadUrl, bytes, contentType)
+                val resolvedUrl = presign.publicUrl?.takeIf { it.isNotBlank() }
+                    ?: if (!token.isNullOrBlank() && contentType.startsWith("image/")) {
+                        runCatching { repo.presignDownload(token, presign.key).downloadUrl }.getOrNull().orEmpty()
+                    } else {
+                        ""
+                    }
+                Result.success(
+                    UploadedMediaResult(
+                        url = resolvedUrl,
+                        key = presign.key,
+                        fileName = fileName,
+                        contentType = contentType,
+                        size = bytes.size.toLong(),
+                        usedR2 = true,
+                    )
+                )
+            } else if (contentType.startsWith("image/")) {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                Result.success(
+                    UploadedMediaResult(
+                        url = "data:$contentType;base64,$b64",
+                        key = "",
+                        fileName = fileName,
+                        contentType = contentType,
+                        size = bytes.size.toLong(),
+                        usedR2 = false,
+                    )
+                )
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        presign.message ?: "Object storage (R2) is not configured for PDF uploads."
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun presignDownloadUrl(key: String): Result<String> {
+        val staffToken = _uiState.value.staffSession?.let { maybeRefreshStaffToken(it).idToken }
+        val studentToken = _uiState.value.studentSession?.token
+        val bearer = staffToken ?: studentToken
+            ?: return Result.failure(IllegalStateException("Sign in required to download attachments."))
+        return try {
+            val resp = repo.presignDownload(bearer, key)
+            if (resp.downloadUrl.isBlank()) {
+                Result.failure(IllegalStateException("Download URL was empty."))
+            } else {
+                Result.success(resp.downloadUrl)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun deleteR2Object(key: String) {
+        if (key.isBlank()) return
+        val staff = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            runCatching {
+                val token = maybeRefreshStaffToken(staff).idToken
+                repo.deleteR2Object(token, key)
+            }
+        }
+    }
+
+    fun publishWebsiteConfig(
+        config: WebsiteConfig,
+        note: String? = null,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("website_publish")) return
+        viewModelScope.launch {
+            setBusy("website_publish", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val resp = repo.publishWebsite(token, _uiState.value.envConfig.schoolId, config, note)
+                _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val nextSettings = currentSnapshot.settings.copy(
+                        websiteConfig = resp.websiteConfig,
+                        websiteDraft = null,
+                        websiteHistory = resp.websiteHistory,
+                    )
+                    it.copy(
+                        erpSnapshot = currentSnapshot.copy(settings = nextSettings),
+                        publicSettings = nextSettings,
+                        statusMessage = "Published website configuration v${resp.version}.",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to publish website.") }
+                onResult(false)
+            } finally {
+                setBusy("website_publish", false)
+            }
+        }
+    }
+
+    fun rollbackWebsiteConfig(
+        version: Int,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("website_publish")) return
+        viewModelScope.launch {
+            setBusy("website_publish", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val resp = repo.rollbackWebsite(token, _uiState.value.envConfig.schoolId, version)
+                _uiState.update {
+                    val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val nextSettings = currentSnapshot.settings.copy(
+                        websiteConfig = resp.websiteConfig,
+                        websiteDraft = null,
+                        websiteHistory = resp.websiteHistory,
+                    )
+                    it.copy(
+                        erpSnapshot = currentSnapshot.copy(settings = nextSettings),
+                        publicSettings = nextSettings,
+                        statusMessage = "Rolled back website to v$version (published as v${resp.version}).",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to rollback website.") }
+                onResult(false)
+            } finally {
+                setBusy("website_publish", false)
             }
         }
     }
@@ -1716,6 +2113,12 @@ class SarthiViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        offlineBannerDismissJob?.cancel()
+        val cm = connectivityManagerRef
+        val cb = networkCallbackRef
+        if (cm != null && cb != null) {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+        }
         container.voiceAnnouncer.shutdown()
     }
 

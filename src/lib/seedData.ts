@@ -13,6 +13,7 @@ import type {
   SchoolSettings,
   StaffRecord,
   StudentRecord,
+  WebsiteConfig,
 } from '../types/erp';
 
 export const SCHOOL_IMAGES = {
@@ -21,6 +22,112 @@ export const SCHOOL_IMAGES = {
   lab: '/assets/images/success_sarthi_lab_1798203992469.jpg',
   library: '/assets/images/success_sarthi_library_1798203992107.jpg',
   crest: '/assets/images/success_sarthi_icon_1798203989667.jpg',
+};
+
+export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
+  version: 1,
+  updatedAt: '2026-12-20T00:00:00.000Z',
+  updatedBy: 'System Default',
+  primaryColor: '#0F2942',
+  accentColor: '#C99A32',
+  nfcLabel: 'Attendance System',
+  nfcTitle: '13.56 MHz',
+  nfcSubtitle: 'NTAG213 tap confirmation < 2s',
+  footerText: 'Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase',
+  sections: [
+    {
+      id: 'topper',
+      label: 'Topper Showcase Banner',
+      enabled: true,
+      order: 1,
+      heading: 'Overall School Topper',
+      subheading: 'Honour Roll & Class Toppers',
+      badgeText: 'Overall School Topper',
+      backgroundTone: 'navy',
+      accentColor: '#FCD34D',
+    },
+    {
+      id: 'hero',
+      label: 'Hero Banner',
+      enabled: true,
+      order: 2,
+      heading: 'Grounded academics, daily clarity for every family.',
+      subheading:
+        'Success Sarthi unites classroom learning, NFC card attendance, transparent fee billing, and parent updates in one campus system.',
+      badgeText: 'Admissions 2027–28 · K–12 Day Campus',
+      primaryCtaLabel: 'Apply for Admission',
+      secondaryCtaLabel: 'Student, Teacher & Admin ERP',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'stats',
+      label: 'Institutional Highlights Strip',
+      enabled: true,
+      order: 3,
+      heading: 'Campus Highlights',
+      subheading: 'Live enrollment, 13.56 MHz NFC attendance, library collection, and academic session.',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'catalog',
+      label: 'Academic Catalog & Facilities',
+      enabled: true,
+      order: 4,
+      heading: 'Academic Catalog & Facilities',
+      subheading: 'Updated directly from the Success Sarthi Admin CMS with no developer deployment needed.',
+      primaryCtaLabel: 'Enquire for placement',
+      secondaryCtaLabel: 'Manage content in ERP',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'gallery',
+      label: 'Campus Gallery',
+      enabled: true,
+      order: 5,
+      heading: 'Campus Gallery',
+      subheading: 'Student names and photographs appear publicly only after recorded parental consent (DPDP aligned).',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'notices',
+      label: 'School Notices',
+      enabled: true,
+      order: 6,
+      heading: 'School Notices',
+      subheading: 'Announcements published for families, prospective parents, and staff.',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'contact',
+      label: 'Campus Contact Details',
+      enabled: true,
+      order: 7,
+      heading: 'Campus Contact & Office Hours',
+      subheading: 'Visit the admissions office or reach us by phone and email.',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'admissions',
+      label: 'Admission Enquiry & Upload',
+      enabled: true,
+      order: 8,
+      heading: 'Admission Enquiry & Document Upload',
+      subheading:
+        'Submit an enquiry online. Supporting PDFs/images route directly to Cloudflare R2 presigned storage when configured.',
+      primaryCtaLabel: 'Submit Enquiry',
+      backgroundTone: 'light',
+    },
+    {
+      id: 'footer',
+      label: 'Website Footer',
+      enabled: true,
+      order: 9,
+      heading: 'Success Sarthi',
+      subheading: 'Multi-school ready · AWS Amplify & Cloudflare R2 compatible codebase',
+      secondaryCtaLabel: 'Staff & Parent Portal',
+      backgroundTone: 'light',
+    },
+  ],
 };
 
 export const INITIAL_SETTINGS: SchoolSettings = {
@@ -51,6 +158,7 @@ export const INITIAL_SETTINGS: SchoolSettings = {
   coachingIdNextSeq: 1,
   coachingIdPadding: 3,
   coachingIdSuffix: '',
+  websiteConfig: DEFAULT_WEBSITE_CONFIG,
 };
 
 export const INITIAL_CONTENT: PublicContentItem[] = [

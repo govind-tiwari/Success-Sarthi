@@ -14,6 +14,8 @@ import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicOverviewResponse
+import com.successsarthi.app.data.model.R2PresignDownloadResponse
+import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
@@ -21,6 +23,8 @@ import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.model.SubmitMarksResponse
 import com.successsarthi.app.data.model.SyncProfileResult
+import com.successsarthi.app.data.model.WebsiteConfig
+import com.successsarthi.app.data.model.WebsitePublishResponse
 import com.successsarthi.app.data.network.ApiClient
 import com.successsarthi.app.data.network.ApiException
 import kotlinx.serialization.KSerializer
@@ -339,5 +343,89 @@ class UatApiRepository(
         }.toString()
         val raw = api.post("/api/attendance/nfc/sync", payload, bearerToken = idToken)
         return api.json.decodeFromString(NfcSyncResponse.serializer(), raw)
+    }
+
+    override suspend fun presignUpload(
+        token: String?,
+        schoolId: String,
+        folder: String,
+        fileName: String,
+        contentType: String,
+        fileSize: Long,
+        magicHeaderHex: String?,
+        width: Int?,
+        height: Int?,
+    ): R2PresignUploadResponse {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId.ifBlank { this@UatApiRepository.schoolId })
+            put("folder", folder)
+            put("fileName", fileName)
+            put("contentType", contentType)
+            put("fileSize", fileSize)
+            if (!magicHeaderHex.isNullOrBlank()) put("magicHeaderHex", magicHeaderHex)
+            if (width != null && width > 0) put("width", width)
+            if (height != null && height > 0) put("height", height)
+        }.toString()
+        val raw = api.post("/api/storage/r2/presign-upload", payload, bearerToken = token?.takeIf { it.isNotBlank() })
+        return api.json.decodeFromString(R2PresignUploadResponse.serializer(), raw)
+    }
+
+    override suspend fun uploadBytesToPresignedUrl(
+        uploadUrl: String,
+        bytes: ByteArray,
+        contentType: String,
+    ) {
+        api.putBytes(uploadUrl, bytes, contentType)
+    }
+
+    override suspend fun presignDownload(
+        token: String,
+        key: String,
+    ): R2PresignDownloadResponse {
+        val payload = buildJsonObject {
+            put("key", key)
+        }.toString()
+        val raw = api.post("/api/storage/r2/presign-download", payload, bearerToken = token)
+        return api.json.decodeFromString(R2PresignDownloadResponse.serializer(), raw)
+    }
+
+    override suspend fun deleteR2Object(
+        token: String,
+        key: String,
+    ) {
+        val payload = buildJsonObject {
+            put("key", key)
+        }.toString()
+        api.post("/api/storage/r2/delete", payload, bearerToken = token)
+    }
+
+    override suspend fun publishWebsite(
+        token: String,
+        schoolId: String,
+        config: WebsiteConfig,
+        note: String?,
+    ): WebsitePublishResponse {
+        val payload = buildJsonObject {
+            put("action", "publishWebsite")
+            put("schoolId", schoolId.ifBlank { this@UatApiRepository.schoolId })
+            put("config", api.json.encodeToJsonElement(WebsiteConfig.serializer(), config))
+            if (!note.isNullOrBlank()) put("note", note.trim())
+        }.toString()
+        val raw = api.post("/api/uat/erp", payload, bearerToken = token)
+        return api.json.decodeFromString(WebsitePublishResponse.serializer(), raw)
+    }
+
+    override suspend fun rollbackWebsite(
+        token: String,
+        schoolId: String,
+        version: Int,
+    ): WebsitePublishResponse {
+        val payload = buildJsonObject {
+            put("action", "rollbackWebsite")
+            put("schoolId", schoolId.ifBlank { this@UatApiRepository.schoolId })
+            put("version", version)
+        }.toString()
+        val raw = api.post("/api/uat/erp", payload, bearerToken = token)
+        return api.json.decodeFromString(WebsitePublishResponse.serializer(), raw)
     }
 }

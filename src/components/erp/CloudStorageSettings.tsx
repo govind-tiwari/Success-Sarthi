@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Upload } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
+import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
+import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import {
   areSectionsEnabled,
-  compressPassportPhotoToDataUrl,
   formatClassLabel,
   formatCoachingId,
   formatStudentId,
@@ -218,43 +219,78 @@ export const CloudStorageSettings: React.FC<Props> = ({
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono"
             />
           </div>
-          <div className="sm:col-span-2 flex flex-wrap items-center gap-3 pt-1">
-            {settings.schoolLogoUrl && (
-              <img
-                src={settings.schoolLogoUrl}
-                alt="School logo"
-                className="h-10 w-10 rounded-md border border-slate-200 object-cover bg-white"
-              />
-            )}
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700 hover:border-[#0F2942]">
-              <Upload className="h-3.5 w-3.5" />
-              Upload School Logo / Crest
-              <input
-                type="file"
-                accept="image/*"
-                className="sr-only"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file) return;
-                  try {
-                    const dataUrl = await compressPassportPhotoToDataUrl(file, 160, 160);
-                    onUpdateSettings({ ...settings, schoolLogoUrl: dataUrl });
-                  } catch {
-                    setSavedNotice({ tone: 'err', text: 'Could not read logo image file.' });
-                  }
-                  e.target.value = '';
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => void handleSave()}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
-            >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {saving ? 'Saving...' : 'Save Branding & Settings'}
-            </button>
+          <div className="sm:col-span-3 flex flex-col gap-3 pt-1 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex items-center gap-3">
+                <SchoolLogoMark
+                  logoUrl={settings.schoolLogoUrl}
+                  schoolName={settings.schoolName}
+                  size="lg"
+                />
+                <div>
+                  <p className="font-medium text-slate-800">School Logo / Crest</p>
+                  <p className="text-[11px] text-slate-500">
+                    Shown across Public Website, Student Portal, and loading indicators.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {settings.schoolLogoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, schoolLogoUrl: undefined })}
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove Logo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {saving ? 'Saving...' : 'Save Branding & Settings'}
+                </button>
+              </div>
+            </div>
+            <UnifiedFileUploader
+              folder="banners"
+              schoolId={settings.schoolId}
+              cropPreset="logo"
+              allowCamera
+              schoolLogoUrl={settings.schoolLogoUrl}
+              schoolName={settings.schoolName}
+              label="Upload or Capture School Logo"
+              hint="Square 1:1 crop recommended · PNG, JPG, WebP, or SVG"
+              value={
+                settings.schoolLogoUrl
+                  ? {
+                      key: 'school-logo',
+                      url: settings.schoolLogoUrl,
+                      name: `${settings.schoolName} Logo`,
+                      contentType: 'image/png',
+                      size: 0,
+                      mode: 'prototype-local',
+                    }
+                  : null
+              }
+              onUploaded={(asset) => {
+                const single = Array.isArray(asset) ? asset[0] : asset;
+                if (single) {
+                  onUpdateSettings({ ...settings, schoolLogoUrl: single.url });
+                  setSavedNotice({
+                    tone: 'ok',
+                    text: 'Logo uploaded. Click "Save Branding & Settings" to persist.',
+                  });
+                }
+              }}
+              onRemove={() => {
+                onUpdateSettings({ ...settings, schoolLogoUrl: undefined });
+              }}
+            />
           </div>
         </div>
         {savedNotice && (

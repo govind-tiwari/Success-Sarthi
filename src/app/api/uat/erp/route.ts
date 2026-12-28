@@ -16,6 +16,7 @@ import {
   notifySettingsUpdated,
 } from '@/lib/server/notificationTriggers';
 import {
+  DEFAULT_WEBSITE_CONFIG,
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
   INITIAL_ATTENDANCE,
@@ -31,7 +32,18 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import type { AdmissionRecord, ErpCollectionKey, PublicContentItem, SchoolSettings, StudentRecord } from '@/types/erp';
+import type {
+  AdmissionRecord,
+  ErpCollectionKey,
+  PublicContentItem,
+  SchoolClass,
+  SchoolSettings,
+  StudentRecord,
+  WebsiteConfig,
+  WebsiteSectionConfig,
+  WebsiteSectionId,
+  WebsiteSnapshotVersion,
+} from '@/types/erp';
 
 const ALLOWED_COLLECTIONS = new Set<string>([
   'settings',
@@ -49,6 +61,228 @@ const ALLOWED_COLLECTIONS = new Set<string>([
   'holidays',
   'audit_logs',
 ]);
+
+const ALLOWED_WEBSITE_SECTION_IDS = new Set<WebsiteSectionId>([
+  'topper',
+  'hero',
+  'stats',
+  'catalog',
+  'gallery',
+  'notices',
+  'contact',
+  'admissions',
+  'footer',
+]);
+
+const ALLOWED_BACKGROUND_TONES = new Set(['light', 'slate', 'navy', 'warm']);
+
+function sanitizeColorString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function sanitizeWebsiteSection(raw: unknown, fallbackOrder: number): WebsiteSectionConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? (r.id.trim() as WebsiteSectionId) : null;
+  if (!id || !ALLOWED_WEBSITE_SECTION_IDS.has(id)) return null;
+  const defaultSection = DEFAULT_WEBSITE_CONFIG.sections.find((s) => s.id === id);
+  const tone =
+    typeof r.backgroundTone === 'string' && ALLOWED_BACKGROUND_TONES.has(r.backgroundTone)
+      ? (r.backgroundTone as WebsiteSectionConfig['backgroundTone'])
+      : defaultSection?.backgroundTone;
+  return {
+    id,
+    label: String(r.label ?? defaultSection?.label ?? id).trim().slice(0, 80) || id,
+    enabled: typeof r.enabled === 'boolean' ? r.enabled : (defaultSection?.enabled ?? true),
+    order:
+      typeof r.order === 'number' && Number.isFinite(r.order)
+        ? Math.max(1, Math.min(50, Math.floor(r.order)))
+        : fallbackOrder,
+    heading: typeof r.heading === 'string' ? r.heading.trim().slice(0, 180) : defaultSection?.heading,
+    subheading: typeof r.subheading === 'string' ? r.subheading.trim().slice(0, 400) : defaultSection?.subheading,
+    badgeText: typeof r.badgeText === 'string' ? r.badgeText.trim().slice(0, 80) : defaultSection?.badgeText,
+    primaryCtaLabel:
+      typeof r.primaryCtaLabel === 'string' ? r.primaryCtaLabel.trim().slice(0, 60) : defaultSection?.primaryCtaLabel,
+    secondaryCtaLabel:
+      typeof r.secondaryCtaLabel === 'string'
+        ? r.secondaryCtaLabel.trim().slice(0, 60)
+        : defaultSection?.secondaryCtaLabel,
+    backgroundTone: tone,
+    accentColor: sanitizeColorString(r.accentColor) ?? defaultSection?.accentColor,
+  };
+}
+
+function sanitizeWebsiteConfig(raw: unknown): WebsiteConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const rawSections = Array.isArray(r.sections) ? r.sections : [];
+  const seen = new Set<WebsiteSectionId>();
+  const sections: WebsiteSectionConfig[] = [];
+
+  rawSections.forEach((sec, idx) => {
+    const clean = sanitizeWebsiteSection(sec, idx + 1);
+    if (clean && !seen.has(clean.id)) {
+      seen.add(clean.id);
+      sections.push(clean);
+    }
+  });
+
+  // Ensure all 9 canonical sections are present
+  for (const def of DEFAULT_WEBSITE_CONFIG.sections) {
+    if (!seen.has(def.id)) {
+      sections.push({ ...def });
+    }
+  }
+  sections.sort((a, b) => a.order - b.order);
+
+  return {
+    version:
+      typeof r.version === 'number' && Number.isFinite(r.version)
+        ? Math.max(1, Math.floor(r.version))
+        : DEFAULT_WEBSITE_CONFIG.version,
+    updatedAt:
+      typeof r.updatedAt === 'string' && r.updatedAt.trim()
+        ? r.updatedAt.trim().slice(0, 40)
+        : new Date().toISOString(),
+    updatedBy: typeof r.updatedBy === 'string' ? r.updatedBy.trim().slice(0, 120) : undefined,
+    primaryColor: sanitizeColorString(r.primaryColor) ?? DEFAULT_WEBSITE_CONFIG.primaryColor,
+    accentColor: sanitizeColorString(r.accentColor) ?? DEFAULT_WEBSITE_CONFIG.accentColor,
+    nfcLabel:
+      typeof r.nfcLabel === 'string' ? r.nfcLabel.trim().slice(0, 60) : DEFAULT_WEBSITE_CONFIG.nfcLabel,
+    nfcTitle:
+      typeof r.nfcTitle === 'string' ? r.nfcTitle.trim().slice(0, 60) : DEFAULT_WEBSITE_CONFIG.nfcTitle,
+    nfcSubtitle:
+      typeof r.nfcSubtitle === 'string'
+        ? r.nfcSubtitle.trim().slice(0, 160)
+        : DEFAULT_WEBSITE_CONFIG.nfcSubtitle,
+    footerText:
+      typeof r.footerText === 'string' ? r.footerText.trim().slice(0, 320) : DEFAULT_WEBSITE_CONFIG.footerText,
+    sections,
+  };
+}
+
+function sanitizeWebsiteHistory(raw: unknown): WebsiteSnapshotVersion[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned: WebsiteSnapshotVersion[] = [];
+  for (const entry of raw.slice(0, 15)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const config = sanitizeWebsiteConfig(item.config);
+    if (!config) continue;
+    const version =
+      typeof item.version === 'number' && Number.isFinite(item.version)
+        ? Math.max(1, Math.floor(item.version))
+        : config.version;
+    cleaned.push({
+      version,
+      publishedAt:
+        typeof item.publishedAt === 'string' && item.publishedAt.trim()
+          ? item.publishedAt.trim().slice(0, 40)
+          : config.updatedAt,
+      publishedBy: String(item.publishedBy || config.updatedBy || 'Admin').trim().slice(0, 120),
+      note: typeof item.note === 'string' ? item.note.trim().slice(0, 200) : undefined,
+      config,
+    });
+  }
+  return cleaned;
+}
+
+async function publishWebsiteSnapshot(params: {
+  supabase: NonNullable<ReturnType<typeof getServerSupabaseForUat>['supabase']>;
+  schoolId: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: string;
+  existingBranding: Partial<SchoolSettings>;
+  candidateConfig: WebsiteConfig;
+  existingHistory: WebsiteSnapshotVersion[];
+  nextVersion: number;
+  action: 'PUBLISH_WEBSITE' | 'ROLLBACK_WEBSITE';
+  reason: string;
+  note?: string;
+}): Promise<{
+  error?: string;
+  publishedConfig: WebsiteConfig;
+  nextHistory: WebsiteSnapshotVersion[];
+}> {
+  const now = new Date().toISOString();
+  const publishedConfig: WebsiteConfig = {
+    ...params.candidateConfig,
+    version: params.nextVersion,
+    updatedAt: now,
+    updatedBy: params.actorName,
+  };
+  const snapshot: WebsiteSnapshotVersion = {
+    version: params.nextVersion,
+    publishedAt: now,
+    publishedBy: params.actorName,
+    note: params.note,
+    config: publishedConfig,
+  };
+  const nextHistory = [snapshot, ...params.existingHistory].slice(0, 15);
+  const nextBranding: Record<string, unknown> = {
+    ...params.existingBranding,
+    websiteConfig: publishedConfig,
+    websiteHistory: nextHistory,
+  };
+  delete nextBranding.websiteDraft;
+
+  const auditId = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const [{ error: saveError }] = await Promise.all([
+    params.supabase.from('erp_records').upsert(
+      {
+        school_id: params.schoolId,
+        collection: 'settings',
+        id: 'branding',
+        data: nextBranding,
+        updated_at: now,
+      },
+      { onConflict: 'school_id,collection,id' }
+    ),
+    params.supabase.from('audit_logs').insert({
+      id: auditId,
+      school_id: params.schoolId,
+      actor_uid: params.actorUid,
+      actor_name: params.actorName,
+      actor_role: params.actorRole,
+      action: params.action,
+      entity_type: 'website',
+      entity_id: `v${params.nextVersion}`,
+      reason: params.reason.slice(0, 300),
+    }),
+    params.supabase.from('erp_records').upsert(
+      {
+        school_id: params.schoolId,
+        collection: 'audit_logs',
+        id: auditId,
+        data: {
+          id: auditId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          action: params.action,
+          entityType: 'website',
+          entityId: `v${params.nextVersion}`,
+          reason: params.reason.slice(0, 300),
+          createdAt: now.slice(0, 16).replace('T', ' '),
+        },
+        updated_at: now,
+      },
+      { onConflict: 'school_id,collection,id' }
+    ),
+  ]);
+
+  return {
+    error: saveError?.message,
+    publishedConfig,
+    nextHistory,
+  };
+}
 
 function mapSettingsRow(
   schoolId: string,
@@ -88,6 +322,9 @@ function mapSettingsRow(
     coachingIdNextSeq: Math.max(1, Math.floor(Number(brandingData?.coachingIdNextSeq ?? base.coachingIdNextSeq ?? 1))),
     coachingIdPadding: Math.min(8, Math.max(1, Math.floor(Number(brandingData?.coachingIdPadding ?? base.coachingIdPadding ?? 3)))),
     coachingIdSuffix: String(brandingData?.coachingIdSuffix ?? base.coachingIdSuffix ?? ''),
+    websiteConfig: sanitizeWebsiteConfig(brandingData?.websiteConfig) ?? DEFAULT_WEBSITE_CONFIG,
+    websiteDraft: brandingData?.websiteDraft ? sanitizeWebsiteConfig(brandingData.websiteDraft) : undefined,
+    websiteHistory: sanitizeWebsiteHistory(brandingData?.websiteHistory),
   };
 }
 
@@ -162,7 +399,7 @@ export async function GET(request: Request) {
         .eq('collection', 'students'),
       supabase
         .from('erp_records')
-        .select('id')
+        .select('id, data')
         .eq('school_id', schoolId)
         .eq('collection', 'classes'),
     ]);
@@ -180,6 +417,16 @@ export async function GET(request: Request) {
       consentVerified: Boolean(row.consent_verified ?? false),
       updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
     }));
+    const publicItems = items.length > 0 ? items : INITIAL_CONTENT.filter((c) => c.visible);
+    const gallery = publicItems.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
+    const rawClasses = (classRows ?? [])
+      .map((r) => ({ id: String(r.id), ...(r.data as Partial<SchoolClass> | null) }))
+      .filter((c) => Boolean(c.name));
+    const publicClasses = (rawClasses.length > 0 ? rawClasses : INITIAL_CLASSES).map((c, idx) => ({
+      id: String(c.id || `cls-${idx + 1}`),
+      name: String(c.name || ''),
+      section: String(c.section || ''),
+    }));
     const rawStudents = ((studentRows ?? []).map((r) => r.data) as StudentRecord[]);
     const toppers = settings.showTopperBanner === false
       ? { overall: null, byClass: [] }
@@ -188,9 +435,12 @@ export async function GET(request: Request) {
           publicOnly: true,
           sectionsEnabled: settings.sectionsEnabled !== false,
         });
+    const { websiteDraft: _draft, websiteHistory: _history, ...publicSettings } = settings;
     return NextResponse.json({
-      settings,
-      items: items.length > 0 ? items : INITIAL_CONTENT.filter((c) => c.visible),
+      settings: publicSettings,
+      items: publicItems,
+      gallery,
+      classes: publicClasses,
       toppers,
       studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
       classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
@@ -301,6 +551,58 @@ export async function PUT(request: Request) {
       }
     }
     const dbStart = Date.now();
+    const { data: existingBrandingRow } = await supabase
+      .from('erp_records')
+      .select('data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'settings')
+      .eq('id', 'branding')
+      .maybeSingle();
+    const existingBranding = (existingBrandingRow?.data as Partial<SchoolSettings> | null) ?? {};
+
+    const nextWebsiteConfig =
+      s.websiteConfig !== undefined
+        ? sanitizeWebsiteConfig(s.websiteConfig)
+        : sanitizeWebsiteConfig(existingBranding.websiteConfig) ?? DEFAULT_WEBSITE_CONFIG;
+    const nextWebsiteDraft =
+      'websiteDraft' in s
+        ? s.websiteDraft
+          ? sanitizeWebsiteConfig(s.websiteDraft)
+          : undefined
+        : existingBranding.websiteDraft
+          ? sanitizeWebsiteConfig(existingBranding.websiteDraft)
+          : undefined;
+    const nextWebsiteHistory =
+      s.websiteHistory !== undefined
+        ? sanitizeWebsiteHistory(s.websiteHistory)
+        : sanitizeWebsiteHistory(existingBranding.websiteHistory);
+
+    const brandingPayload: Record<string, unknown> = {
+      schoolTagline: String(s.schoolTagline || '').trim().slice(0, 320),
+      academicSession: String(s.academicSession || '2026–27').trim().slice(0, 40),
+      heroBadgeText: String(s.heroBadgeText || '').trim().slice(0, 80),
+      schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
+      schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
+      schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
+      schoolLogoUrl: rawLogoUrl.slice(0, 40000),
+      showTopperBanner: s.showTopperBanner !== false,
+      featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
+      libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+      sectionsEnabled: s.sectionsEnabled !== false,
+      hasCoaching: Boolean(s.hasCoaching),
+      coachingIdPrefix: String(s.coachingIdPrefix || 'SC-2026-').trim().slice(0, 24),
+      coachingIdNextSeq: Math.max(1, Math.floor(Number(s.coachingIdNextSeq) || 1)),
+      coachingIdPadding: Math.min(8, Math.max(1, Math.floor(Number(s.coachingIdPadding) || 3))),
+      coachingIdSuffix: String(s.coachingIdSuffix || '').trim().slice(0, 16),
+      websiteConfig: nextWebsiteConfig,
+    };
+    if (nextWebsiteDraft) {
+      brandingPayload.websiteDraft = nextWebsiteDraft;
+    }
+    if (nextWebsiteHistory) {
+      brandingPayload.websiteHistory = nextWebsiteHistory;
+    }
+
     const [{ error }, { error: brandingError }] = await Promise.all([
       supabase.from('school_settings').upsert({
         school_id: schoolId,
@@ -320,24 +622,7 @@ export async function PUT(request: Request) {
           school_id: schoolId,
           collection: 'settings',
           id: 'branding',
-          data: {
-            schoolTagline: String(s.schoolTagline || '').trim().slice(0, 320),
-            academicSession: String(s.academicSession || '2026–27').trim().slice(0, 40),
-            heroBadgeText: String(s.heroBadgeText || '').trim().slice(0, 80),
-            schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
-            schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
-            schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
-            schoolLogoUrl: rawLogoUrl.slice(0, 40000),
-            showTopperBanner: s.showTopperBanner !== false,
-            featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
-            libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
-            sectionsEnabled: s.sectionsEnabled !== false,
-            hasCoaching: Boolean(s.hasCoaching),
-            coachingIdPrefix: String(s.coachingIdPrefix || 'SC-2026-').trim().slice(0, 24),
-            coachingIdNextSeq: Math.max(1, Math.floor(Number(s.coachingIdNextSeq) || 1)),
-            coachingIdPadding: Math.min(8, Math.max(1, Math.floor(Number(s.coachingIdPadding) || 3))),
-            coachingIdSuffix: String(s.coachingIdSuffix || '').trim().slice(0, 16),
-          },
+          data: brandingPayload,
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'school_id,collection,id' }
@@ -569,6 +854,9 @@ export async function POST(request: Request) {
     };
     currentSettings?: SchoolSettings;
     enrollmentType?: 'school' | 'coaching';
+    config?: WebsiteConfig;
+    note?: string;
+    version?: number;
   } | null;
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
@@ -620,6 +908,93 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({ ok: true, id, storedIn: 'Supabase PostgreSQL (UAT)' });
+  }
+
+  if (body?.action === 'publishWebsite' || body?.action === 'rollbackWebsite') {
+    const adminCheck = await requireAdmin(supabase, request, schoolId);
+    if (adminCheck.errorResponse || !adminCheck.user) return adminCheck.errorResponse!;
+
+    const { data: brandingRow } = await supabase
+      .from('erp_records')
+      .select('data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'settings')
+      .eq('id', 'branding')
+      .maybeSingle();
+    const existingBranding = (brandingRow?.data as Partial<SchoolSettings> | null) ?? {};
+    const existingConfig = sanitizeWebsiteConfig(existingBranding.websiteConfig) ?? DEFAULT_WEBSITE_CONFIG;
+    const existingHistory = sanitizeWebsiteHistory(existingBranding.websiteHistory) ?? [];
+    const maxHistoryVersion = existingHistory.reduce((max, h) => Math.max(max, h.version), 0);
+    const nextVersion = Math.max(existingConfig.version, maxHistoryVersion, 0) + 1;
+    const actorName = String(adminCheck.user.displayName || adminCheck.user.email || 'Owner').slice(0, 120);
+
+    if (body.action === 'publishWebsite') {
+      const candidateConfig = sanitizeWebsiteConfig(body.config ?? existingBranding.websiteDraft ?? existingConfig);
+      if (!candidateConfig) {
+        return NextResponse.json(
+          { error: 'Valid website configuration or draft is required to publish.' },
+          { status: 400 }
+        );
+      }
+      const note = typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 200) : undefined;
+      const reason = note ? `Published website v${nextVersion}: ${note}` : `Published website v${nextVersion}`;
+      const result = await publishWebsiteSnapshot({
+        supabase,
+        schoolId,
+        actorUid: adminCheck.user.internalUserId,
+        actorName,
+        actorRole: adminCheck.user.role,
+        existingBranding,
+        candidateConfig,
+        existingHistory,
+        nextVersion,
+        action: 'PUBLISH_WEBSITE',
+        reason,
+        note,
+      });
+      if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
+      return NextResponse.json({
+        ok: true,
+        version: nextVersion,
+        websiteConfig: result.publishedConfig,
+        websiteHistory: result.nextHistory,
+      });
+    }
+
+    const targetVersion =
+      typeof body.version === 'number' && Number.isFinite(body.version) ? Math.floor(body.version) : NaN;
+    if (!Number.isFinite(targetVersion) || targetVersion < 1) {
+      return NextResponse.json({ error: 'A valid target website version number is required.' }, { status: 400 });
+    }
+    const targetSnapshot = existingHistory.find((entry) => entry.version === targetVersion);
+    if (!targetSnapshot) {
+      return NextResponse.json(
+        { error: `Website snapshot version v${targetVersion} was not found in history.` },
+        { status: 404 }
+      );
+    }
+    const result = await publishWebsiteSnapshot({
+      supabase,
+      schoolId,
+      actorUid: adminCheck.user.internalUserId,
+      actorName,
+      actorRole: adminCheck.user.role,
+      existingBranding,
+      candidateConfig: targetSnapshot.config,
+      existingHistory,
+      nextVersion,
+      action: 'ROLLBACK_WEBSITE',
+      reason: `Rolled back website configuration to v${targetVersion} (published as v${nextVersion})`,
+      note: `Rollback to v${targetVersion}`,
+    });
+    if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
+    return NextResponse.json({
+      ok: true,
+      version: nextVersion,
+      restoredFromVersion: targetVersion,
+      websiteConfig: result.publishedConfig,
+      websiteHistory: result.nextHistory,
+    });
   }
 
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);

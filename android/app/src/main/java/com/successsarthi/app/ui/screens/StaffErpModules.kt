@@ -1,8 +1,5 @@
 package com.successsarthi.app.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,10 +15,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Nfc
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -33,12 +33,14 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,11 +52,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.successsarthi.app.data.model.AcademicAttachment
+import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
 import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.ErpSnapshot
@@ -73,9 +77,10 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.components.calculateCbseGrade
-import com.successsarthi.app.ui.components.encodeLogoDataUrl
 import com.successsarthi.app.ui.components.formatInr
+import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
@@ -377,6 +382,7 @@ fun AcademicsModule(
     onPublish: (kind: String, className: String, section: String, subject: String, title: String, slot: String, onResult: (Boolean) -> Unit) -> Unit,
     onSubmitMarks: (SubmitMarksRequest, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
     val isSubmittingMarks = "marks_submit" in busyKeys
     val isPublishingAcademic = "academic_publish" in busyKeys
     var subTab by remember { mutableIntStateOf(if (canWrite) 0 else 1) }
@@ -415,12 +421,16 @@ fun AcademicsModule(
         }
     }
 
-    // Publish item state
+    // Publish / Edit item state
+    var editingAcademic by remember { mutableStateOf<AcademicItem?>(null) }
     var kind by remember { mutableStateOf("homework") }
     var pubClassKey by remember(allowedClassPairs) { mutableStateOf(allowedClassPairs.first()) }
     var pubSubject by remember(allowedSubjects) { mutableStateOf(allowedSubjects.firstOrNull() ?: "Mathematics") }
     var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
     var slot by remember { mutableStateOf("") }
+    var dueDate by remember { mutableStateOf("") }
+    var attachments by remember { mutableStateOf<List<AcademicAttachment>>(emptyList()) }
 
     // Exam marks entry state
     var examName by remember { mutableStateOf(DEFAULT_EXAMS.first()) }
@@ -612,7 +622,29 @@ fun AcademicsModule(
                     border = BorderStroke(1.dp, SarthiColors.Border),
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Publish Academic Item", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (editingAcademic != null) "Edit Academic Entry" else "Publish Academic Item",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SarthiColors.Navy,
+                            )
+                            if (editingAcademic != null) {
+                                TextButton(onClick = {
+                                    editingAcademic = null
+                                    title = ""
+                                    description = ""
+                                    slot = ""
+                                    dueDate = ""
+                                    attachments = emptyList()
+                                }) {
+                                    Text("Cancel Edit")
+                                }
+                            }
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(listOf("homework", "timetable", "exam")) { k ->
                                 FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replaceFirstChar { it.uppercase() }) })
@@ -630,15 +662,111 @@ fun AcademicsModule(
                             options = allowedSubjects.map { it to it },
                             onSelect = { pubSubject = it },
                         )
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title / Homework Detail") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title / Homework Heading") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { description = it },
+                            label = { Text("Instructions / Description (optional)") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = dueDate, onValueChange = { dueDate = it }, label = { Text("Due Date (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+
+                        UnifiedFileUploaderBar(
+                            label = "Add Attachment (Camera / Gallery / PDF)",
+                            folder = "homework",
+                            allowDocuments = true,
+                            allowCrop = true,
+                            onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                                vm?.uploadMediaToR2("homework", fileName, contentType, bytes, width, height, magicHex)
+                                    ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                            },
+                            onUploaded = { res ->
+                                attachments = attachments + AcademicAttachment(
+                                    key = res.key,
+                                    name = res.fileName,
+                                    url = res.url,
+                                    contentType = res.contentType,
+                                    size = res.size,
+                                )
+                            },
+                        )
+
+                        if (attachments.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Attached Files (${attachments.size})", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                                attachments.forEachIndexed { idx, att ->
+                                    Surface(
+                                        color = SarthiColors.SurfaceSubtle,
+                                        shape = MaterialTheme.shapes.small,
+                                        border = BorderStroke(1.dp, SarthiColors.Border),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.AttachFile, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = att.name.ifBlank { att.key.substringAfterLast('/') },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = SarthiColors.Ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    if (att.key.isNotBlank()) vm?.deleteR2Object(att.key)
+                                                    attachments = attachments.filterIndexed { i, _ -> i != idx }
+                                                },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(Icons.Outlined.Close, contentDescription = "Remove attachment", tint = SarthiColors.DangerText, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Button(
                             onClick = {
                                 val (cls, sec) = splitClassTag(pubClassKey, sectionsEnabled)
-                                onPublish(kind, cls, if (sectionsEnabled) sec.ifBlank { DEFAULT_SECTIONS.first() } else "", pubSubject, title, slot) { ok ->
-                                    if (ok) {
-                                        title = ""
-                                        slot = ""
+                                val resolvedSec = if (sectionsEnabled) sec.ifBlank { DEFAULT_SECTIONS.first() } else ""
+                                if (vm != null) {
+                                    vm.saveAcademicItem(
+                                        (editingAcademic ?: AcademicItem()).copy(
+                                            kind = kind,
+                                            className = cls,
+                                            section = resolvedSec,
+                                            subject = pubSubject,
+                                            title = title,
+                                            description = description,
+                                            dateOrSlot = slot,
+                                            dueDate = dueDate,
+                                            attachments = attachments,
+                                        )
+                                    ) { ok ->
+                                        if (ok) {
+                                            editingAcademic = null
+                                            title = ""
+                                            description = ""
+                                            slot = ""
+                                            dueDate = ""
+                                            attachments = emptyList()
+                                        }
+                                    }
+                                } else {
+                                    onPublish(kind, cls, resolvedSec, pubSubject, title, slot) { ok ->
+                                        if (ok) {
+                                            title = ""
+                                            slot = ""
+                                        }
                                     }
                                 }
                             },
@@ -649,28 +777,78 @@ fun AcademicsModule(
                             if (isPublishingAcademic) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Publishing...")
+                                Text("Saving...")
                             } else {
-                                Text("Publish to Class")
+                                Text(if (editingAcademic != null) "Update Academic Entry" else "Publish to Class")
                             }
                         }
                     }
                 }
             }
-            snapshot.academics.take(25).forEach { ac ->
+            snapshot.academics.take(40).forEach { ac ->
+                val isDeleting = "acd_del_${ac.id}" in busyKeys
                 Surface(
                     color = SarthiColors.SurfaceWhite,
                     shape = MaterialTheme.shapes.medium,
                     border = BorderStroke(1.dp, SarthiColors.Border),
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                            Text(formatClassLabel(ac.className, ac.section, sectionsEnabled), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    formatClassLabel(ac.className, ac.section, sectionsEnabled),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
+                                )
+                                if (canWrite) {
+                                    IconButton(
+                                        onClick = {
+                                            editingAcademic = ac
+                                            kind = ac.kind
+                                            pubClassKey = formatClassLabel(ac.className, ac.section, sectionsEnabled)
+                                            pubSubject = ac.subject
+                                            title = ac.title
+                                            description = ac.description
+                                            slot = ac.dateOrSlot
+                                            dueDate = ac.dueDate
+                                            attachments = ac.attachments
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit academic entry", tint = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { vm?.deleteAcademicItem(ac.id) },
+                                        enabled = !isDeleting,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete academic entry", tint = SarthiColors.DangerText, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
                         Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                        Text("${ac.subject} · ${ac.dateOrSlot}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                        Text(
+                            buildString {
+                                append("${ac.subject} · ${ac.dateOrSlot}")
+                                if (ac.dueDate.isNotBlank()) append(" · Due ${ac.dueDate}")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkMuted,
+                        )
+                        if (ac.description.isNotBlank()) {
+                            Text(ac.description, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (ac.attachments.isNotEmpty()) {
+                            Text(
+                                text = "${ac.attachments.size} attachment(s): ${ac.attachments.joinToString(", ") { it.name.ifBlank { "file" } }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SarthiColors.GoldDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -937,7 +1115,7 @@ fun CloudScopeSettingsModule(
     onSaveSettings: (SchoolSettings, onResult: (Boolean) -> Unit) -> Unit,
     onPingHealth: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val vm = rememberSarthiViewModel()
     var schoolName by remember(settings) { mutableStateOf(settings.schoolName) }
     var academicSession by remember(settings) { mutableStateOf(settings.academicSession ?: "2026–27") }
     var heroBadgeText by remember(settings) { mutableStateOf(settings.heroBadgeText.orEmpty()) }
@@ -962,15 +1140,6 @@ fun CloudScopeSettingsModule(
     var coachingSuffix by remember(settings) { mutableStateOf(settings.coachingIdSuffix ?: "") }
     var bucket by remember(settings) { mutableStateOf(settings.r2BucketName) }
 
-    val logoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val encoded = encodeLogoDataUrl(context, uri, 256)
-            if (encoded != null) schoolLogoUrl = encoded
-        }
-    }
-
     val topperOptions = remember(students, sectionsEnabled) {
         listOf("" to "Automatic (Highest %)") + students.map { it.id to "${it.name} · ${formatClassLabel(it.className, it.section, sectionsEnabled)}" }
     }
@@ -990,20 +1159,33 @@ fun CloudScopeSettingsModule(
                         border = BorderStroke(1.dp, SarthiColors.Border),
                         modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
                     ) {
-                        SmartSchoolImage(url = schoolLogoUrl, contentDescription = "School logo preview", modifier = Modifier.size(52.dp)) {
+                        SmartSchoolImage(
+                            url = schoolLogoUrl,
+                            contentDescription = "School logo preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.size(52.dp),
+                        ) {
                             androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
                                 Text("Logo", style = MaterialTheme.typography.labelSmall, color = SarthiColors.InkSubtle)
                             }
                         }
                     }
-                    OutlinedButton(
-                        onClick = { logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Upload School Logo")
-                    }
+                    UnifiedFileUploaderBar(
+                        label = "School Logo",
+                        folder = "banners",
+                        allowDocuments = false,
+                        allowCrop = true,
+                        defaultAspectRatio = 1f,
+                        currentUrl = schoolLogoUrl.takeIf { it.isNotBlank() },
+                        currentName = if (schoolLogoUrl.isNotBlank()) "Current School Logo" else null,
+                        onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                            vm?.uploadMediaToR2("banners", fileName, contentType, bytes, width, height, magicHex)
+                                ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                        },
+                        onUploaded = { res -> schoolLogoUrl = res.url },
+                        onRemove = { schoolLogoUrl = "" },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 OutlinedTextField(value = schoolName, onValueChange = { schoolName = it }, label = { Text("School Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

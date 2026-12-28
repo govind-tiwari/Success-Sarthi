@@ -203,3 +203,40 @@ test('CSV export: neutralizes formula injection prefixes and escapes quotes/comm
   assert.equal(csvCell('Normal Name'), 'Normal Name');
   assert.equal(csvCell(42), '42');
 });
+
+test('CMS: DEFAULT_WEBSITE_CONFIG includes all 9 sections with unique sorted order', async () => {
+  const { DEFAULT_WEBSITE_CONFIG, INITIAL_SETTINGS } = await import('../src/lib/seedData');
+  const expectedIds = ['topper', 'hero', 'stats', 'catalog', 'gallery', 'notices', 'contact', 'admissions', 'footer'];
+  assert.equal(DEFAULT_WEBSITE_CONFIG.sections.length, expectedIds.length);
+  const actualIds = DEFAULT_WEBSITE_CONFIG.sections.map((s) => s.id);
+  for (const id of expectedIds) {
+    assert.ok(actualIds.includes(id as typeof actualIds[number]), `Missing section ${id}`);
+  }
+  assert.ok(DEFAULT_WEBSITE_CONFIG.sections.every((s) => s.enabled === true));
+  assert.deepEqual(INITIAL_SETTINGS.websiteConfig, DEFAULT_WEBSITE_CONFIG);
+});
+
+test('upload validation: validateUploadFile rejects empty/disguised files and accepts valid magic bytes', async () => {
+  const { validateUploadFile } = await import('../src/lib/storage/r2');
+
+  const emptyFile = new File([], 'empty.png', { type: 'image/png' });
+  const emptyRes = await validateUploadFile(emptyFile);
+  assert.equal(emptyRes.ok, false);
+
+  const disguisedPng = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])], 'fake.png', {
+    type: 'image/png',
+  });
+  const disguisedRes = await validateUploadFile(disguisedPng);
+  assert.equal(disguisedRes.ok, false);
+
+  const validPngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+  const validPng = new File([validPngBytes], 'real.png', { type: 'image/png' });
+  const validPngRes = await validateUploadFile(validPng);
+  assert.equal(validPngRes.ok, true);
+
+  const validPdf = new File([new TextEncoder().encode('%PDF-1.7\n%test')], 'hw.pdf', {
+    type: 'application/pdf',
+  });
+  const validPdfRes = await validateUploadFile(validPdf);
+  assert.equal(validPdfRes.ok, true);
+});

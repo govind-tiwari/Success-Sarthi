@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { NotificationCenter } from './notifications/NotificationCenter';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
 import { NfcAttendanceModule } from './erp/NfcAttendanceModule';
@@ -52,12 +53,14 @@ import type {
   InventoryItem,
   NoticeRecord,
   PublicContentItem,
+  PublicTopper,
   SchoolClass,
   SchoolSettings,
   StaffRecord,
   StudentRecord,
   UserProfileRecord,
   UserRole,
+  WebsiteConfig,
 } from '../types/erp';
 
 type ModuleKey = PortalModuleKey;
@@ -70,7 +73,9 @@ interface Props {
   onClearAuthError: () => void;
   backendDisplayName: string;
   canResetLocalDemo: boolean;
+  hydrated?: boolean;
   saveStatus: string | null;
+  toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
   onSignIn: () => void;
   onSignOut: () => void;
   onTrackModule: (moduleKey: string) => void;
@@ -78,6 +83,9 @@ interface Props {
   settings: SchoolSettings;
   onUpdateSettings: (next: SchoolSettings) => void;
   onSaveSettings: (next: SchoolSettings) => Promise<void>;
+  onSaveWebsiteDraft?: (draft: WebsiteConfig) => Promise<void>;
+  onPublishWebsite?: (config: WebsiteConfig, note?: string) => Promise<void>;
+  onRollbackWebsite?: (version: number) => Promise<void>;
   onAllocateStudentId: (enrollmentType?: 'school' | 'coaching') => Promise<string>;
   onExportBackup: () => void;
   onResetDemoData?: () => Promise<void>;
@@ -239,9 +247,14 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           <button
             type="button"
             onClick={props.onBackToWebsite}
-            className="font-display text-lg font-semibold text-[#0F2942] whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-2.5 font-display text-lg font-semibold text-[#0F2942] whitespace-nowrap min-w-0 cursor-pointer"
           >
-            {props.settings.schoolName}
+            <SchoolLogoMark
+              logoUrl={props.settings.schoolLogoUrl}
+              schoolName={props.settings.schoolName}
+              size="sm"
+            />
+            <span className="truncate">{props.settings.schoolName}</span>
           </button>
           <button
             type="button"
@@ -325,6 +338,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             >
               <Menu className="h-5 w-5" />
             </button>
+            <div className="hidden sm:flex lg:hidden">
+              <SchoolLogoMark
+                logoUrl={props.settings.schoolLogoUrl}
+                schoolName={props.settings.schoolName}
+                size="sm"
+              />
+            </div>
             <div className="min-w-0">
               <p className="truncate text-xs text-slate-500">
                 {props.settings.schoolName} <span className="mx-1">/</span>
@@ -332,8 +352,17 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
                 </span>
               </p>
-              <p className="flex items-center gap-1 text-[10px] text-emerald-700 truncate">
-                <Database className="h-3 w-3 shrink-0" />
+              <p className="flex items-center gap-1.5 text-[10px] text-emerald-700 truncate">
+                {props.hydrated === false || props.authLoading ? (
+                  <SchoolLogoLoader
+                    logoUrl={props.settings.schoolLogoUrl}
+                    schoolName={props.settings.schoolName}
+                    size="xs"
+                    inline
+                  />
+                ) : (
+                  <Database className="h-3 w-3 shrink-0" />
+                )}
                 {props.saveStatus || props.backendDisplayName}
               </p>
             </div>
@@ -532,10 +561,19 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <CmsManagerModule
               items={props.content}
               schoolId={props.settings.schoolId}
+              settings={props.settings}
+              classes={props.classes}
+              userRole={effectiveRole}
+              toppers={props.toppers}
+              studentCount={props.students.length}
+              classCount={props.classes.length}
               onAddItem={props.onAddContent}
               onUpdateItem={props.onUpdateContentItem}
               onUpdateItems={props.onUpdateContent}
               onDeleteItem={props.onDeleteContent}
+              onSaveWebsiteDraft={props.onSaveWebsiteDraft}
+              onPublishWebsite={props.onPublishWebsite}
+              onRollbackWebsite={props.onRollbackWebsite}
               onAddAudit={props.onAddAudit}
             />
           )}
@@ -612,6 +650,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <OperationsModule
               section={currentModule}
               schoolId={props.settings.schoolId}
+              schoolName={props.settings.schoolName}
+              schoolLogoUrl={props.settings.schoolLogoUrl}
               sectionsEnabled={areSectionsEnabled(props.settings)}
               currentUserRole={effectiveRole}
               currentUserEmail={props.user?.email ?? undefined}
