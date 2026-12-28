@@ -105,6 +105,80 @@ export function readStudentSessionFromRequest(request: Request): StudentSessionP
   }
 }
 
+export interface StudentAccessContext {
+  mode: 'student' | 'impersonation';
+  schoolId: string;
+  studentId: string;
+  loginId: string;
+  mustChangePassword: boolean;
+  impersonation?: {
+    sessionId: string;
+    superAdminUid: string;
+    superAdminEmail: string | null;
+    targetUserName: string;
+    reason: string;
+    expiresAt: string;
+  };
+}
+
+/**
+ * Resolves either a direct Student Portal session OR an active Super Admin
+ * impersonation session targeting a student (verified via Firebase Bearer token
+ * + live DB impersonation session check).
+ */
+export async function resolveStudentAccessContext(
+  supabase: SupabaseClient,
+  request: Request
+): Promise<StudentAccessContext | null> {
+  const session = readStudentSessionFromRequest(request);
+  if (session) {
+    return {
+      mode: 'student',
+      schoolId: session.schoolId,
+      studentId: session.studentId,
+      loginId: session.loginId,
+      mustChangePassword: session.mustChangePassword,
+    };
+  }
+
+  const { readImpersonationTokenFromRequest, resolveActiveImpersonation } = await import('./impersonation');
+  const impToken = readImpersonationTokenFromRequest(request);
+  if (!impToken) return null;
+
+  const { verifyFirebaseBearerToken, resolveAuthorizedUser } = await import('./auth');
+  const { isSuperAdminRole } = await import('@/lib/auth/permissions');
+
+  const verified = await verifyFirebaseBearerToken(request);
+  if (!verified) return null;
+
+  const defaultSchoolId = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
+  const realUser = await resolveAuthorizedUser(supabase, verified, defaultSchoolId);
+  if (!isSuperAdminRole(realUser.role) || realUser.approvalStatus !== 'approved') {
+    return null;
+  }
+
+  const active = await resolveActiveImpersonation(supabase, request, realUser);
+  if (!active || active.targetUserType !== 'student') {
+    return null;
+  }
+
+  return {
+    mode: 'impersonation',
+    schoolId: active.schoolId,
+    studentId: active.targetUserId,
+    loginId: active.targetUserEmail || active.targetUserId,
+    mustChangePassword: false,
+    impersonation: {
+      sessionId: active.sessionId,
+      superAdminUid: active.superAdminUid,
+      superAdminEmail: active.superAdminEmail,
+      targetUserName: active.targetUserName,
+      reason: active.reason,
+      expiresAt: active.expiresAt,
+    },
+  };
+}
+
 /**
  * Ensures a newly created student automatically receives a default login credential:
  * login_id = Student ID, password = "password", must_change_password = true.

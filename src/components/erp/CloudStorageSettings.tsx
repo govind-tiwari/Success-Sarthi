@@ -27,6 +27,7 @@ interface Props {
   students?: StudentRecord[];
   backendDisplayName: string;
   canResetLocalDemo: boolean;
+  canViewPlatformInfra?: boolean;
   onUpdateSettings: (next: SchoolSettings) => void;
   onSaveSettings: (next: SchoolSettings) => Promise<void>;
   onExportBackup: () => void;
@@ -38,6 +39,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
   students = [],
   backendDisplayName,
   canResetLocalDemo,
+  canViewPlatformInfra = false,
   onUpdateSettings,
   onSaveSettings,
   onExportBackup,
@@ -50,13 +52,17 @@ export const CloudStorageSettings: React.FC<Props> = ({
   const [schoolIdUnlocked, setSchoolIdUnlocked] = useState(false);
 
   useEffect(() => {
+    if (!canViewPlatformInfra) {
+      setInfra(null);
+      return;
+    }
     fetch('/api/infra/status')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setInfra(data as InfraStatus);
       })
       .catch(() => {});
-  }, []);
+  }, [canViewPlatformInfra]);
 
   const sectionsEnabled = areSectionsEnabled(settings);
   const previewStudentId = formatStudentId(settings, settings.studentIdNextSeq);
@@ -605,98 +611,100 @@ export const CloudStorageSettings: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Collapsible Technical & System Diagnostics */}
-      <details className="rounded-lg border border-slate-200 bg-white px-6 py-4 text-xs">
-        <summary className="cursor-pointer font-semibold text-[#0F2942] select-none">
-          Technical &amp; System Diagnostics (Advanced)
-        </summary>
-        <div className="mt-4 space-y-6 border-t border-slate-100 pt-4">
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            {DB_PROVIDERS.map((p) => {
-              const active = settings.dbProvider === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onUpdateSettings({ ...settings, dbProvider: p.id as DbProviderId })}
-                  className={`flex flex-col items-start rounded-lg border p-5 text-left transition-colors cursor-pointer ${
-                    active ? 'border-[#0F2942] bg-[#0F2942]/[0.03]' : 'border-slate-200 bg-white hover:border-slate-400'
-                  }`}
-                >
-                  <div className="flex w-full items-center justify-between">
-                    <Database className="h-5 w-5 text-[#0F2942]" aria-hidden="true" />
-                    {active && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2942]">
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        Selected
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="mt-3 text-base font-semibold text-slate-900">{p.name}</h4>
-                  <p className="mt-1 text-xs font-mono text-slate-500">{p.hostingTarget}</p>
-                  <p className="mt-2.5 text-xs leading-relaxed text-slate-600">{p.description}</p>
-                </button>
-              );
-            })}
-          </div>
+      {/* Collapsible Technical & System Diagnostics (Super Admin / Platform Infra only) */}
+      {canViewPlatformInfra && (
+        <details className="rounded-lg border border-slate-200 bg-white px-6 py-4 text-xs">
+          <summary className="cursor-pointer font-semibold text-[#0F2942] select-none">
+            Technical &amp; System Diagnostics (Advanced)
+          </summary>
+          <div className="mt-4 space-y-6 border-t border-slate-100 pt-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              {DB_PROVIDERS.map((p) => {
+                const active = settings.dbProvider === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ ...settings, dbProvider: p.id as DbProviderId })}
+                    className={`flex flex-col items-start rounded-lg border p-5 text-left transition-colors cursor-pointer ${
+                      active ? 'border-[#0F2942] bg-[#0F2942]/[0.03]' : 'border-slate-200 bg-white hover:border-slate-400'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <Database className="h-5 w-5 text-[#0F2942]" aria-hidden="true" />
+                      {active && (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0F2942]">
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="mt-3 text-base font-semibold text-slate-900">{p.name}</h4>
+                    <p className="mt-1 text-xs font-mono text-slate-500">{p.hostingTarget}</p>
+                    <p className="mt-2.5 text-xs leading-relaxed text-slate-600">{p.description}</p>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="settings-r2-bucket" className="block text-xs font-medium text-slate-700">R2 Bucket Name</label>
-              <input
-                id="settings-r2-bucket"
-                type="text"
-                value={settings.r2BucketName}
-                onChange={(e) => onUpdateSettings({ ...settings, r2BucketName: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="settings-r2-bucket" className="block text-xs font-medium text-slate-700">R2 Bucket Name</label>
+                <input
+                  id="settings-r2-bucket"
+                  type="text"
+                  value={settings.r2BucketName}
+                  onChange={(e) => onUpdateSettings({ ...settings, r2BucketName: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-r2-url" className="block text-xs font-medium text-slate-700">R2 Public Domain / CDN URL</label>
+                <input
+                  id="settings-r2-url"
+                  type="text"
+                  value={settings.r2PublicBaseUrl}
+                  onChange={(e) => onUpdateSettings({ ...settings, r2PublicBaseUrl: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
             </div>
-            <div>
-              <label htmlFor="settings-r2-url" className="block text-xs font-medium text-slate-700">R2 Public Domain / CDN URL</label>
-              <input
-                id="settings-r2-url"
-                type="text"
-                value={settings.r2PublicBaseUrl}
-                onChange={(e) => onUpdateSettings({ ...settings, r2PublicBaseUrl: e.target.value })}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
-              />
-            </div>
-          </div>
 
-          <div className="divide-y divide-slate-100 rounded-md border border-slate-200 px-4">
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Active Database Adapter</span>
-              <span className="font-mono text-slate-900">{backendDisplayName}</span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">AWS Amplify Spec</span>
-              <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Supabase Schema</span>
-              <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Cloudflare R2 Presign</span>
-              <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
-              </span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">Razorpay Webhook Secret</span>
-              <span className={infra?.payments?.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                {infra?.payments?.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
-              </span>
-            </div>
-            <div className="flex justify-between py-2">
-              <span className="text-slate-600">WhatsApp Business API</span>
-              <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
-              </span>
+            <div className="divide-y divide-slate-100 rounded-md border border-slate-200 px-4">
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Active Database Adapter</span>
+                <span className="font-mono text-slate-900">{backendDisplayName}</span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">AWS Amplify Spec</span>
+                <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Supabase Schema</span>
+                <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Cloudflare R2 Presign</span>
+                <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
+                  {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">Razorpay Webhook Secret</span>
+                <span className={infra?.payments?.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                  {infra?.payments?.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
+                </span>
+              </div>
+              <div className="flex justify-between py-2">
+                <span className="text-slate-600">WhatsApp Business API</span>
+                <span className={infra?.whatsappConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                  {infra?.whatsappConfigured ? 'Configured' : 'Template Preview Mode'}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
-      </details>
+        </details>
+      )}
     </div>
   );
 };

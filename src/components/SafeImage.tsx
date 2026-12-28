@@ -5,6 +5,33 @@ import { Image as ImageIcon } from 'lucide-react';
 import { getPresignedDownloadUrl } from '@/lib/storage/r2';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 
+export interface ImageErrorEntry {
+  url: string;
+  r2Key?: string;
+  timestamp: string;
+}
+
+const MAX_RECENT_IMAGE_ERRORS = 30;
+const recentImageErrors: ImageErrorEntry[] = [];
+
+function recordImageError(url: string, r2Key?: string) {
+  const trimmedUrl = url.trim();
+  const trimmedKey = r2Key?.trim() || undefined;
+  if (!trimmedUrl && !trimmedKey) return;
+  recentImageErrors.unshift({
+    url: trimmedUrl || (trimmedKey ? `r2://${trimmedKey}` : ''),
+    ...(trimmedKey ? { r2Key: trimmedKey } : {}),
+    timestamp: new Date().toISOString(),
+  });
+  if (recentImageErrors.length > MAX_RECENT_IMAGE_ERRORS) {
+    recentImageErrors.length = MAX_RECENT_IMAGE_ERRORS;
+  }
+}
+
+export function getRecentImageErrors(): { url: string; r2Key?: string; timestamp: string }[] {
+  return [...recentImageErrors];
+}
+
 interface SafeImageProps {
   src?: string;
   r2Key?: string;
@@ -14,6 +41,10 @@ interface SafeImageProps {
   schoolLogoUrl?: string | null;
   schoolName?: string;
   loading?: 'eager' | 'lazy';
+  fetchPriority?: 'high' | 'low' | 'auto';
+  decoding?: 'async' | 'sync' | 'auto';
+  width?: number;
+  height?: number;
 }
 
 export const SafeImage: React.FC<SafeImageProps> = ({
@@ -25,6 +56,10 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   schoolLogoUrl,
   schoolName,
   loading = 'lazy',
+  fetchPriority,
+  decoding = 'async',
+  width,
+  height,
 }) => {
   const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(() =>
     src && !src.startsWith('blob:') ? src : undefined
@@ -63,6 +98,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
           if (trimmedSrc) {
             setResolvedSrc(trimmedSrc);
           } else {
+            recordImageError('', trimmedKey);
             setResolvedSrc(undefined);
             setFailed(true);
           }
@@ -91,11 +127,13 @@ export const SafeImage: React.FC<SafeImageProps> = ({
           setResolving(false);
         })
         .catch(() => {
+          recordImageError(resolvedSrc || (typeof src === 'string' ? src : ''), trimmedKey);
           setFailed(true);
           setResolving(false);
         });
       return;
     }
+    recordImageError(resolvedSrc || (typeof src === 'string' ? src : ''), trimmedKey);
     setFailed(true);
   };
 
@@ -140,6 +178,10 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       src={resolvedSrc}
       alt={alt}
       loading={loading}
+      decoding={decoding}
+      fetchPriority={fetchPriority}
+      width={width}
+      height={height}
       referrerPolicy="no-referrer"
       onError={handleImageError}
       className={className}

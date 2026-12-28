@@ -204,7 +204,12 @@ export async function POST(req: Request) {
         endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
         credentials: { accessKeyId, secretAccessKey },
       });
-      const command = new PutObjectCommand({ Bucket: r2Bucket, Key: key, ContentType: normalizedMime });
+      const command = new PutObjectCommand({
+        Bucket: r2Bucket,
+        Key: key,
+        ContentType: normalizedMime,
+        CacheControl: 'public, max-age=31536000, immutable',
+      });
       const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
       const publicUrl = publicBaseUrl ? `${publicBaseUrl.replace(/\/$/, '')}/${key}` : null;
       return NextResponse.json({
@@ -223,7 +228,12 @@ export async function POST(req: Request) {
     if (appEnv === 'production' && s3Bucket) {
       const region = process.env.AWS_REGION || 'ap-south-1';
       const s3 = new S3Client({ region });
-      const command = new PutObjectCommand({ Bucket: s3Bucket, Key: key, ContentType: normalizedMime });
+      const command = new PutObjectCommand({
+        Bucket: s3Bucket,
+        Key: key,
+        ContentType: normalizedMime,
+        CacheControl: 'public, max-age=31536000, immutable',
+      });
       const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
       return NextResponse.json({
         configured: true,

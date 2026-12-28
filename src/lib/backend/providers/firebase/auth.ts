@@ -102,13 +102,49 @@ export async function getFirebaseIdToken(): Promise<string | null> {
   }
 }
 
-export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+export const IMPERSONATION_TOKEN_STORAGE_KEY = 'ss_impersonation_token';
+
+export function getStoredImpersonationToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.sessionStorage?.getItem(IMPERSONATION_TOKEN_STORAGE_KEY);
+    const trimmed = val?.trim() || '';
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredImpersonationToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token && token.trim()) {
+      window.sessionStorage?.setItem(IMPERSONATION_TOKEN_STORAGE_KEY, token.trim());
+    } else {
+      window.sessionStorage?.removeItem(IMPERSONATION_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore sessionStorage restrictions
+  }
+}
+
+export async function getFirebaseAuthHeaders(options?: {
+  includeImpersonation?: boolean;
+}): Promise<Record<string, string>> {
   const token = await getFirebaseIdToken();
-  return token
+  const headers: Record<string, string> = token
     ? { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
     : { 'Content-Type': 'application/json' };
+  if (options?.includeImpersonation !== false) {
+    const impToken = getStoredImpersonationToken();
+    if (impToken) {
+      headers['x-impersonation-token'] = impToken;
+    }
+  }
+  return headers;
 }
 
 export async function signOutFromFirebase(): Promise<void> {
+  setStoredImpersonationToken(null);
   await signOut(auth);
 }

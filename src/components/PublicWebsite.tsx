@@ -467,6 +467,10 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     schoolLogoUrl={settings.schoolLogoUrl}
                     schoolName={settings.schoolName}
                     loading="eager"
+                    fetchPriority="high"
+                    decoding="sync"
+                    width={1200}
+                    height={670}
                   />
                 </div>
               </div>
@@ -583,6 +587,10 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                         fallbackLabel={item.title}
                         schoolLogoUrl={settings.schoolLogoUrl}
                         schoolName={settings.schoolName}
+                        width={900}
+                        height={675}
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <div className={`flex flex-1 flex-col justify-between p-6 ${idx === 0 ? 'lg:w-1/2' : ''}`}>
@@ -650,6 +658,10 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                         schoolLogoUrl={settings.schoolLogoUrl}
                         schoolName={settings.schoolName}
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                        width={900}
+                        height={675}
+                        loading="lazy"
+                        decoding="async"
                       />
                     </div>
                     <figcaption className="mt-3">

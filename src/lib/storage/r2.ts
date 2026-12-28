@@ -346,27 +346,82 @@ export async function deleteAssetFromR2(
   };
 }
 
+type PresignedDownloadResult = {
+  downloadUrl: string;
+  expiresIn: number;
+  mode: string;
+};
+
+const PRESIGN_DOWNLOAD_TTL_MS = 4 * 60 * 1000;
+const presignDownloadCache = new Map<
+  string,
+  { value: PresignedDownloadResult; expiresAt: number }
+>();
+const presignInFlight = new Map<string, Promise<PresignedDownloadResult>>();
+
 export async function getPresignedDownloadUrl(
   key: string
-): Promise<{ downloadUrl: string; expiresIn: number; mode: string }> {
-  const headers = await getFirebaseAuthHeaders();
-  const res = await fetch('/api/storage/r2/presign-download', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ key }),
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    downloadUrl?: string;
-    expiresIn?: number;
-    mode?: string;
-    error?: string;
-  };
-  if (!res.ok || !data.downloadUrl) {
-    throw new Error(data.error || 'Failed to create presigned download URL.');
+): Promise<PresignedDownloadResult> {
+  const cacheKey = key.trim();
+  const now = Date.now();
+  const cached = presignDownloadCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.value;
   }
-  return {
-    downloadUrl: data.downloadUrl,
-    expiresIn: Number(data.expiresIn ?? 300),
-    mode: String(data.mode ?? 'cloudflare-r2'),
-  };
+  if (cached) {
+    presignDownloadCache.delete(cacheKey);
+  }
+
+  const existingInFlight = presignInFlight.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const requestPromise = (async (): Promise<PresignedDownloadResult> => {
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch('/api/storage/r2/presign-download', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ key: cacheKey }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      downloadUrl?: string;
+      expiresIn?: number;
+      mode?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.downloadUrl) {
+      throw new Error(data.error || 'Failed to create presigned download URL.');
+    }
+    const result: PresignedDownloadResult = {
+      downloadUrl: data.downloadUrl,
+      expiresIn: Number(data.expiresIn ?? 300),
+      mode: String(data.mode ?? 'cloudflare-r2'),
+    };
+
+    // Prune expired cache entries before inserting
+    if (presignDownloadCache.size > 200) {
+      const ts = Date.now();
+      for (const [k, entry] of presignDownloadCache.entries()) {
+        if (entry.expiresAt <= ts) {
+          presignDownloadCache.delete(k);
+        }
+      }
+    }
+
+    const ttlMs =
+      result.expiresIn > 60
+        ? Math.min(PRESIGN_DOWNLOAD_TTL_MS, (result.expiresIn - 30) * 1000)
+        : PRESIGN_DOWNLOAD_TTL_MS;
+    presignDownloadCache.set(cacheKey, {
+      value: result,
+      expiresAt: Date.now() + ttlMs,
+    });
+    return result;
+  })().finally(() => {
+    presignInFlight.delete(cacheKey);
+  });
+
+  presignInFlight.set(cacheKey, requestPromise);
+  return requestPromise;
 }

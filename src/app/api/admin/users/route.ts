@@ -6,7 +6,7 @@ import {
   requireAdmin,
   requireOwnerOrExecutive,
 } from '@/lib/server/auth';
-import { ASSIGNABLE_ROLES, isOwnerRole } from '@/lib/auth/permissions';
+import { ASSIGNABLE_ROLES, isOwnerRole, isSuperAdminRole } from '@/lib/auth/permissions';
 import { notifyUserRoleOrStatusChanged } from '@/lib/server/notificationTriggers';
 import type { ApprovalStatus } from '@/types/erp';
 
@@ -21,7 +21,9 @@ export async function GET(request: Request) {
   const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
   const authCheck = await requireOwnerOrExecutive(supabase, request, schoolId);
-  if (authCheck.errorResponse) return authCheck.errorResponse;
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+  const callerIsSuperAdmin = isSuperAdminRole(authCheck.user.role);
 
   const [usersRes, auditRes, notifRes] = await Promise.all([
     supabase
@@ -44,7 +46,10 @@ export async function GET(request: Request) {
       .limit(100),
   ]);
 
-  const users = (usersRes.data ?? []).map((u) => ({
+  const users = (usersRes.data ?? [])
+    // Ordinary school Owners/Executives must never view Platform Super Admin rows
+    .filter((u) => callerIsSuperAdmin || !isSuperAdminRole(u.role as string | null))
+    .map((u) => ({
     id: String(u.user_id),
     schoolId: String(u.school_id),
     email: (u.email as string | null) ?? null,
@@ -149,6 +154,13 @@ export async function PATCH(request: Request) {
 
   if (fetchErr || !target) {
     return NextResponse.json({ error: 'User profile not found.' }, { status: 404 });
+  }
+
+  if (isSuperAdminRole(target.role as string | null)) {
+    return NextResponse.json(
+      { error: 'Platform Super Admin accounts cannot be modified, demoted, or suspended via school user management.' },
+      { status: 403 }
+    );
   }
 
   const targetIsProtected =

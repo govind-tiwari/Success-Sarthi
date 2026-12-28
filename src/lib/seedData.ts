@@ -17,11 +17,11 @@ import type {
 } from '../types/erp';
 
 export const SCHOOL_IMAGES = {
-  campus: '/assets/images/success_sarthi_campus_1798203993101.jpg',
-  classroom: '/assets/images/success_sarthi_classroom_1798203991494.jpg',
-  lab: '/assets/images/success_sarthi_lab_1798203992469.jpg',
-  library: '/assets/images/success_sarthi_library_1798203992107.jpg',
-  crest: '/assets/images/success_sarthi_icon_1798203989667.jpg',
+  campus: '/assets/images/campus.webp',
+  classroom: '/assets/images/classroom.webp',
+  lab: '/assets/images/lab.webp',
+  library: '/assets/images/library.webp',
+  crest: '/assets/images/icon.webp',
 };
 
 export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {

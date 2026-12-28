@@ -9,7 +9,11 @@ import { StudentPortalView } from './components/StudentPortalView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { SchoolLogoLoader } from './components/ui/SchoolLogoLoader';
 import { getBackendAdapter, type AppUser } from './lib/backend';
-import { getFirebaseAuthHeaders } from './lib/backend/providers/firebase/auth';
+import {
+  getFirebaseAuthHeaders,
+  getStoredImpersonationToken,
+  setStoredImpersonationToken,
+} from './lib/backend/providers/firebase/auth';
 import { getPublicEnvironment } from './lib/config/environment';
 import { syncUserProfileWithMeta } from './lib/db/sync';
 import { unregisterCurrentWebPushToken } from './lib/notifications/fcmClient';
@@ -56,8 +60,10 @@ import type {
   AuditEntry,
   CardReaderDevice,
   ErpCollectionKey,
+  ErpSnapshot,
   FeeBill,
   HolidayEvent,
+  ImpersonationSessionRecord,
   InventoryItem,
   NoticeRecord,
   PublicContentItem,
@@ -97,9 +103,12 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [impersonationSession, setImpersonationSession] = useState<ImpersonationSessionRecord | null>(null);
+  const [impersonatedStudentMode, setImpersonatedStudentMode] = useState(false);
 
   const envConfig = useMemo(() => getPublicEnvironment(), []);
   const adapter = useMemo(() => getBackendAdapter(), []);
+  const activeSchoolIdRef = useRef<string>(envConfig.schoolId);
 
   const [settings, setSettings] = useState<SchoolSettings>({
     ...INITIAL_SETTINGS,
@@ -241,30 +250,48 @@ export default function App() {
       });
   };
 
-  const hydrateSnapshot = useCallback(async () => {
-    try {
-      const snap = await loadAllErpData();
-      setSettings(snap.settings);
-      setContent(snap.content);
-      setClasses(snap.classes);
-      setStudents(snap.students);
-      setStaff(snap.staff);
-      setAdmissions(snap.admissions);
-      setReaders(snap.readers);
-      setAttendanceEvents(snap.attendance);
-      setInventory(snap.inventory);
-      setBills(snap.bills);
-      setNotices(snap.notices);
-      setAcademics(snap.academics);
-      setHolidays(snap.holidays);
-      setAuditLogs(snap.audit_logs);
-      setUsers(snap.users ?? []);
-      setHydrated(true);
-    } catch (err) {
-      console.warn('Hydration warning, falling back to seed state:', err);
-      setHydrated(true);
-    }
-  }, []);
+  const hydrateSnapshot = useCallback(
+    async (overrideSchoolId?: string) => {
+      const targetSchoolId = overrideSchoolId || activeSchoolIdRef.current || envConfig.schoolId;
+      try {
+        let snap: ErpSnapshot;
+        if (adapter.kind === 'supabase' && targetSchoolId !== envConfig.schoolId) {
+          const headers = await getFirebaseAuthHeaders();
+          const res = await fetch(
+            `/api/uat/erp?schoolId=${encodeURIComponent(targetSchoolId)}`,
+            { headers, cache: 'no-store' }
+          );
+          if (res.ok) {
+            snap = (await res.json()) as ErpSnapshot;
+          } else {
+            snap = await loadAllErpData();
+          }
+        } else {
+          snap = await loadAllErpData();
+        }
+        setSettings(snap.settings);
+        setContent(snap.content);
+        setClasses(snap.classes);
+        setStudents(snap.students);
+        setStaff(snap.staff);
+        setAdmissions(snap.admissions);
+        setReaders(snap.readers);
+        setAttendanceEvents(snap.attendance);
+        setInventory(snap.inventory);
+        setBills(snap.bills);
+        setNotices(snap.notices);
+        setAcademics(snap.academics);
+        setHolidays(snap.holidays);
+        setAuditLogs(snap.audit_logs);
+        setUsers(snap.users ?? []);
+        setHydrated(true);
+      } catch (err) {
+        console.warn('Hydration warning, falling back to seed state:', err);
+        setHydrated(true);
+      }
+    },
+    [adapter.kind, envConfig.schoolId]
+  );
 
   const refreshPublicOverview = useCallback(async () => {
     if (adapter.kind !== 'supabase') return;
@@ -310,12 +337,58 @@ export default function App() {
         setUser(currentUser);
         if (!currentUser) {
           syncedUserRef.current = null;
+          setStoredImpersonationToken(null);
+          setImpersonationSession(null);
+          setImpersonatedStudentMode(false);
+          activeSchoolIdRef.current = envConfig.schoolId;
           return;
         }
         if (syncedUserRef.current !== currentUser.id) {
           syncedUserRef.current = currentUser.id;
           syncSignedInUser(currentUser, true);
           runHydration();
+
+          const storedImpToken = getStoredImpersonationToken();
+          if (storedImpToken && adapter.kind === 'supabase') {
+            void getFirebaseAuthHeaders()
+              .then((headers) =>
+                fetch('/api/super-admin/impersonate', { headers, cache: 'no-store' })
+              )
+              .then((res) => (res.ok ? res.json() : null))
+              .then(
+                (
+                  data: {
+                    activeSession?: ImpersonationSessionRecord | null;
+                  } | null
+                ) => {
+                  if (!active) return;
+                  const activeSess = data?.activeSession ?? null;
+                  if (!activeSess) {
+                    setStoredImpersonationToken(null);
+                    setImpersonationSession(null);
+                    setImpersonatedStudentMode(false);
+                    return;
+                  }
+                  setImpersonationSession(activeSess);
+                  activeSchoolIdRef.current = activeSess.schoolId;
+                  if (activeSess.targetUserType === 'student') {
+                    setImpersonatedStudentMode(true);
+                    void loadRemoteStudentPortalData(
+                      activeSess.targetUserId,
+                      activeSess.targetUserId
+                    ).then((ok) => {
+                      if (active && ok) setView('student_portal');
+                    });
+                  } else {
+                    setImpersonatedStudentMode(false);
+                    void hydrateSnapshot(activeSess.schoolId);
+                  }
+                }
+              )
+              .catch(() => {
+                setStoredImpersonationToken(null);
+              });
+          }
         }
       });
     } catch (error) {
@@ -361,7 +434,8 @@ export default function App() {
   };
 
   const loadRemoteStudentPortalData = async (loginIdFallback: string, studentIdFallback: string) => {
-    const res = await fetch('/api/auth/student/me', { cache: 'no-store' });
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch('/api/auth/student/me', { headers, cache: 'no-store' });
     const data = (await res.json().catch(() => null)) as {
       authenticated?: boolean;
       mustChangePassword?: boolean;
@@ -501,6 +575,10 @@ export default function App() {
   };
 
   const handleStudentSignOut = async () => {
+    if (impersonatedStudentMode) {
+      await handleExitImpersonation();
+      return;
+    }
     await unregisterCurrentWebPushToken({ schoolId: settings.schoolId, authMode: 'student' }).catch(() => {});
     if (studentSession?.source === 'server') {
       await fetch('/api/auth/student/logout', { method: 'POST' }).catch(() => {});
@@ -508,6 +586,106 @@ export default function App() {
     setStudentSession(null);
     setShowStudentPasswordChange(false);
     setView('website');
+  };
+
+  const handleStartImpersonation = async (
+    target: {
+      targetUserId: string;
+      targetUserType: 'staff' | 'student';
+      schoolId: string;
+      targetName: string;
+      targetRole: string;
+    },
+    reason: string
+  ) => {
+    const headers = await getFirebaseAuthHeaders({ includeImpersonation: false });
+    const res = await fetch('/api/super-admin/impersonate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'start',
+        targetUserId: target.targetUserId,
+        targetUserType: target.targetUserType,
+        schoolId: target.schoolId,
+        reason,
+      }),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      session?: ImpersonationSessionRecord;
+      impersonationToken?: string;
+      error?: string;
+    } | null;
+    if (!res.ok || !data?.ok || !data.session || !data.impersonationToken) {
+      throw new Error(data?.error || 'Failed to start impersonation session.');
+    }
+
+    setStoredImpersonationToken(data.impersonationToken);
+    setImpersonationSession(data.session);
+    activeSchoolIdRef.current = target.schoolId;
+
+    if (target.targetUserType === 'student') {
+      setImpersonatedStudentMode(true);
+      setShowStudentPasswordChange(false);
+      if (adapter.kind === 'supabase') {
+        const loaded = await loadRemoteStudentPortalData(target.targetUserId, target.targetUserId);
+        if (!loaded) {
+          setStoredImpersonationToken(null);
+          setImpersonationSession(null);
+          setImpersonatedStudentMode(false);
+          throw new Error('Failed to load impersonated student portal data.');
+        }
+      } else {
+        setStudentSession({
+          studentId: target.targetUserId,
+          loginId: target.targetUserId,
+          mustChangePassword: false,
+          source: 'local',
+        });
+      }
+      setView('student_portal');
+      flashStatus(`Impersonating student ${target.targetName}`);
+      return;
+    }
+
+    setImpersonatedStudentMode(false);
+    setStudentSession(null);
+    await hydrateSnapshot(target.schoolId);
+    setView('portal');
+    flashStatus(`Impersonating ${target.targetName} (${target.targetRole})`);
+  };
+
+  const handleExitImpersonation = async () => {
+    const sessionId = impersonationSession?.id;
+    try {
+      if (adapter.kind === 'supabase') {
+        const headers = await getFirebaseAuthHeaders({ includeImpersonation: false });
+        await fetch('/api/super-admin/impersonate', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            action: 'exit',
+            sessionId,
+          }),
+        }).catch(() => {});
+      }
+    } finally {
+      setStoredImpersonationToken(null);
+      setImpersonationSession(null);
+      setImpersonatedStudentMode(false);
+      setStudentSession(null);
+      setShowStudentPasswordChange(false);
+      activeSchoolIdRef.current = envConfig.schoolId;
+      await hydrateSnapshot(envConfig.schoolId);
+      setView(user ? 'portal' : 'website');
+      flashStatus('Exited impersonation session');
+    }
+  };
+
+  const handleSwitchSchool = (nextSchoolId: string) => {
+    activeSchoolIdRef.current = nextSchoolId;
+    void hydrateSnapshot(nextSchoolId);
+    flashStatus(`Switched active school to ${nextSchoolId}`);
   };
 
   const handleResetStudentPassword = async (stu: StudentRecord) => {
@@ -565,6 +743,10 @@ export default function App() {
         }).catch(() => {});
       }
       await unregisterCurrentWebPushToken({ schoolId: settings.schoolId, authMode: 'staff' }).catch(() => {});
+      setStoredImpersonationToken(null);
+      setImpersonationSession(null);
+      setImpersonatedStudentMode(false);
+      activeSchoolIdRef.current = envConfig.schoolId;
       await adapter.signOut();
       syncedUserRef.current = null;
       setUser(null);
@@ -1032,8 +1214,22 @@ export default function App() {
     flashStatus(`Saved marks for ${updatedStudents.length} student(s)`);
   };
 
+  const effectiveUser: AppUser | null =
+    user && impersonationSession && impersonationSession.targetUserType === 'staff'
+      ? {
+          ...user,
+          id: impersonationSession.targetUserId,
+          email: impersonationSession.targetUserEmail ?? user.email,
+          displayName: impersonationSession.targetUserName || user.displayName,
+          role: (impersonationSession.targetUserRole as AppUser['role']) || 'visitor',
+          approvalStatus: 'approved',
+        }
+      : user;
+
   const pendingWebsiteNotice =
-    user && (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended')
+    user &&
+    !impersonationSession &&
+    (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended')
       ? { email: user.email || user.displayName || 'Your account', status: user.approvalStatus }
       : null;
 
@@ -1056,7 +1252,7 @@ export default function App() {
           />
         ) : activeStudentRecord ? (
           <StudentPortalView
-            schoolId={settings.schoolId}
+            schoolId={impersonatedStudentMode && impersonationSession ? impersonationSession.schoolId : settings.schoolId}
             schoolName={settings.schoolName}
             schoolLogoUrl={settings.schoolLogoUrl}
             sectionsEnabled={studentSession.remoteData?.sectionsEnabled ?? areSectionsEnabled(settings)}
@@ -1067,7 +1263,7 @@ export default function App() {
             academics={studentSession.remoteData?.academics ?? academics}
             holidays={studentSession.remoteData?.holidays ?? holidays}
             onToggleConsent={
-              studentSession.source === 'local'
+              studentSession.source === 'local' && !impersonatedStudentMode
                 ? (updated) => {
                     setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
                     persistOne('students', updated, updated.loginId);
@@ -1077,6 +1273,18 @@ export default function App() {
             onChangePassword={() => setShowStudentPasswordChange(true)}
             onBackToWebsite={handleReturnToWebsite}
             onSignOut={() => void handleStudentSignOut()}
+            impersonation={
+              impersonatedStudentMode && impersonationSession
+                ? {
+                    superAdminEmail: impersonationSession.superAdminEmail,
+                    reason: impersonationSession.reason,
+                    targetUserName: impersonationSession.targetUserName,
+                    targetUserRole: impersonationSession.targetUserRole,
+                    schoolId: impersonationSession.schoolId,
+                  }
+                : null
+            }
+            onExitImpersonation={impersonatedStudentMode ? handleExitImpersonation : undefined}
           />
         ) : (
           <PublicWebsite
@@ -1117,8 +1325,12 @@ export default function App() {
         />
       ) : (
         <PortalWorkspace
-          user={user}
+          user={effectiveUser}
           users={users}
+          impersonation={impersonationSession}
+          onStartImpersonation={handleStartImpersonation}
+          onExitImpersonation={handleExitImpersonation}
+          onSwitchSchool={handleSwitchSchool}
           authLoading={authLoading}
           authError={authError}
           onClearAuthError={() => setAuthError(null)}

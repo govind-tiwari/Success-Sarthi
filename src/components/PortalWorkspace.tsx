@@ -16,7 +16,9 @@ import {
   Menu,
   Nfc,
   Receipt,
+  ShieldAlert,
   ShieldCheck,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -30,6 +32,7 @@ import { CmsManagerModule } from './erp/CmsManagerModule';
 import { CloudStorageSettings } from './erp/CloudStorageSettings';
 import { PeopleClassesModule } from './erp/PeopleClassesModule';
 import { OperationsModule } from './erp/OperationsModule';
+import { SuperAdminDashboard } from './erp/SuperAdminDashboard';
 import { LayeredSvgStudio } from './LayeredSvgStudio';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
@@ -38,6 +41,7 @@ import {
   canAccessModule,
   getRoleDisplayLabel,
   isOwnerRole,
+  isSuperAdminRole,
   normalizeRole,
   type AssignableRole,
   type PortalModuleKey,
@@ -50,6 +54,7 @@ import type {
   CardReaderDevice,
   FeeBill,
   HolidayEvent,
+  ImpersonationSessionRecord,
   InventoryItem,
   NoticeRecord,
   PublicContentItem,
@@ -150,10 +155,24 @@ interface Props {
     auditEntry?: AuditEntry;
   }) => void;
   backendKind?: 'local' | 'supabase' | 'aws';
+  impersonation?: ImpersonationSessionRecord | null;
+  onStartImpersonation?: (
+    target: {
+      targetUserId: string;
+      targetUserType: 'staff' | 'student';
+      schoolId: string;
+      targetName: string;
+      targetRole: string;
+    },
+    reason: string
+  ) => Promise<void>;
+  onExitImpersonation?: () => Promise<void>;
+  onSwitchSchool?: (schoolId: string) => void;
 }
 
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { key: 'super_admin', label: 'Super Admin', icon: ShieldAlert },
   { key: 'cms', label: 'Website CMS', icon: FileText },
   { key: 'people', label: 'People & Admissions', icon: Users },
   { key: 'attendance', label: 'NFC Attendance', icon: Nfc },
@@ -169,20 +188,40 @@ const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ cl
 export const PortalWorkspace: React.FC<Props> = (props) => {
   const actualRole = props.user?.role ?? 'visitor';
   const actualApproval = props.user?.approvalStatus ?? 'approved';
-  const isActualOwner = isOwnerRole(actualRole);
+  const isImpersonating = Boolean(props.impersonation);
+  const isActualSuperAdmin = isSuperAdminRole(actualRole) && !isImpersonating;
+  const isActualOwner = isOwnerRole(actualRole) && !isImpersonating;
 
-  const [previewRole, setPreviewRole] = useState<AssignableRole>('owner');
+  const [previewRole, setPreviewRole] = useState<AssignableRole | 'super_admin'>(() =>
+    isActualSuperAdmin ? 'super_admin' : 'owner'
+  );
   const [activeKey, setActiveKey] = useState<ModuleKey>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [exitingImpersonation, setExitingImpersonation] = useState(false);
 
-  // Only verified Owner/Admin can preview other role views; every other signed-in user is strictly locked to their assigned role
-  const effectiveRole: UserRole = isActualOwner ? previewRole : actualRole;
+  useEffect(() => {
+    if (isImpersonating) {
+      setPreviewRole('owner');
+      setActiveKey('overview');
+    } else if (isActualSuperAdmin) {
+      setPreviewRole('super_admin');
+    }
+  }, [isImpersonating, isActualSuperAdmin]);
+
+  // Only verified Owner/Super Admin (not impersonating) can preview other role views
+  const effectiveRole: UserRole = isActualOwner
+    ? previewRole === 'super_admin' && !isActualSuperAdmin
+      ? 'owner'
+      : previewRole
+    : actualRole;
   const effectiveApproval = isActualOwner ? 'approved' : actualApproval;
 
   const navigateFromNotification = (rawRoute: string) => {
     const key = rawRoute.trim().toLowerCase();
     const mapped: ModuleKey =
-      key === 'attendance'
+      key === 'super_admin'
+        ? 'super_admin'
+        : key === 'attendance'
         ? 'attendance'
         : key === 'marks' || key === 'academics'
           ? 'academics'
@@ -316,13 +355,16 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 id="preview-role-select"
                 value={previewRole}
                 onChange={(e) => {
-                  const nextRole = e.target.value as AssignableRole;
+                  const nextRole = e.target.value as AssignableRole | 'super_admin';
                   setPreviewRole(nextRole);
-                  setActiveKey('overview');
+                  setActiveKey(nextRole === 'super_admin' ? 'super_admin' : 'overview');
                   props.onTrackModule(`role_view:${nextRole}`);
                 }}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
+                {isActualSuperAdmin && (
+                  <option value="super_admin">Super Admin (Platform)</option>
+                )}
                 {ASSIGNABLE_ROLES.map((r) => (
                   <option key={r} value={r}>
                     {ROLE_LABELS[r]}
@@ -347,6 +389,42 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
+        {props.impersonation && (
+          <div
+            role="region"
+            aria-label="Active impersonation session"
+            className="no-print flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400 bg-[#0F2942] px-6 py-2.5 text-xs text-white"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <UserCheck className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+              <span className="font-semibold text-amber-300">IMPERSONATION MODE:</span>
+              <span className="truncate">
+                Viewing as <strong>{props.impersonation.targetUserName}</strong> (
+                <span className="font-mono">{props.impersonation.targetUserRole}</span>) · School{' '}
+                <span className="font-mono">{props.impersonation.schoolId}</span>
+              </span>
+              {props.impersonation.reason && (
+                <span className="hidden md:inline text-slate-300">
+                  · Reason: &ldquo;{props.impersonation.reason}&rdquo;
+                </span>
+              )}
+            </div>
+            {props.onExitImpersonation && (
+              <button
+                type="button"
+                disabled={exitingImpersonation}
+                onClick={() => {
+                  if (exitingImpersonation) return;
+                  setExitingImpersonation(true);
+                  void props.onExitImpersonation?.().finally(() => setExitingImpersonation(false));
+                }}
+                className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+              >
+                {exitingImpersonation ? 'Exiting...' : 'Exit Impersonation'}
+              </button>
+            )}
+          </div>
+        )}
         <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -703,6 +781,24 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             />
           )}
 
+          {currentModule === 'super_admin' &&
+            canAccessModule(effectiveRole, effectiveApproval, 'super_admin') &&
+            !isImpersonating && (
+              <SuperAdminDashboard
+                schoolId={props.settings.schoolId}
+                currentUserEmail={props.user?.email}
+                activeImpersonation={props.impersonation}
+                onStartImpersonation={
+                  props.onStartImpersonation ??
+                  (async () => {
+                    throw new Error('Impersonation handler is not configured.');
+                  })
+                }
+                onExitImpersonation={props.onExitImpersonation ?? (async () => {})}
+                onSwitchSchool={props.onSwitchSchool}
+              />
+            )}
+
           {currentModule === 'studio' && <LayeredSvgStudio schoolId={props.settings.schoolId} />}
 
           {currentModule === 'settings' && (
@@ -711,6 +807,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               students={props.students}
               backendDisplayName={props.backendDisplayName}
               canResetLocalDemo={props.canResetLocalDemo}
+              canViewPlatformInfra={isSuperAdminRole(effectiveRole) && !isImpersonating}
               onUpdateSettings={props.onUpdateSettings}
               onSaveSettings={props.onSaveSettings}
               onExportBackup={props.onExportBackup}

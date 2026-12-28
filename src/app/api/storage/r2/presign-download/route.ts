@@ -44,18 +44,32 @@ export async function POST(req: Request) {
         endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
         credentials: { accessKeyId, secretAccessKey },
       });
-      const command = new GetObjectCommand({ Bucket: r2Bucket, Key: trimmedKey });
+      const command = new GetObjectCommand({
+        Bucket: r2Bucket,
+        Key: trimmedKey,
+        ResponseCacheControl: 'private, max-age=300',
+      });
       const downloadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
-      return NextResponse.json({ downloadUrl, expiresIn: 300, mode: 'cloudflare-r2' });
+      return NextResponse.json(
+        { downloadUrl, expiresIn: 300, mode: 'cloudflare-r2' },
+        { headers: { 'Cache-Control': 'private, max-age=240' } }
+      );
     }
 
     const appEnv = resolveAppEnvironment();
     const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
     if (appEnv === 'production' && s3Bucket) {
       const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
-      const command = new GetObjectCommand({ Bucket: s3Bucket, Key: trimmedKey });
+      const command = new GetObjectCommand({
+        Bucket: s3Bucket,
+        Key: trimmedKey,
+        ResponseCacheControl: 'private, max-age=300',
+      });
       const downloadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
-      return NextResponse.json({ downloadUrl, expiresIn: 300, mode: 'aws-s3' });
+      return NextResponse.json(
+        { downloadUrl, expiresIn: 300, mode: 'aws-s3' },
+        { headers: { 'Cache-Control': 'private, max-age=240' } }
+      );
     }
 
     return NextResponse.json({ error: 'Object storage credentials are not configured.' }, { status: 503 });

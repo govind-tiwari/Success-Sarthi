@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { isSuperAdminRole } from '@/lib/auth/permissions';
 import {
   getAdminNotificationPolicy,
   getServerSupabaseForUat,
@@ -120,19 +121,25 @@ export async function POST(request: Request) {
         )
         .then(() => {});
 
+      const rpcRole = String((rpcRes.data as { role?: string } | null)?.role || authorized.role);
+      const resolvedRole = isSuperAdminRole(authorized.role) ? 'super_admin' : rpcRole;
+      const resolvedApprovalStatus = isSuperAdminRole(resolvedRole)
+        ? 'approved'
+        : String((rpcRes.data as { approval_status?: string } | null)?.approval_status || authorized.approvalStatus);
+      const resolvedProtectedAdmin = isSuperAdminRole(resolvedRole)
+        ? true
+        : Boolean((rpcRes.data as { is_protected_admin?: boolean } | null)?.is_protected_admin ?? authorized.isProtectedAdmin);
+
       const profileRecord = {
         id: authorized.internalUserId,
         schoolId,
         email: verified.email,
         displayName,
         emailVerified: verified.emailVerified,
-        role: String((rpcRes.data as { role?: string } | null)?.role || authorized.role),
-        approvalStatus: String(
-          (rpcRes.data as { approval_status?: string } | null)?.approval_status || authorized.approvalStatus
-        ),
-        isProtectedAdmin: Boolean(
-          (rpcRes.data as { is_protected_admin?: boolean } | null)?.is_protected_admin ?? authorized.isProtectedAdmin
-        ),
+        role: resolvedRole,
+        approvalStatus: resolvedApprovalStatus,
+        isProtectedAdmin: resolvedProtectedAdmin,
+        isSuperAdmin: isSuperAdminRole(resolvedRole),
         authProvider: authorized.provider,
         loginCount: Number((rpcRes.data as { login_count?: number } | null)?.login_count ?? 1),
         lastLoginAt: now,

@@ -1,4 +1,5 @@
 export type UserRole =
+  | 'super_admin'
   | 'owner'
   | 'executive'
   | 'staff'
@@ -380,6 +381,38 @@ export interface AccountAuditRecord {
   action: string;
   previousValue?: Record<string, unknown>;
   newValue?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ImpersonationSessionRecord {
+  id: string;
+  superAdminUid: string;
+  superAdminEmail: string;
+  targetUserId: string;
+  targetUserEmail?: string | null;
+  targetUserName: string;
+  targetUserRole: string;
+  targetUserType: 'staff' | 'student';
+  schoolId: string;
+  reason: string;
+  status: 'active' | 'ended' | 'revoked' | 'expired';
+  startedAt: string;
+  expiresAt: string;
+  endedAt?: string | null;
+  durationSeconds?: number | null;
+}
+
+export interface ImpersonationAuditRecord {
+  id: string;
+  sessionId: string;
+  superAdminUid: string;
+  superAdminEmail: string;
+  targetUserId: string;
+  targetUserRole: string;
+  schoolId: string;
+  action: string;
+  details?: Record<string, unknown>;
+  ipAddress?: string | null;
   createdAt: string;
 }
 

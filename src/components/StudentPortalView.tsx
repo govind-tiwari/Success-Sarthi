@@ -14,6 +14,7 @@ import {
   LogOut,
   Nfc,
   Receipt,
+  UserCheck,
 } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { SchoolLogoMark } from './ui/SchoolLogoLoader';
@@ -46,6 +47,14 @@ interface StudentPortalViewProps {
   onChangePassword: () => void;
   onBackToWebsite: () => void;
   onSignOut: () => void;
+  impersonation?: {
+    superAdminEmail?: string | null;
+    reason?: string;
+    targetUserName?: string;
+    targetUserRole?: string;
+    schoolId?: string;
+  } | null;
+  onExitImpersonation?: () => Promise<void>;
 }
 
 function formatIstDateTime(ms?: number, fallbackDate?: string): string {
@@ -138,6 +147,8 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   onChangePassword,
   onBackToWebsite,
   onSignOut,
+  impersonation,
+  onExitImpersonation,
 }) => {
   const [tab, setTab] = useState<'overview' | 'academics' | 'attendance' | 'fees' | 'notices'>('overview');
   const [studySubTab, setStudySubTab] = useState<'marksheet' | 'study'>('marksheet');
@@ -145,6 +156,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [consentFeedback, setConsentFeedback] = useState<string | null>(null);
+  const [exitingImpersonation, setExitingImpersonation] = useState(false);
 
   const handleOpenAttachment = async (att: AcademicAttachment) => {
     setAttachmentError(null);
@@ -334,6 +346,48 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
       >
         Skip to main content
       </a>
+      {impersonation && (
+        <div
+          role="region"
+          aria-label="Active impersonation session"
+          className="print:hidden flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400 bg-[#0F2942] px-6 py-2.5 text-xs text-white"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <UserCheck className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+            <span className="font-semibold text-amber-300">IMPERSONATION MODE:</span>
+            <span className="truncate">
+              Viewing Student Portal as{' '}
+              <strong>{impersonation.targetUserName || student.name}</strong> (
+              <span className="font-mono">{impersonation.targetUserRole || 'student'}</span>)
+              {impersonation.schoolId ? (
+                <>
+                  {' '}
+                  · School <span className="font-mono">{impersonation.schoolId}</span>
+                </>
+              ) : null}
+            </span>
+            {impersonation.reason && (
+              <span className="hidden md:inline text-slate-300">
+                · Reason: &ldquo;{impersonation.reason}&rdquo;
+              </span>
+            )}
+          </div>
+          {onExitImpersonation && (
+            <button
+              type="button"
+              disabled={exitingImpersonation}
+              onClick={() => {
+                if (exitingImpersonation) return;
+                setExitingImpersonation(true);
+                void onExitImpersonation().finally(() => setExitingImpersonation(false));
+              }}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+            >
+              {exitingImpersonation ? 'Exiting...' : 'Exit Impersonation'}
+            </button>
+          )}
+        </div>
+      )}
       <header className="print:hidden sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
@@ -378,8 +432,14 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             </button>
             <button
               type="button"
+              disabled={Boolean(impersonation)}
+              title={
+                impersonation
+                  ? 'Password changes are disabled during impersonation'
+                  : 'Change student portal password'
+              }
               onClick={onChangePassword}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <KeyRound className="h-3.5 w-3.5" />
               Password

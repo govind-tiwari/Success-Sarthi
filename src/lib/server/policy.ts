@@ -1,6 +1,7 @@
 import type { ApprovalStatus, UserRole } from '../../types/erp';
 
 export const DEFAULT_ADMIN_EMAIL = 'govindtiwari1998@gmail.com';
+export const DEFAULT_SUPER_ADMIN_EMAIL = 'govindtiwari1998@gmail.com';
 
 export interface AdminUserEventEmailPayload {
   schoolId: string;
@@ -17,6 +18,21 @@ export function getAuthorizedAdminEmail(): string {
   return (process.env.ADMIN_NOTIFICATION_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
 }
 
+export function getSuperAdminEmail(): string {
+  return (
+    process.env.SUPER_ADMIN_EMAIL ||
+    process.env.ADMIN_NOTIFICATION_EMAIL ||
+    DEFAULT_SUPER_ADMIN_EMAIL
+  )
+    .trim()
+    .toLowerCase();
+}
+
+export function isSuperAdminEmail(email: string | null | undefined, emailVerified: boolean): boolean {
+  if (!email || !emailVerified) return false;
+  return email.trim().toLowerCase() === getSuperAdminEmail();
+}
+
 export function isProtectedAdminEmail(email: string | null | undefined, emailVerified: boolean): boolean {
   if (!email || !emailVerified) return false;
   return email.trim().toLowerCase() === getAuthorizedAdminEmail();
@@ -27,7 +43,7 @@ export const DEFAULT_STUDENT_PASSWORD = 'password';
 /**
  * Pure policy helper: determines role strictly server-side.
  * Never allows client-submitted roles to grant privileges.
- * Verified primary owner email always resolves to 'owner' (protected admin).
+ * Verified Super Admin email always resolves to 'super_admin' (protected).
  */
 export function resolveServerRole(params: {
   email: string | null;
@@ -35,10 +51,23 @@ export function resolveServerRole(params: {
   existingRole?: string | null;
   existingProtected?: boolean;
 }): { role: UserRole; isProtectedAdmin: boolean } {
-  if (params.existingProtected || isProtectedAdminEmail(params.email, params.emailVerified)) {
+  const existing = (params.existingRole || '').trim().toLowerCase();
+  if (isSuperAdminEmail(params.email, params.emailVerified)) {
+    return { role: 'super_admin', isProtectedAdmin: true };
+  }
+  if (params.existingProtected) {
+    return {
+      role: existing === 'super_admin' ? 'super_admin' : 'owner',
+      isProtectedAdmin: true,
+    };
+  }
+  if (isProtectedAdminEmail(params.email, params.emailVerified)) {
     return { role: 'owner', isProtectedAdmin: true };
   }
-  const existing = (params.existingRole || '').trim().toLowerCase();
+  // Never allow 'super_admin' from ordinary DB tampering without existingProtected or verified Super Admin email
+  if (existing === 'super_admin') {
+    return { role: 'visitor', isProtectedAdmin: false };
+  }
   if (
     existing === 'owner' ||
     existing === 'admin' ||

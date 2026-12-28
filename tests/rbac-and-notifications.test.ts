@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_ADMIN_EMAIL,
   DEFAULT_STUDENT_PASSWORD,
+  DEFAULT_SUPER_ADMIN_EMAIL,
   buildNotificationDedupeKey,
   dispatchResendEmail,
   getAdminNotificationPolicy,
@@ -59,14 +60,15 @@ test('new unassigned non-owner users remain visitor until Owner assigns one of t
   assert.deepEqual(res, { role: 'visitor', isProtectedAdmin: false });
 });
 
-test('verified primary owner email is always protected owner even if existingRole is staff', () => {
-  withEnv({ ADMIN_NOTIFICATION_EMAIL: undefined }, () => {
+test('verified primary super admin email resolves to protected super_admin even if existingRole is staff', () => {
+  withEnv({ SUPER_ADMIN_EMAIL: undefined, ADMIN_NOTIFICATION_EMAIL: undefined }, () => {
     const res = resolveServerRole({
       email: 'Govindtiwari1998@gmail.com',
       emailVerified: true,
       existingRole: 'staff',
     });
-    assert.deepEqual(res, { role: 'owner', isProtectedAdmin: true });
+    assert.deepEqual(res, { role: 'super_admin', isProtectedAdmin: true });
+    assert.equal(DEFAULT_SUPER_ADMIN_EMAIL, 'govindtiwari1998@gmail.com');
   });
 });
 
@@ -96,7 +98,7 @@ test('existing role assignments across the 5 roles are preserved', () => {
   );
 });
 
-test('existingProtected flag protects owner account against demotion', () => {
+test('existingProtected flag protects owner and super_admin accounts against demotion', () => {
   assert.deepEqual(
     resolveServerRole({
       email: 'someone@example.com',
@@ -105,6 +107,15 @@ test('existingProtected flag protects owner account against demotion', () => {
       existingProtected: true,
     }),
     { role: 'owner', isProtectedAdmin: true }
+  );
+  assert.deepEqual(
+    resolveServerRole({
+      email: 'someone@example.com',
+      emailVerified: true,
+      existingRole: 'super_admin',
+      existingProtected: true,
+    }),
+    { role: 'super_admin', isProtectedAdmin: true }
   );
 });
 

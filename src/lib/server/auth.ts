@@ -4,22 +4,35 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { isOwnerRole, isSuperAdminRole } from '@/lib/auth/permissions';
 import type { ApprovalStatus, UserRole } from '@/types/erp';
 import {
   DEFAULT_ADMIN_EMAIL,
+  DEFAULT_SUPER_ADMIN_EMAIL,
   getAdminNotificationPolicy,
   getAuthorizedAdminEmail,
   getNewStaffInitialApprovalStatus,
+  getSuperAdminEmail,
   isProtectedAdminEmail,
+  isSuperAdminEmail,
   resolveServerRole,
 } from './policy';
+import {
+  extractClientIp,
+  readImpersonationTokenFromRequest,
+  recordImpersonationAudit,
+  resolveActiveImpersonation,
+} from './impersonation';
 
 export {
   DEFAULT_ADMIN_EMAIL,
+  DEFAULT_SUPER_ADMIN_EMAIL,
   getAdminNotificationPolicy,
   getAuthorizedAdminEmail,
   getNewStaffInitialApprovalStatus,
+  getSuperAdminEmail,
   isProtectedAdminEmail,
+  isSuperAdminEmail,
   resolveServerRole,
 };
 
@@ -31,11 +44,23 @@ export interface VerifiedIdentity {
   provider: 'firebase';
 }
 
+export interface ImpersonationMetadata {
+  sessionId: string;
+  superAdminUid: string;
+  superAdminEmail: string | null;
+  reason: string;
+  targetUserType: 'staff' | 'student';
+  targetUserName?: string;
+  schoolId?: string;
+  expiresAt?: string;
+}
+
 export interface AuthorizedUserContext extends VerifiedIdentity {
   internalUserId: string;
   role: UserRole;
   approvalStatus: ApprovalStatus;
   isProtectedAdmin: boolean;
+  impersonation?: ImpersonationMetadata;
 }
 
 let cachedUatClient: SupabaseClient | null = null;
@@ -187,6 +212,21 @@ export async function resolveAuthorizedUser(
     existing = !linkedProfileRes.error ? linkedProfileRes.data : null;
   }
 
+  // If accessing another school tenant, preserve protected platform Super Admin status if granted on another tenant
+  if (!existing && !isSuperAdminEmail(identity.email, identity.emailVerified)) {
+    const crossSchoolSuperAdminRes = await supabase
+      .from('user_profiles')
+      .select('user_id, role, approval_status, is_protected_admin')
+      .eq('user_id', internalUserId)
+      .eq('role', 'super_admin')
+      .eq('is_protected_admin', true)
+      .limit(1)
+      .maybeSingle();
+    if (!crossSchoolSuperAdminRes.error && crossSchoolSuperAdminRes.data) {
+      existing = crossSchoolSuperAdminRes.data;
+    }
+  }
+
   const resolved = resolveServerRole({
     email: identity.email,
     emailVerified: identity.emailVerified,
@@ -244,6 +284,39 @@ export async function recordAccountAudit(
   }
 }
 
+/**
+ * Strictly requires the real authenticated actor to be an approved Platform Super Admin.
+ * NEVER grants Super Admin privileges from an impersonated session.
+ */
+export async function requireSuperAdmin(
+  supabase: SupabaseClient,
+  request: Request,
+  schoolId?: string
+): Promise<{ user?: AuthorizedUserContext; errorResponse?: NextResponse }> {
+  const verified = await verifyFirebaseBearerToken(request);
+  if (!verified) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: 'Authentication required. Please sign in with Google.' },
+        { status: 401 }
+      ),
+    };
+  }
+  const resolvedSchoolId = String(
+    schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
+  ).slice(0, 64);
+  const user = await resolveAuthorizedUser(supabase, verified, resolvedSchoolId);
+  if (user.approvalStatus !== 'approved' || !isSuperAdminRole(user.role)) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: 'Platform Super Admin privileges required.' },
+        { status: 403 }
+      ),
+    };
+  }
+  return { user };
+}
+
 export async function requireStaffOrAdmin(
   supabase: SupabaseClient,
   request: Request,
@@ -258,8 +331,8 @@ export async function requireStaffOrAdmin(
       ),
     };
   }
-  const user = await resolveAuthorizedUser(supabase, verified, schoolId);
-  if (user.approvalStatus === 'suspended') {
+  const realUser = await resolveAuthorizedUser(supabase, verified, schoolId);
+  if (realUser.approvalStatus === 'suspended') {
     return {
       errorResponse: NextResponse.json(
         { error: 'Your account is suspended. Contact the school administrator.' },
@@ -267,7 +340,7 @@ export async function requireStaffOrAdmin(
       ),
     };
   }
-  if (!user.isProtectedAdmin && user.approvalStatus === 'pending_review') {
+  if (!realUser.isProtectedAdmin && realUser.approvalStatus === 'pending_review') {
     return {
       errorResponse: NextResponse.json(
         { error: 'Your account is awaiting Owner/Admin role assignment.' },
@@ -275,7 +348,101 @@ export async function requireStaffOrAdmin(
       ),
     };
   }
-  return { user };
+
+  // If the real actor is an approved Super Admin with an active impersonation session
+  // for this school, enforce the impersonated target's exact role & restrictions.
+  if (isSuperAdminRole(realUser.role) && readImpersonationTokenFromRequest(request)) {
+    const active = await resolveActiveImpersonation(supabase, request, realUser);
+    if (active && active.schoolId === schoolId) {
+      if (active.targetUserType === 'staff') {
+        const targetApproval = (active.targetApprovalStatus as ApprovalStatus | undefined) || 'approved';
+        if (targetApproval === 'suspended') {
+          return {
+            errorResponse: NextResponse.json(
+              { error: 'Impersonated account is suspended. Contact the school administrator.' },
+              { status: 403 }
+            ),
+          };
+        }
+        if (targetApproval === 'pending_review') {
+          return {
+            errorResponse: NextResponse.json(
+              { error: 'Impersonated account is awaiting Owner/Admin role assignment.' },
+              { status: 403 }
+            ),
+          };
+        }
+        const targetRole: UserRole = isSuperAdminRole(active.targetUserRole)
+          ? 'owner'
+          : (active.targetUserRole as UserRole);
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          let pathname = '';
+          try {
+            pathname = new URL(request.url).pathname;
+          } catch {
+            pathname = '';
+          }
+          void recordImpersonationAudit(supabase, {
+            sessionId: active.sessionId,
+            superAdminUid: active.superAdminUid,
+            superAdminEmail: active.superAdminEmail || realUser.email || '',
+            targetUserId: active.targetUserId,
+            targetUserRole: targetRole,
+            schoolId,
+            action: `api_mutation:${request.method}`,
+            details: { path: pathname },
+            ipAddress: extractClientIp(request),
+          });
+        }
+        return {
+          user: {
+            ...realUser,
+            internalUserId: active.targetUserId,
+            email: active.targetUserEmail ?? realUser.email,
+            displayName: active.targetUserName || realUser.displayName,
+            role: targetRole,
+            approvalStatus: targetApproval,
+            isProtectedAdmin: false,
+            impersonation: {
+              sessionId: active.sessionId,
+              superAdminUid: active.superAdminUid,
+              superAdminEmail: active.superAdminEmail,
+              reason: active.reason,
+              targetUserType: 'staff',
+              targetUserName: active.targetUserName,
+              schoolId: active.schoolId,
+              expiresAt: active.expiresAt,
+            },
+          },
+        };
+      }
+
+      // Student impersonation on ERP routes is capped at 'parent' restrictions (403 on staff-only routes)
+      return {
+        user: {
+          ...realUser,
+          internalUserId: active.targetUserId,
+          email: active.targetUserEmail ?? realUser.email,
+          displayName: active.targetUserName || realUser.displayName,
+          role: 'parent',
+          approvalStatus: 'approved',
+          isProtectedAdmin: false,
+          impersonation: {
+            sessionId: active.sessionId,
+            superAdminUid: active.superAdminUid,
+            superAdminEmail: active.superAdminEmail,
+            reason: active.reason,
+            targetUserType: 'student',
+            targetUserName: active.targetUserName,
+            schoolId: active.schoolId,
+            expiresAt: active.expiresAt,
+          },
+        },
+      };
+    }
+  }
+
+  return { user: realUser };
 }
 
 export async function requireAdmin(
@@ -285,7 +452,7 @@ export async function requireAdmin(
 ): Promise<{ user?: AuthorizedUserContext; errorResponse?: NextResponse }> {
   const res = await requireStaffOrAdmin(supabase, request, schoolId);
   if (res.errorResponse || !res.user) return res;
-  if (res.user.role !== 'owner' && res.user.role !== 'admin') {
+  if (!isOwnerRole(res.user.role)) {
     return {
       errorResponse: NextResponse.json(
         { error: 'Owner (Admin) privileges required for this action.' },
@@ -303,7 +470,7 @@ export async function requireOwnerOrExecutive(
 ): Promise<{ user?: AuthorizedUserContext; errorResponse?: NextResponse }> {
   const res = await requireStaffOrAdmin(supabase, request, schoolId);
   if (res.errorResponse || !res.user) return res;
-  if (res.user.role !== 'owner' && res.user.role !== 'admin' && res.user.role !== 'executive') {
+  if (!isOwnerRole(res.user.role) && res.user.role !== 'executive') {
     return {
       errorResponse: NextResponse.json(
         { error: 'Owner or Executive privileges required.' },

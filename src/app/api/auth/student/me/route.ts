@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
-import { readStudentSessionFromRequest } from '@/lib/server/studentAuth';
+import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
 import type {
   AcademicItem,
   AttendanceEvent,
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
-  const session = readStudentSessionFromRequest(request);
+  const session = await resolveStudentAccessContext(supabase, request);
   if (!session) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
@@ -31,8 +31,9 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: credErr.message }, { status: 500 });
   }
 
-  // Strictly block access to student portal data until default password is changed!
-  if (session.mustChangePassword || credRow?.must_change_password) {
+  // Strictly block normal student login until default password is changed;
+  // Super Admin impersonation can inspect the exact Student Portal view read-only without changing their password.
+  if (session.mode === 'student' && (session.mustChangePassword || credRow?.must_change_password)) {
     return NextResponse.json({
       authenticated: true,
       mustChangePassword: true,
@@ -162,6 +163,8 @@ export async function GET(request: Request) {
   return NextResponse.json({
     authenticated: true,
     mustChangePassword: false,
+    studentMustChangePassword: Boolean(credRow?.must_change_password),
+    impersonation: session.mode === 'impersonation' ? session.impersonation : undefined,
     schoolName: settingsRow?.school_name ? String(settingsRow.school_name) : undefined,
     sectionsEnabled,
     student,
