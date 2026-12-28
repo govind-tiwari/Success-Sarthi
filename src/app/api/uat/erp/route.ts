@@ -82,6 +82,7 @@ function mapSettingsRow(
     showTopperBanner: brandingData?.showTopperBanner ?? true,
     featuredTopperStudentId: brandingData?.featuredTopperStudentId ?? '',
     libraryCountDisplay: brandingData?.libraryCountDisplay ?? '6,400+',
+    sectionsEnabled: brandingData?.sectionsEnabled !== false && base.sectionsEnabled !== false,
     hasCoaching: Boolean(brandingData?.hasCoaching ?? base.hasCoaching ?? false),
     coachingIdPrefix: String(brandingData?.coachingIdPrefix ?? base.coachingIdPrefix ?? 'SC-2026-'),
     coachingIdNextSeq: Math.max(1, Math.floor(Number(brandingData?.coachingIdNextSeq ?? base.coachingIdNextSeq ?? 1))),
@@ -185,6 +186,7 @@ export async function GET(request: Request) {
       : computeToppers(rawStudents.length > 0 ? rawStudents : INITIAL_STUDENTS, {
           featuredTopperStudentId: settings.featuredTopperStudentId,
           publicOnly: true,
+          sectionsEnabled: settings.sectionsEnabled !== false,
         });
     return NextResponse.json({
       settings,
@@ -329,6 +331,7 @@ export async function PUT(request: Request) {
             showTopperBanner: s.showTopperBanner !== false,
             featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
             libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+            sectionsEnabled: s.sectionsEnabled !== false,
             hasCoaching: Boolean(s.hasCoaching),
             coachingIdPrefix: String(s.coachingIdPrefix || 'SC-2026-').trim().slice(0, 24),
             coachingIdNextSeq: Math.max(1, Math.floor(Number(s.coachingIdNextSeq) || 1)),

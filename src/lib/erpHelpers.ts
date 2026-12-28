@@ -78,6 +78,67 @@ export function normalizeEnrollmentType(raw?: string | null): 'school' | 'coachi
   return String(raw || '').trim().toLowerCase() === 'coaching' ? 'coaching' : 'school';
 }
 
+/**
+ * Returns whether the current school uses Sections (e.g., A, B, C) inside classes.
+ * Defaults to true for backward compatibility unless explicitly disabled for the school.
+ */
+export function areSectionsEnabled(settings?: Pick<SchoolSettings, 'sectionsEnabled'> | null): boolean {
+  return settings?.sectionsEnabled !== false;
+}
+
+/**
+ * Formats a class display label respecting the school's sectionsEnabled setting.
+ * When disabled or section is empty, omits the section and trailing dash completely (e.g. "Grade 5").
+ */
+export function formatClassLabel(
+  className?: string | null,
+  section?: string | null,
+  sectionsEnabled = true
+): string {
+  const cleanClass = String(className || '').trim();
+  const cleanSection = String(section || '').trim();
+  if (!cleanClass) return sectionsEnabled && cleanSection ? cleanSection : '';
+  if (!sectionsEnabled || !cleanSection) return cleanClass;
+  return `${cleanClass}-${cleanSection}`;
+}
+
+/**
+ * Builds a normalized lowercase key for comparing classes with or without sections.
+ */
+export function formatClassKey(
+  className?: string | null,
+  section?: string | null,
+  sectionsEnabled = true
+): string {
+  return formatClassLabel(className, section, sectionsEnabled).toLowerCase();
+}
+
+/**
+ * Safely splits a class tag like "Grade 5-A" or "Grade 5" into { className, section }.
+ * When sectionsEnabled is false, preserves the entire string as className and sets section="".
+ */
+export function splitClassTag(
+  tag?: string | null,
+  sectionsEnabled = true
+): { className: string; section: string } {
+  const raw = String(tag || '').trim();
+  if (!raw) return { className: '', section: '' };
+  if (!sectionsEnabled) {
+    const idx = raw.lastIndexOf('-');
+    // Only strip a trailing single-token section suffix when converting legacy tags like "Grade 5-A"
+    if (idx > 0 && raw.length - idx - 1 <= 2 && /^[a-z0-9]{1,2}$/i.test(raw.slice(idx + 1).trim())) {
+      return { className: raw.slice(0, idx).trim(), section: '' };
+    }
+    return { className: raw, section: '' };
+  }
+  const idx = raw.lastIndexOf('-');
+  if (idx <= 0) return { className: raw, section: '' };
+  return {
+    className: raw.slice(0, idx).trim(),
+    section: raw.slice(idx + 1).trim(),
+  };
+}
+
 export function calculateGrade(score: number, maxScore: number): string {
   if (!maxScore || maxScore <= 0) return '-';
   const pct = (score / maxScore) * 100;
@@ -112,8 +173,9 @@ export function computeStudentPercentage(student: StudentRecord): {
  */
 export function computeToppers(
   students: StudentRecord[],
-  options?: { featuredTopperStudentId?: string; publicOnly?: boolean }
+  options?: { featuredTopperStudentId?: string; publicOnly?: boolean; sectionsEnabled?: boolean }
 ): { overall: PublicTopper | null; byClass: PublicTopper[] } {
+  const sectionsEnabled = options?.sectionsEnabled !== false;
   const scored = students
     .filter((s) => s.status !== 'transferred')
     .map((student) => {
@@ -133,11 +195,12 @@ export function computeToppers(
     const s = entry.student;
     const consented = Boolean(s.parentalConsent);
     const publicSafe = options?.publicOnly ? consented : true;
+    const classLabel = formatClassLabel(s.className, s.section, sectionsEnabled);
     return {
       studentId: s.id,
-      name: publicSafe ? s.name : `${s.className}-${s.section} Topper`,
+      name: publicSafe ? s.name : `${classLabel} Topper`,
       className: s.className,
-      section: s.section,
+      section: sectionsEnabled ? s.section : '',
       percentage: entry.summary.percentage,
       grade: entry.summary.grade,
       totalScore: entry.summary.totalScore,
@@ -157,7 +220,7 @@ export function computeToppers(
 
   const byClassMap = new Map<string, typeof scored[number]>();
   for (const entry of scored) {
-    const key = `${entry.student.className.trim()}-${entry.student.section.trim()}`.toLowerCase();
+    const key = formatClassKey(entry.student.className, entry.student.section, sectionsEnabled);
     const existing = byClassMap.get(key);
     if (!existing) {
       byClassMap.set(key, entry);
@@ -170,7 +233,11 @@ export function computeToppers(
   return {
     overall: toPublic(overallEntry, 'overall'),
     byClass: Array.from(byClassMap.values())
-      .sort((a, b) => `${a.student.className}-${a.student.section}`.localeCompare(`${b.student.className}-${b.student.section}`))
+      .sort((a, b) =>
+        formatClassLabel(a.student.className, a.student.section, sectionsEnabled).localeCompare(
+          formatClassLabel(b.student.className, b.student.section, sectionsEnabled)
+        )
+      )
       .map((entry) => toPublic(entry, 'class')),
   };
 }

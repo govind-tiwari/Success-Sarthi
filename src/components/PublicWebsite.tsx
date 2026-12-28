@@ -3,6 +3,7 @@ import { ArrowRight, Award, CheckCircle2, Crown, FileUp, Mail, MapPin, Phone, Us
 import { SafeImage } from './SafeImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { saveAdmissionEnquiry } from '../lib/db/provider';
+import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import { uploadAssetToR2 } from '../lib/storage/r2';
 import type { AdmissionRecord, DbProviderId, PublicContentItem, PublicTopper, SchoolSettings } from '../types/erp';
 
@@ -39,6 +40,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const catalog = visible.filter((c) => c.section === 'catalog');
   const gallery = visible.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
   const notices = visible.filter((c) => c.section === 'notice');
+  const sectionsEnabled = areSectionsEnabled(settings);
   const [selectedTopperId, setSelectedTopperId] = useState<string>('overall');
 
   const activeTopper: PublicTopper | null =
@@ -46,7 +48,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       ? null
       : selectedTopperId === 'overall'
         ? (toppers?.overall ?? toppers?.byClass?.[0] ?? null)
-        : (toppers?.byClass?.find((t) => `${t.className}-${t.section}` === selectedTopperId) ?? toppers?.overall ?? null);
+        : (toppers?.byClass?.find((t) => formatClassLabel(t.className, t.section, sectionsEnabled) === selectedTopperId) ?? toppers?.overall ?? null);
 
   const [applicantName, setApplicantName] = useState('');
   const [targetClass, setTargetClass] = useState('Grade 5');
@@ -246,13 +248,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                       )}
                       {activeTopper.scope === 'overall'
                         ? `Overall School Topper · ${settings.academicSession || '2026–27'}`
-                        : `Class Topper · ${activeTopper.className}-${activeTopper.section}`}
+                        : `Class Topper · ${formatClassLabel(activeTopper.className, activeTopper.section, sectionsEnabled)}`}
                     </div>
                     <h2 className="mt-1.5 truncate font-display text-2xl font-semibold tracking-tight text-white">
                       {activeTopper.name}
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-200">
-                      {activeTopper.className}-{activeTopper.section}
+                      {formatClassLabel(activeTopper.className, activeTopper.section, sectionsEnabled)}
                       {activeTopper.achievement ? ` · ${activeTopper.achievement}` : ''}
                       {!activeTopper.consentVerified && ' · Name masked pending parental consent'}
                     </p>
@@ -293,7 +295,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     </button>
                   )}
                   {(toppers?.byClass ?? []).map((ct) => {
-                    const key = `${ct.className}-${ct.section}`;
+                    const key = formatClassLabel(ct.className, ct.section, sectionsEnabled);
                     return (
                       <button
                         key={key}
@@ -372,7 +374,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 {typeof studentCount === 'number' && studentCount > 0 ? studentCount.toLocaleString('en-IN') : '—'}
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                {typeof classCount === 'number' && classCount > 0 ? `${classCount} active class section(s)` : 'Grades 1 through 10'}
+                {typeof classCount === 'number' && classCount > 0
+                  ? `${classCount} active ${sectionsEnabled ? 'class section(s)' : 'class(es)'}`
+                  : 'Grades 1 through 10'}
               </p>
             </div>
             <div className="border-b border-slate-200 p-5 lg:border-r lg:border-b-0">

@@ -62,6 +62,9 @@ import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksEntry
 import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.splitClassTag
 import com.successsarthi.app.ui.components.DEFAULT_EXAMS
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
 import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
@@ -273,8 +276,9 @@ fun BillingModule(
     var amountText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("upi") }
 
-    val studentOptions = remember(snapshot.students) {
-        snapshot.students.map { it.id to "${it.name} · ${it.className}-${it.section} (${it.loginId})" }
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val studentOptions = remember(snapshot.students, sectionsEnabled) {
+        snapshot.students.map { it.id to "${it.name} · ${formatClassLabel(it.className, it.section, sectionsEnabled)} (${it.loginId})" }
     }
     val selectedStudent = remember(snapshot.students, selectedStudentId) {
         snapshot.students.firstOrNull { it.id == selectedStudentId } ?: snapshot.students.firstOrNull()
@@ -385,15 +389,20 @@ fun AcademicsModule(
     }
     val isPrivileged = AssignableRole.normalize(currentUserRole) in setOf(AssignableRole.OWNER, AssignableRole.EXECUTIVE)
 
-    val allClassPairs = remember(snapshot.classes, snapshot.students) {
-        val fromClasses = snapshot.classes.map { "${it.name}-${it.section}" }
-        val fromStudents = snapshot.students.map { "${it.className}-${it.section}" }
-        (fromClasses + fromStudents).filter { it.length > 2 }.distinct().sorted()
-            .ifEmpty { listOf("Grade 5-A") }
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val allClassPairs = remember(snapshot.classes, snapshot.students, sectionsEnabled) {
+        val fromClasses = snapshot.classes.map { formatClassLabel(it.name, it.section, sectionsEnabled) }
+        val fromStudents = snapshot.students.map { formatClassLabel(it.className, it.section, sectionsEnabled) }
+        (fromClasses + fromStudents).filter { it.isNotBlank() && it != "-" }.distinct().sorted()
+            .ifEmpty { if (sectionsEnabled) listOf("Grade 5-A") else listOf("Grade 5") }
     }
-    val allowedClassPairs = remember(allClassPairs, linkedTeacher, isPrivileged) {
+    val allowedClassPairs = remember(allClassPairs, linkedTeacher, isPrivileged, sectionsEnabled) {
         if (!isPrivileged && linkedTeacher != null && linkedTeacher.assignedClasses.isNotEmpty()) {
-            allClassPairs.filter { linkedTeacher.assignedClasses.contains(it) }.ifEmpty { allClassPairs }
+            val normalizedAssigned = linkedTeacher.assignedClasses.map {
+                val (c, s) = splitClassTag(it, sectionsEnabled)
+                formatClassLabel(c, s, sectionsEnabled)
+            }.toSet()
+            allClassPairs.filter { normalizedAssigned.contains(it) }.ifEmpty { allClassPairs }
         } else {
             allClassPairs
         }
@@ -422,15 +431,16 @@ fun AcademicsModule(
     var notifyClassTeacher by remember { mutableStateOf(true) }
     val scoreDrafts = remember { mutableStateMapOf<String, String>() }
 
-    val selectedClassObj = remember(snapshot.classes, marksClassKey) {
-        snapshot.classes.firstOrNull { "${it.name}-${it.section}" == marksClassKey }
+    val selectedClassObj = remember(snapshot.classes, marksClassKey, sectionsEnabled) {
+        snapshot.classes.firstOrNull { formatClassLabel(it.name, it.section, sectionsEnabled) == marksClassKey }
     }
-    val marksClassName = marksClassKey.substringBeforeLast('-')
-    val marksSection = marksClassKey.substringAfterLast('-', "A")
-    val classStudents = remember(snapshot.students, marksClassName, marksSection) {
+    val (marksClassName, marksSection) = remember(marksClassKey, sectionsEnabled) {
+        splitClassTag(marksClassKey, sectionsEnabled)
+    }
+    val classStudents = remember(snapshot.students, marksClassName, marksSection, sectionsEnabled) {
         snapshot.students.filter {
             it.className.equals(marksClassName, ignoreCase = true) &&
-                it.section.equals(marksSection, ignoreCase = true)
+                (!sectionsEnabled || it.section.equals(marksSection, ignoreCase = true))
         }
     }
 
@@ -475,10 +485,10 @@ fun AcademicsModule(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SarthiDropdown(
-                            label = "Class & Section",
+                            label = if (sectionsEnabled) "Class & Section" else "Class",
                             selectedValue = marksClassKey,
                             options = allowedClassPairs.map { pair ->
-                                val ct = snapshot.classes.firstOrNull { "${it.name}-${it.section}" == pair }?.teacherName
+                                val ct = snapshot.classes.firstOrNull { formatClassLabel(it.name, it.section, sectionsEnabled) == pair }?.teacherName
                                 pair to if (!ct.isNullOrBlank()) "$pair · $ct" else pair
                             },
                             onSelect = { marksClassKey = it },
@@ -609,7 +619,7 @@ fun AcademicsModule(
                             }
                         }
                         SarthiDropdown(
-                            label = "Class & Section",
+                            label = if (sectionsEnabled) "Class & Section" else "Class",
                             selectedValue = pubClassKey,
                             options = allowedClassPairs.map { it to it },
                             onSelect = { pubClassKey = it },
@@ -624,9 +634,8 @@ fun AcademicsModule(
                         OutlinedTextField(value = slot, onValueChange = { slot = it }, label = { Text("Date / Time Slot") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         Button(
                             onClick = {
-                                val cls = pubClassKey.substringBeforeLast('-')
-                                val sec = pubClassKey.substringAfterLast('-', DEFAULT_SECTIONS.first())
-                                onPublish(kind, cls, sec, pubSubject, title, slot) { ok ->
+                                val (cls, sec) = splitClassTag(pubClassKey, sectionsEnabled)
+                                onPublish(kind, cls, if (sectionsEnabled) sec.ifBlank { DEFAULT_SECTIONS.first() } else "", pubSubject, title, slot) { ok ->
                                     if (ok) {
                                         title = ""
                                         slot = ""
@@ -657,7 +666,7 @@ fun AcademicsModule(
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
-                            Text("${ac.className}-${ac.section}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
+                            Text(formatClassLabel(ac.className, ac.section, sectionsEnabled), style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(ac.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
@@ -677,9 +686,11 @@ fun NoticesModule(
     canWrite: Boolean,
     onPublish: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
-    var audience by remember { mutableStateOf("everyone") }
+    var rawAudience by remember { mutableStateOf("everyone") }
+    val audience = if (!sectionsEnabled && rawAudience == "section") "class" else rawAudience
     var targetValue by remember { mutableStateOf("") }
     var studentFilterClass by remember { mutableStateOf("") }
 
@@ -698,20 +709,30 @@ fun NoticesModule(
         }
     }
 
-    val sectionOptions = remember(snapshot.classes, snapshot.students, currentUserName) {
-        val pairs = (snapshot.classes.map { "${it.name}-${it.section}" } + snapshot.students.map { "${it.className}-${it.section}" })
-            .filter { it.length > 2 }.distinct().sorted()
+    val sectionOptions = remember(snapshot.classes, snapshot.students, currentUserName, sectionsEnabled) {
+        val pairs = (snapshot.classes.map { formatClassLabel(it.name, it.section, sectionsEnabled) } +
+            snapshot.students.map { formatClassLabel(it.className, it.section, sectionsEnabled) })
+            .filter { it.isNotBlank() && it != "-" }.distinct().sorted()
         pairs.map { pair ->
-            val ct = snapshot.classes.firstOrNull { "${it.name}-${it.section}" == pair }?.teacherName.orEmpty()
+            val ct = snapshot.classes.firstOrNull { formatClassLabel(it.name, it.section, sectionsEnabled) == pair }?.teacherName.orEmpty()
             val mine = !currentUserName.isNullOrBlank() && ct.equals(currentUserName, ignoreCase = true)
             pair to (if (mine) "$pair (Your Class)" else if (ct.isNotBlank()) "$pair · $ct" else pair)
         }
     }
 
-    val studentOptions = remember(snapshot.students, studentFilterClass) {
+    val studentOptions = remember(snapshot.students, studentFilterClass, sectionsEnabled) {
         val filtered = if (studentFilterClass.isBlank()) snapshot.students
         else snapshot.students.filter { it.className == studentFilterClass }
-        filtered.map { it.loginId to "${it.name} · ${it.className}-${it.section} (${it.loginId})" }
+        filtered.map { it.loginId to "${it.name} · ${formatClassLabel(it.className, it.section, sectionsEnabled)} (${it.loginId})" }
+    }
+
+    val audienceChips = remember(sectionsEnabled) {
+        buildList {
+            add("everyone" to "Whole School")
+            add("class" to "Class")
+            if (sectionsEnabled) add("section" to "Section")
+            add("student" to "Specific Student")
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -726,11 +747,11 @@ fun NoticesModule(
                     OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notice Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Message") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("everyone" to "Whole School", "class" to "Class", "section" to "Section", "student" to "Specific Student")) { (key, label) ->
+                        items(audienceChips) { (key, label) ->
                             FilterChip(
                                 selected = audience == key,
                                 onClick = {
-                                    audience = key
+                                    rawAudience = key
                                     targetValue = when (key) {
                                         "class" -> classOptions.firstOrNull()?.first.orEmpty()
                                         "section" -> sectionOptions.firstOrNull()?.first.orEmpty()
@@ -814,8 +835,12 @@ fun NoticesModule(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(n.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                     Spacer(modifier = Modifier.height(4.dp))
+                    val displayAudience = if (!sectionsEnabled && n.audience == "section") "class" else n.audience
+                    val displayTarget = if (!sectionsEnabled && n.audience in setOf("class", "section")) {
+                        splitClassTag(n.targetValue, false).first
+                    } else n.targetValue
                     Text(
-                        "Audience: ${n.audience}${if (n.targetValue.isNotBlank()) " (${n.targetValue})" else ""} · ${n.scheduledAt}",
+                        "Audience: $displayAudience${if (displayTarget.isNotBlank()) " ($displayTarget)" else ""} · ${n.scheduledAt}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                         color = SarthiColors.InkSubtle,
                     )
@@ -930,6 +955,7 @@ fun CloudScopeSettingsModule(
     var padding by remember(settings) { mutableStateOf(settings.studentIdPadding.toString()) }
     var suffix by remember(settings) { mutableStateOf(settings.studentIdSuffix) }
     var hasCoaching by remember(settings) { mutableStateOf(settings.hasCoaching == true) }
+    var sectionsEnabled by remember(settings) { mutableStateOf(settings.areSectionsEnabled()) }
     var coachingPrefix by remember(settings) { mutableStateOf(settings.coachingIdPrefix ?: "SC-2026-") }
     var coachingNextSeq by remember(settings) { mutableStateOf((settings.coachingIdNextSeq ?: 1).toString()) }
     var coachingPadding by remember(settings) { mutableStateOf((settings.coachingIdPadding ?: 3).toString()) }
@@ -945,8 +971,8 @@ fun CloudScopeSettingsModule(
         }
     }
 
-    val topperOptions = remember(students) {
-        listOf("" to "Automatic (Highest %)") + students.map { it.id to "${it.name} · ${it.className}-${it.section}" }
+    val topperOptions = remember(students, sectionsEnabled) {
+        listOf("" to "Automatic (Highest %)") + students.map { it.id to "${it.name} · ${formatClassLabel(it.className, it.section, sectionsEnabled)}" }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1034,6 +1060,22 @@ fun CloudScopeSettingsModule(
                         )
                     }
                     Switch(checked = hasCoaching, onCheckedChange = { hasCoaching = it })
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Use Sections (A, B, C...)", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        Text(
+                            "Turn OFF to hide sections everywhere across this school (classes only)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkSubtle,
+                        )
+                    }
+                    Switch(checked = sectionsEnabled, onCheckedChange = { sectionsEnabled = it })
                 }
 
                 val previewSchoolId = remember(prefix, nextSeq, padding, suffix) {
@@ -1129,6 +1171,7 @@ fun CloudScopeSettingsModule(
                                 studentIdPadding = (padding.toIntOrNull() ?: 3).coerceIn(0, 8),
                                 studentIdSuffix = suffix.trim(),
                                 hasCoaching = hasCoaching,
+                                sectionsEnabled = sectionsEnabled,
                                 coachingIdPrefix = coachingPrefix.trim().ifBlank { "SC-2026-" },
                                 coachingIdNextSeq = (coachingNextSeq.toIntOrNull() ?: 1).coerceAtLeast(1),
                                 coachingIdPadding = (coachingPadding.toIntOrNull() ?: 3).coerceIn(0, 8),

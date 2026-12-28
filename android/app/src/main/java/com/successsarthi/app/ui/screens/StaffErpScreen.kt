@@ -431,6 +431,7 @@ fun StaffErpScreen(
                             onSaveClass = onSaveClass,
                             onSaveStaff = onSaveStaff,
                             onResetStudentPassword = onResetStudentPassword,
+                            onSaveSettings = onSaveSettings,
                         )
                     }
                 }

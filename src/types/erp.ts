@@ -255,7 +255,8 @@ export interface SchoolSettings {
   showTopperBanner?: boolean;
   featuredTopperStudentId?: string;
   libraryCountDisplay?: string;
-  // Optional Coaching institute mode & separate ID sequence
+  // Optional school structure & coaching customization (per-school multi-tenant settings)
+  sectionsEnabled?: boolean;
   hasCoaching?: boolean;
   coachingIdPrefix?: string;
   coachingIdNextSeq?: number;

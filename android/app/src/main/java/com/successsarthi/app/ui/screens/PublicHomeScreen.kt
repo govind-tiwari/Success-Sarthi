@@ -303,6 +303,7 @@ fun PublicHomeScreen(
                         TopperShowcaseBanner(
                             toppers = state.publicToppers,
                             academicSession = state.publicSettings.academicSession ?: "2026–27",
+                            sectionsEnabled = state.publicSettings.sectionsEnabled != false,
                         )
                     }
                 }

@@ -594,29 +594,27 @@ export function resolveNoticeRecipients(params: {
     return recipients;
   }
 
-  // audience === 'section' (supports "Class 10-A", "10-A", or just "A")
+  // audience === 'section' (supports "Class 10-A", "10-A", "A", or legacy class-only "Class 10")
   const [clsPart, secPart] = target.includes('-') ? target.split('-', 2).map((x) => x.trim()) : ['', target];
   const matched = params.students.filter((s) => {
     if (s.status === 'transferred') return false;
     const sc = s.className.trim().toLowerCase();
-    const ss = s.section.trim().toLowerCase();
+    const ss = (s.section || '').trim().toLowerCase();
     if (clsPart && secPart) return sc === clsPart && ss === secPart;
-    return `${sc}-${ss}` === target || ss === target;
+    return (ss && `${sc}-${ss}` === target) || (ss && ss === target) || sc === target;
   });
   for (const st of matched) {
     recipients.push({ recipientType: 'student', recipientId: st.id, recipientRole: 'student', displayName: st.name });
   }
-  if (clsPart) {
-    recipients.push(
-      ...resolveClassTeacherRecipients({
-        className: clsPart,
-        section: secPart,
-        classes: params.classes,
-        staff: params.staff,
-        profiles: params.profiles,
-      })
-    );
-  }
+  recipients.push(
+    ...resolveClassTeacherRecipients({
+      className: clsPart || target,
+      section: clsPart ? secPart : undefined,
+      classes: params.classes,
+      staff: params.staff,
+      profiles: params.profiles,
+    })
+  );
   return recipients;
 }
 

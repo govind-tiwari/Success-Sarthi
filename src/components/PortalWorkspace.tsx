@@ -30,6 +30,7 @@ import { CloudStorageSettings } from './erp/CloudStorageSettings';
 import { PeopleClassesModule } from './erp/PeopleClassesModule';
 import { OperationsModule } from './erp/OperationsModule';
 import { LayeredSvgStudio } from './LayeredSvgStudio';
+import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
   ASSIGNABLE_ROLES,
   ROLE_LABELS,
@@ -408,7 +409,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   {myStudent.name} — Parent & Student Portal
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                  {myStudent.className}-{myStudent.section} · Login ID <span className="font-mono">{myStudent.loginId}</span> · Guardian: {myStudent.guardianName}
+                  {formatClassLabel(myStudent.className, myStudent.section, areSectionsEnabled(props.settings))} · Login ID <span className="font-mono">{myStudent.loginId}</span> · Guardian: {myStudent.guardianName}
                 </p>
               </div>
 
@@ -440,6 +441,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               <StudentMarksheetCard
                 student={myStudent}
                 schoolName={props.settings.schoolName}
+                sectionsEnabled={areSectionsEnabled(props.settings)}
                 showPrintButton
                 showAchievements
               />
@@ -570,6 +572,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <NfcAttendanceModule
               schoolId={props.settings.schoolId}
               schoolName={props.settings.schoolName}
+              sectionsEnabled={areSectionsEnabled(props.settings)}
               backendKind={props.backendKind}
               classes={props.classes}
               students={props.students}
@@ -596,6 +599,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               students={props.students}
               inventory={props.inventory}
               bills={props.bills}
+              sectionsEnabled={areSectionsEnabled(props.settings)}
               onCreateBill={props.onCreateBill}
               onMarkBillPaid={props.onMarkBillPaid}
               onReturnBill={props.onReturnBill}
@@ -608,6 +612,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <OperationsModule
               section={currentModule}
               schoolId={props.settings.schoolId}
+              sectionsEnabled={areSectionsEnabled(props.settings)}
               currentUserRole={effectiveRole}
               currentUserEmail={props.user?.email ?? undefined}
               currentUserName={props.user?.displayName ?? props.user?.email ?? undefined}

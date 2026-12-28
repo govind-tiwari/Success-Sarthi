@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { formatClassLabel } from '@/lib/erpHelpers';
 import {
   getServerSupabaseForUat,
   resolveAuthorizedUser,
@@ -59,7 +60,7 @@ export async function GET(request: Request) {
         credential: revoked ? '' : credential,
         cardStatus: revoked ? 'revoked' : credential ? 'active' : 'unassigned',
         studentName: student.name,
-        className: `${student.className}-${student.section}`,
+        className: formatClassLabel(student.className, student.section, state.sectionsEnabled),
         message: revoked
           ? 'Your NFC card has been revoked by the school admin.'
           : 'Virtual card ready for HCE emulation.',
@@ -98,7 +99,9 @@ export async function GET(request: Request) {
       credential: DEV_TEST_HCE_TOKEN,
       cardStatus: 'active',
       studentName: sampleStudent ? `${sampleStudent.name} (Test Card)` : 'PoC Test Card',
-      className: sampleStudent ? `${sampleStudent.className}-${sampleStudent.section}` : 'DEV-TEST',
+      className: sampleStudent
+        ? formatClassLabel(sampleStudent.className, sampleStudent.section, state.sectionsEnabled)
+        : 'DEV-TEST',
       message: 'Development-only HCE test credential (maps to first student in UAT).',
     });
   }

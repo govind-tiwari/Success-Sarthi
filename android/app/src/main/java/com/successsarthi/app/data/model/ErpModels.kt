@@ -270,6 +270,7 @@ data class SchoolSettings(
     val studentIdNextSeq: Int = 105,
     val studentIdPadding: Int = 3,
     val studentIdSuffix: String = "",
+    val sectionsEnabled: Boolean? = true,
     val hasCoaching: Boolean? = false,
     val coachingIdPrefix: String? = "SC-2026-",
     val coachingIdNextSeq: Int? = 1,
@@ -385,6 +386,7 @@ data class StudentPortalData(
     val authenticated: Boolean = false,
     val mustChangePassword: Boolean = false,
     val schoolName: String? = null,
+    val sectionsEnabled: Boolean? = true,
     val loginId: String? = null,
     val studentId: String? = null,
     val student: StudentRecord? = null,
@@ -511,3 +513,38 @@ data class SubmitMarksResponse(
     val createdNotices: List<NoticeRecord> = emptyList(),
     val auditEntry: AuditEntry? = null,
 )
+
+fun SchoolSettings?.areSectionsEnabled(): Boolean = this?.sectionsEnabled != false
+
+fun formatClassLabel(
+    className: String?,
+    section: String?,
+    sectionsEnabled: Boolean = true,
+): String {
+    val cleanClass = className?.trim().orEmpty()
+    val cleanSection = section?.trim().orEmpty()
+    if (cleanClass.isEmpty()) return if (sectionsEnabled) cleanSection else ""
+    if (!sectionsEnabled || cleanSection.isEmpty()) return cleanClass
+    return "$cleanClass-$cleanSection"
+}
+
+fun normalizeClassKey(
+    className: String?,
+    section: String?,
+    sectionsEnabled: Boolean = true,
+): String = formatClassLabel(className, section, sectionsEnabled).lowercase()
+
+fun splitClassTag(tag: String?, sectionsEnabled: Boolean = true): Pair<String, String> {
+    val raw = tag?.trim().orEmpty()
+    if (raw.isEmpty()) return "" to ""
+    val idx = raw.lastIndexOf('-')
+    if (!sectionsEnabled) {
+        if (idx > 0 && raw.length - idx - 1 <= 2 && raw.substring(idx + 1).trim().all { it.isLetterOrDigit() }) {
+            return raw.substring(0, idx).trim() to ""
+        }
+        return raw to ""
+    }
+    if (idx <= 0) return raw to ""
+    return raw.substring(0, idx).trim() to raw.substring(idx + 1).trim()
+}
+

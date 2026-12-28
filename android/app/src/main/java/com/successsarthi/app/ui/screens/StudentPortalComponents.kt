@@ -215,10 +215,15 @@ fun buildStudentDailyAttendanceRows(
         }
 }
 
-fun noticeAudienceLabel(notice: NoticeRecord): String = when (notice.audience.lowercase(Locale.US)) {
+fun noticeAudienceLabel(notice: NoticeRecord, sectionsEnabled: Boolean = true): String = when (notice.audience.lowercase(Locale.US)) {
     "everyone" -> "All Students"
     "class" -> "Class ${notice.targetValue}".trim()
-    "section" -> "Section ${notice.targetValue}".trim()
+    "section" -> {
+        val label = if (!sectionsEnabled) {
+            com.successsarthi.app.data.model.splitClassTag(notice.targetValue, false).first
+        } else notice.targetValue
+        (if (sectionsEnabled) "Section " else "Class ") + label.trim()
+    }
     else -> "Personal Notice"
 }
 
@@ -241,6 +246,7 @@ fun StudentMarksheetCard(
     student: StudentRecord,
     schoolName: String,
     showAchievements: Boolean = true,
+    sectionsEnabled: Boolean = true,
 ) {
     val summary = summarizeMarksheet(student.marks)
 
@@ -271,7 +277,7 @@ fun StudentMarksheetCard(
                                 color = Color.White,
                             )
                             Text(
-                                text = "Class ${student.className}-${student.section} · Roll #${student.rollNo}",
+                                text = "Class ${com.successsarthi.app.data.model.formatClassLabel(student.className, student.section, sectionsEnabled)} · Roll #${student.rollNo}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.8f),
                             )
@@ -580,7 +586,7 @@ fun AttendanceHistoryCard(evt: AttendanceEvent) {
 }
 
 @Composable
-fun StudentNoticeCard(notice: NoticeRecord) {
+fun StudentNoticeCard(notice: NoticeRecord, sectionsEnabled: Boolean = true) {
     Surface(
         color = SarthiColors.SurfaceWhite,
         shape = MaterialTheme.shapes.medium,
@@ -598,7 +604,7 @@ fun StudentNoticeCard(notice: NoticeRecord) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(noticeAudienceLabel(notice), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
+                    StatusPill(noticeAudienceLabel(notice, sectionsEnabled), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
                     StatusPill(
                         notice.status.replaceFirstChar { it.uppercase(Locale.US) },
                         SarthiColors.SurfaceSubtle,

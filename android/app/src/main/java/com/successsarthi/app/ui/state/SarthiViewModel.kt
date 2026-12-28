@@ -30,6 +30,9 @@ import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksRequest
+import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.splitClassTag
 import com.successsarthi.app.data.session.StoredStaffSession
 import com.successsarthi.app.data.session.StoredStudentSession
 import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
@@ -756,7 +759,13 @@ class SarthiViewModel(
                     studentPhotoUrl = result.studentPhotoUrl ?: matchedStudent?.photoUrl,
                     studentName = result.studentName ?: matchedStudent?.name,
                     studentLoginId = result.studentLoginId ?: matchedStudent?.loginId,
-                    className = result.className ?: matchedStudent?.let { "${it.className}-${it.section}" },
+                    className = result.className ?: matchedStudent?.let {
+                        formatClassLabel(
+                            it.className,
+                            it.section,
+                            current.erpSnapshot?.settings.areSectionsEnabled(),
+                        )
+                    },
                 )
                 val updatedSnapshot = if (enrichedResult.outcome == AttendanceOutcome.MARKED && current.erpSnapshot != null) {
                     val eventType = if (enrichedResult.attendanceStatus.equals("TAP_OUT", ignoreCase = true)) "tap_out" else "tap_in"
@@ -1001,7 +1010,7 @@ class SarthiViewModel(
                     loginId = studentId,
                     name = name.trim(),
                     className = className.trim().ifBlank { "Grade 1" },
-                    section = section.trim().ifBlank { "A" },
+                    section = if (snapshot.settings.areSectionsEnabled()) section.trim().ifBlank { "A" } else "",
                     rollNo = resolvedRollNo,
                     enrollmentType = resolvedStream,
                     dateOfBirth = dateOfBirth.trim().ifBlank { null },
@@ -1121,14 +1130,20 @@ class SarthiViewModel(
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("class_save")) return
-        if (schoolClass.name.isBlank() || schoolClass.section.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Class name and section are required.") }
+        val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+        if (schoolClass.name.isBlank() || (sectionsEnabled && schoolClass.section.isBlank())) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = if (sectionsEnabled) "Class name and section are required." else "Class name is required."
+                )
+            }
             onResult(false)
             return
         }
         val record = schoolClass.copy(
             id = schoolClass.id.ifBlank { "cls_${System.currentTimeMillis()}" },
             schoolId = _uiState.value.envConfig.schoolId,
+            section = if (sectionsEnabled) schoolClass.section.trim() else schoolClass.section.trim(),
         )
         viewModelScope.launch {
             setBusy("class_save", true)
@@ -1143,7 +1158,7 @@ class SarthiViewModel(
                     }
                     it.copy(
                         erpSnapshot = currentSnapshot.copy(classes = updatedList),
-                        statusMessage = "Saved class ${record.name}-${record.section}.",
+                        statusMessage = "Saved class ${com.successsarthi.app.data.model.formatClassLabel(record.name, record.section, sectionsEnabled)}.",
                         errorMessage = null,
                     )
                 }
@@ -1369,7 +1384,11 @@ class SarthiViewModel(
             billNumber = "INV-${today.replace("-", "")}-${(snapshot.bills.size + 1).toString().padStart(3, '0')}",
             studentId = student.id,
             studentName = student.name,
-            className = "${student.className}-${student.section}",
+            className = com.successsarthi.app.data.model.formatClassLabel(
+                student.className,
+                student.section,
+                snapshot.settings.areSectionsEnabled(),
+            ),
             items = listOf(BillLineItem(label = label.trim(), qty = 1, price = amount)),
             subtotal = amount,
             total = amount,
@@ -1416,11 +1435,16 @@ class SarthiViewModel(
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-        val recipientCount = when (audience) {
+        val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+        val effectiveAudience = if (!sectionsEnabled && audience == "section") "class" else audience
+        val recipientCount = when (effectiveAudience) {
             "everyone" -> snapshot.students.size
-            "class" -> snapshot.students.count { it.className.equals(targetValue.trim(), ignoreCase = true) }
+            "class" -> snapshot.students.count {
+                it.className.equals(targetValue.trim(), ignoreCase = true) ||
+                    (!sectionsEnabled && com.successsarthi.app.data.model.splitClassTag(targetValue, false).first.equals(it.className, ignoreCase = true))
+            }
             "section" -> snapshot.students.count {
-                "${it.className}-${it.section}".equals(targetValue.trim(), ignoreCase = true)
+                com.successsarthi.app.data.model.formatClassLabel(it.className, it.section, true).equals(targetValue.trim(), ignoreCase = true)
             }
             "student" -> 1
             else -> snapshot.students.size
@@ -1430,7 +1454,7 @@ class SarthiViewModel(
             schoolId = _uiState.value.envConfig.schoolId,
             title = title.trim(),
             body = body.trim(),
-            audience = audience,
+            audience = effectiveAudience,
             targetValue = targetValue.trim(),
             channel = "portal_push",
             scheduledAt = today,
@@ -1482,7 +1506,7 @@ class SarthiViewModel(
             id = "acd_${System.currentTimeMillis()}",
             kind = kind,
             className = className.trim().ifBlank { "Grade 5" },
-            section = section.trim().ifBlank { "A" },
+            section = if (snapshot.settings.areSectionsEnabled()) section.trim().ifBlank { "A" } else "",
             subject = subject.trim(),
             title = title.trim(),
             dateOrSlot = slot.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },

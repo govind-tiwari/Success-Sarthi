@@ -2,12 +2,13 @@
 
 import React, { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileSpreadsheet, Printer, User } from 'lucide-react';
-import { normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
+import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import { normalizeRole } from '../../lib/auth/permissions';
 import type { AttendanceEvent, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface AttendanceReportPanelProps {
   schoolName: string;
+  sectionsEnabled?: boolean;
   classes: SchoolClass[];
   students: StudentRecord[];
   staff: StaffRecord[];
@@ -84,6 +85,7 @@ function csvCell(val: string | number): string {
 
 export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   schoolName,
+  sectionsEnabled = true,
   classes,
   students,
   staff,
@@ -106,26 +108,29 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   );
 
   const allClassPairs = useMemo(() => {
-    const fromClasses = classes.map((c) => `${c.name}-${c.section}`);
-    const fromStudents = students.map((s) => `${s.className}-${s.section}`);
+    const fromClasses = classes.map((c) => formatClassLabel(c.name, c.section, sectionsEnabled));
+    const fromStudents = students.map((s) => formatClassLabel(s.className, s.section, sectionsEnabled));
     return Array.from(new Set([...fromClasses, ...fromStudents]))
       .map((x) => x.trim())
-      .filter((x) => x.length > 2 && x !== '-')
+      .filter((x) => x.length > 0 && x !== '-')
       .sort();
-  }, [classes, students]);
+  }, [classes, students, sectionsEnabled]);
 
   const teacherClassPairs = useMemo(() => {
-    const assigned = (linkedTeacher?.assignedClasses || []).map((x) => x.trim()).filter(Boolean);
+    const assigned = (linkedTeacher?.assignedClasses || [])
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .map((x) => (!sectionsEnabled && x.includes('-') ? x.slice(0, x.lastIndexOf('-')).trim() : x));
     const asClassTeacher = classes
       .filter(
         (c) =>
           (linkedTeacher && c.classTeacherId === linkedTeacher.id) ||
           (currentUserName && c.teacherName.toLowerCase() === currentUserName.toLowerCase())
       )
-      .map((c) => `${c.name}-${c.section}`);
+      .map((c) => formatClassLabel(c.name, c.section, sectionsEnabled));
     const merged = Array.from(new Set([...assigned, ...asClassTeacher])).sort();
     return merged.length > 0 ? merged : allClassPairs;
-  }, [allClassPairs, classes, linkedTeacher, currentUserName]);
+  }, [allClassPairs, classes, linkedTeacher, currentUserName, sectionsEnabled]);
 
   const selectablePairs = isTeacherOnly ? teacherClassPairs : allClassPairs;
   const [selectedScope, setSelectedScope] = useState<string>('ALL');
@@ -140,12 +145,12 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
     const active = students.filter((s) => s.status !== 'transferred');
     if (effectiveScope === 'ALL') {
       if (isTeacherOnly && selectablePairs.length > 0) {
-        return active.filter((s) => selectablePairs.includes(`${s.className}-${s.section}`));
+        return active.filter((s) => selectablePairs.includes(formatClassLabel(s.className, s.section, sectionsEnabled)));
       }
       return active;
     }
-    return active.filter((s) => `${s.className}-${s.section}` === effectiveScope);
-  }, [students, effectiveScope, isTeacherOnly, selectablePairs]);
+    return active.filter((s) => formatClassLabel(s.className, s.section, sectionsEnabled) === effectiveScope);
+  }, [students, effectiveScope, isTeacherOnly, selectablePairs, sectionsEnabled]);
 
   const scopeLabel =
     effectiveScope === 'ALL'
@@ -225,7 +230,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
           idx + 1,
           r.student.loginId,
           r.student.name,
-          `${r.student.className}-${r.student.section}`,
+          formatClassLabel(r.student.className, r.student.section, sectionsEnabled),
           r.student.rollNo,
           r.status,
           formatIstClock(r.tapInMs),
@@ -262,7 +267,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
         <td>${i + 1}</td>
         <td style="font-family:monospace">${esc(r.student.loginId)}</td>
         <td><strong>${esc(r.student.name)}</strong></td>
-        <td>${esc(`${r.student.className}-${r.student.section}`)}</td>
+        <td>${esc(formatClassLabel(r.student.className, r.student.section, sectionsEnabled))}</td>
         <td style="font-weight:700;color:${
           r.status === 'PRESENT' ? '#047857' : r.status === 'LATE' ? '#B45309' : '#B91C1C'
         }">${r.status}</td>
@@ -479,7 +484,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                     </td>
                     <td className="px-4 py-2.5 font-mono text-slate-600">{row.student.loginId}</td>
                     <td className="px-4 py-2.5 text-slate-700">
-                      {row.student.className}-{row.student.section}
+                      {formatClassLabel(row.student.className, row.student.section, sectionsEnabled)}
                     </td>
                     <td className="px-4 py-2.5">
                       <span

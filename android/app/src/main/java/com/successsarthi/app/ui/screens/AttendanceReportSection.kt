@@ -47,6 +47,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.splitClassTag
 import com.successsarthi.app.ui.components.AttendanceDailyRow
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.SarthiDropdown
@@ -81,24 +84,31 @@ fun AttendanceReportSection(
         }
     }
 
-    val allClassPairs = remember(snapshot.classes, snapshot.students) {
-        val fromClasses = snapshot.classes.map { "${it.name}-${it.section}" }
-        val fromStudents = snapshot.students.map { "${it.className}-${it.section}" }
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+
+    val allClassPairs = remember(snapshot.classes, snapshot.students, sectionsEnabled) {
+        val fromClasses = snapshot.classes.map { formatClassLabel(it.name, it.section, sectionsEnabled) }
+        val fromStudents = snapshot.students.map { formatClassLabel(it.className, it.section, sectionsEnabled) }
         (fromClasses + fromStudents)
             .map { it.trim() }
-            .filter { it.length > 2 && it != "-" }
+            .filter { it.isNotBlank() && it != "-" }
             .distinct()
             .sorted()
     }
 
-    val teacherClassPairs = remember(allClassPairs, snapshot.classes, linkedTeacher, currentUserName) {
-        val assigned = linkedTeacher?.assignedClasses.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    val teacherClassPairs = remember(allClassPairs, snapshot.classes, linkedTeacher, currentUserName, sectionsEnabled) {
+        val assigned = linkedTeacher?.assignedClasses.orEmpty()
+            .map {
+                val (c, s) = splitClassTag(it, sectionsEnabled)
+                formatClassLabel(c, s, sectionsEnabled).trim()
+            }
+            .filter { it.isNotBlank() }
         val asClassTeacher = snapshot.classes
             .filter { cls ->
                 (linkedTeacher != null && cls.classTeacherId == linkedTeacher.id) ||
                     (!currentUserName.isNullOrBlank() && cls.teacherName.equals(currentUserName, ignoreCase = true))
             }
-            .map { "${it.name}-${it.section}" }
+            .map { formatClassLabel(it.name, it.section, sectionsEnabled) }
         val combined = (assigned + asClassTeacher).distinct()
         if (combined.isNotEmpty()) combined.sorted() else allClassPairs
     }
@@ -119,13 +129,13 @@ fun AttendanceReportSection(
     var selectedDateKey by remember { mutableStateOf(todayIstDateKey()) }
     val todayKey = remember { todayIstDateKey() }
 
-    val scopedStudents = remember(snapshot.students, selectedScope, selectablePairs, isTeacherOnly) {
+    val scopedStudents = remember(snapshot.students, selectedScope, selectablePairs, isTeacherOnly, sectionsEnabled) {
         when {
             selectedScope == "ALL" && isTeacherOnly && selectablePairs.isNotEmpty() -> {
-                snapshot.students.filter { stu -> "${stu.className}-${stu.section}" in selectablePairs }
+                snapshot.students.filter { stu -> formatClassLabel(stu.className, stu.section, sectionsEnabled) in selectablePairs }
             }
             selectedScope == "ALL" -> snapshot.students
-            else -> snapshot.students.filter { stu -> "${stu.className}-${stu.section}" == selectedScope }
+            else -> snapshot.students.filter { stu -> formatClassLabel(stu.className, stu.section, sectionsEnabled) == selectedScope }
         }
     }
 
@@ -137,13 +147,14 @@ fun AttendanceReportSection(
         }
     }
 
-    val report = remember(snapshot.settings.schoolName, scopeDisplayLabel, selectedDateKey, scopedStudents, snapshot.attendance) {
+    val report = remember(snapshot.settings.schoolName, scopeDisplayLabel, selectedDateKey, scopedStudents, snapshot.attendance, sectionsEnabled) {
         buildDailyAttendanceReport(
             schoolName = snapshot.settings.schoolName,
             scopeLabel = scopeDisplayLabel,
             dateKey = selectedDateKey,
             students = scopedStudents,
             events = snapshot.attendance,
+            sectionsEnabled = sectionsEnabled,
         )
     }
 
@@ -293,7 +304,7 @@ fun AttendanceReportSection(
                     }
                     HorizontalDivider(color = SarthiColors.Border)
                     report.rows.forEachIndexed { idx, row ->
-                        StudentAttendanceReportRow(row)
+                        StudentAttendanceReportRow(row, sectionsEnabled)
                         if (idx < report.rows.lastIndex) {
                             HorizontalDivider(color = SarthiColors.Border)
                         }
@@ -336,7 +347,7 @@ private fun ReportCountTile(
 }
 
 @Composable
-private fun StudentAttendanceReportRow(row: AttendanceDailyRow) {
+private fun StudentAttendanceReportRow(row: AttendanceDailyRow, sectionsEnabled: Boolean = true) {
     val (badgeBg, badgeFg) = when (row.status) {
         "PRESENT" -> SarthiColors.SuccessBg to SarthiColors.SuccessText
         "LATE" -> SarthiColors.WarningBg to SarthiColors.WarningText
@@ -374,7 +385,7 @@ private fun StudentAttendanceReportRow(row: AttendanceDailyRow) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${row.student.loginId} · ${row.student.className}-${row.student.section}",
+                text = "${row.student.loginId} · ${formatClassLabel(row.student.className, row.student.section, sectionsEnabled)}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                 color = SarthiColors.InkSubtle,
                 maxLines = 1,

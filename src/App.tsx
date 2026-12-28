@@ -30,7 +30,7 @@ import {
   upsertErpRecord,
   upsertErpRecords,
 } from './lib/db/provider';
-import { computeToppers, downloadJsonFile } from './lib/erpHelpers';
+import { areSectionsEnabled, computeToppers, downloadJsonFile, formatClassLabel } from './lib/erpHelpers';
 import {
   INITIAL_ACADEMICS,
   INITIAL_ADMISSIONS,
@@ -74,6 +74,7 @@ interface StudentAuthSession {
   source: 'server' | 'local';
   remoteData?: {
     student: StudentRecord;
+    sectionsEnabled?: boolean;
     attendance: AttendanceEvent[];
     bills: FeeBill[];
     notices: NoticeRecord[];
@@ -363,6 +364,7 @@ export default function App() {
       notices?: NoticeRecord[];
       academics?: AcademicItem[];
       holidays?: HolidayEvent[];
+      sectionsEnabled?: boolean;
     } | null;
     if (res.ok && data?.authenticated && !data.mustChangePassword && data.student) {
       setStudentSession({
@@ -372,6 +374,7 @@ export default function App() {
         source: 'server',
         remoteData: {
           student: data.student,
+          sectionsEnabled: data.sectionsEnabled,
           attendance: data.attendance ?? [],
           bills: data.bills ?? [],
           notices: data.notices ?? [],
@@ -640,7 +643,7 @@ export default function App() {
 
   // Bi-directional helper to keep teacher.assignedClasses aligned when class teacher changes
   const syncTeacherClassLink = (cls: SchoolClass) => {
-    const classTag = `${cls.name}-${cls.section}`;
+    const classTag = formatClassLabel(cls.name, cls.section, areSectionsEnabled(settings));
     setStaff((prev) => {
       const updatedStaff = prev.map((st) => {
         const isPrimary = cls.classTeacherId ? st.id === cls.classTeacherId : st.name === cls.teacherName;
@@ -754,7 +757,7 @@ export default function App() {
       loginId: allocatedId,
       name: adm.applicantName,
       className: adm.targetClass,
-      section: clsMatch?.section || 'A',
+      section: areSectionsEnabled(settings) ? (clsMatch?.section || 'A') : '',
       rollNo: String(classCount + 1).padStart(2, '0'),
       cardCode: `NTAG-NEW-${Math.floor(1000 + Math.random() * 8999)}`,
       guardianName: adm.guardianName,
@@ -837,8 +840,9 @@ export default function App() {
       computeToppers(students, {
         featuredTopperStudentId: settings.featuredTopperStudentId || undefined,
         publicOnly: true,
+        sectionsEnabled: areSectionsEnabled(settings),
       }),
-    [students, settings.featuredTopperStudentId]
+    [students, settings.featuredTopperStudentId, settings.sectionsEnabled]
   );
 
   const effectiveToppers =
@@ -898,6 +902,7 @@ export default function App() {
           <StudentPortalView
             schoolId={settings.schoolId}
             schoolName={settings.schoolName}
+            sectionsEnabled={studentSession.remoteData?.sectionsEnabled ?? areSectionsEnabled(settings)}
             student={activeStudentRecord}
             attendance={studentSession.remoteData?.attendance ?? attendanceEvents}
             bills={studentSession.remoteData?.bills ?? bills}
@@ -992,12 +997,12 @@ export default function App() {
           classes={classes}
           onAddClass={(cls) => {
             setClasses((prev) => [...prev, cls]);
-            persistOne('classes', cls, `${cls.name}-${cls.section}`);
+            persistOne('classes', cls, formatClassLabel(cls.name, cls.section, areSectionsEnabled(settings)));
             syncTeacherClassLink(cls);
           }}
           onUpdateClass={(cls) => {
             setClasses((prev) => prev.map((c) => (c.id === cls.id ? cls : c)));
-            persistOne('classes', cls, `${cls.name}-${cls.section}`);
+            persistOne('classes', cls, formatClassLabel(cls.name, cls.section, areSectionsEnabled(settings)));
             syncTeacherClassLink(cls);
           }}
           onDeleteClass={(id) => {

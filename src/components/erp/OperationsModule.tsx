@@ -3,7 +3,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Bell, BookOpen, Calendar, Edit3, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
-import { DEFAULT_EXAMS, DEFAULT_SUBJECTS, calculateGrade } from '../../lib/erpHelpers';
+import {
+  DEFAULT_EXAMS,
+  DEFAULT_SUBJECTS,
+  calculateGrade,
+  formatClassLabel,
+  splitClassTag,
+} from '../../lib/erpHelpers';
 import {
   ASSIGNABLE_ROLES,
   ROLE_LABELS,
@@ -31,6 +37,7 @@ import type {
 interface Props {
   section: 'academics' | 'notices' | 'operations' | 'audit';
   schoolId?: string;
+  sectionsEnabled?: boolean;
   currentUserRole?: UserRole | null;
   currentUserEmail?: string;
   currentUserName?: string;
@@ -67,6 +74,7 @@ interface Props {
 export const OperationsModule: React.FC<Props> = ({
   section,
   schoolId = 'success-sarthi',
+  sectionsEnabled = true,
   currentUserRole = null,
   currentUserEmail,
   currentUserName,
@@ -114,7 +122,7 @@ export const OperationsModule: React.FC<Props> = ({
   const [mkExam, setMkExam] = useState<string>(DEFAULT_EXAMS[0]);
   const [mkCustomExam, setMkCustomExam] = useState('');
   const [mkClassTag, setMkClassTag] = useState(
-    classes[0] ? `${classes[0].name}-${classes[0].section}` : 'Grade 5-A'
+    classes[0] ? formatClassLabel(classes[0].name, classes[0].section, sectionsEnabled) : (sectionsEnabled ? 'Grade 5-A' : 'Grade 5')
   );
   const [mkSubject, setMkSubject] = useState<string>(DEFAULT_SUBJECTS[0]);
   const [mkMaxScore, setMkMaxScore] = useState('100');
@@ -129,7 +137,7 @@ export const OperationsModule: React.FC<Props> = ({
   const [ntAudience, setNtAudience] = useState<NoticeRecord['audience']>('everyone');
   const [ntTargetClass, setNtTargetClass] = useState(classes[0]?.name || 'Grade 5');
   const [ntTargetSection, setNtTargetSection] = useState(
-    classes[0] ? `${classes[0].name}-${classes[0].section}` : 'Grade 5-A'
+    classes[0] ? formatClassLabel(classes[0].name, classes[0].section, sectionsEnabled) : (sectionsEnabled ? 'Grade 5-A' : 'Grade 5')
   );
   const [ntTargetStudentClassFilter, setNtTargetStudentClassFilter] = useState('all');
   const [ntTargetStudentId, setNtTargetStudentId] = useState(students[0]?.id || '');
@@ -179,13 +187,20 @@ export const OperationsModule: React.FC<Props> = ({
   }, [staff, currentUserEmail, currentUserName]);
 
   const classTagOptions = useMemo(() => {
-    const all = classes.map((c) => `${c.name}-${c.section}`);
-    const fallback = all.length > 0 ? all : Array.from(new Set(students.map((s) => `${s.className}-${s.section}`)));
+    const all = Array.from(new Set(classes.map((c) => formatClassLabel(c.name, c.section, sectionsEnabled)))).filter(Boolean);
+    const fallback =
+      all.length > 0
+        ? all
+        : Array.from(new Set(students.map((s) => formatClassLabel(s.className, s.section, sectionsEnabled)))).filter(Boolean);
     if (!canViewAdminData && linkedStaff?.assignedClasses?.length) {
-      return fallback.filter((tag) => linkedStaff.assignedClasses.includes(tag));
+      const normalizedAssigned = linkedStaff.assignedClasses.map((tag) => {
+        const parsed = splitClassTag(tag, sectionsEnabled);
+        return formatClassLabel(parsed.className, parsed.section, sectionsEnabled);
+      });
+      return fallback.filter((tag) => normalizedAssigned.includes(tag));
     }
     return fallback;
-  }, [classes, students, canViewAdminData, linkedStaff]);
+  }, [classes, students, canViewAdminData, linkedStaff, sectionsEnabled]);
 
   const uniqueClassNames = useMemo(() => {
     const fromClasses = classes.map((c) => c.name);
@@ -303,12 +318,15 @@ export const OperationsModule: React.FC<Props> = ({
   if (section === 'academics') {
     const activeMkClassTag = classTagOptions.includes(mkClassTag) ? mkClassTag : (classTagOptions[0] || mkClassTag);
     const activeMkSubject = subjectOptions.includes(mkSubject) ? mkSubject : (subjectOptions[0] || mkSubject);
-    const [mkClsName, mkClsSec] = activeMkClassTag.includes('-')
-      ? activeMkClassTag.split(/-(?=[^-]+$)/)
-      : [activeMkClassTag, 'A'];
-    const matchedClassObj = classes.find((c) => c.name === mkClsName && c.section === mkClsSec);
+    const parsedMk = splitClassTag(activeMkClassTag, sectionsEnabled);
+    const mkClsName = parsedMk.className;
+    const mkClsSec = sectionsEnabled ? parsedMk.section : '';
+    const mkClassLabel = formatClassLabel(mkClsName, mkClsSec, sectionsEnabled);
+    const matchedClassObj = classes.find(
+      (c) => c.name === mkClsName && (!sectionsEnabled || c.section === mkClsSec)
+    );
     const classStudents = students.filter(
-      (s) => s.className === mkClsName && s.section === mkClsSec
+      (s) => s.className === mkClsName && (!sectionsEnabled || s.section === mkClsSec)
     );
     const effectiveExamName = mkExam === '__custom__' ? mkCustomExam.trim() || 'Class Test' : mkExam;
     const examOptions = Array.from(
@@ -321,7 +339,7 @@ export const OperationsModule: React.FC<Props> = ({
     const handleSubmitMarks = async (e: React.FormEvent) => {
       e.preventDefault();
       if (classStudents.length === 0) {
-        setFeedback('No students found in the selected class-section.');
+        setFeedback(`No students found in ${mkClassLabel}.`);
         return;
       }
       const maxScoreNum = Math.max(1, Number(mkMaxScore) || 100);
@@ -436,7 +454,7 @@ export const OperationsModule: React.FC<Props> = ({
           onAddAudit(
             'SUBMIT_EXAM_MARKS',
             'marks',
-            `${mkClsName}-${mkClsSec}:${activeMkSubject}`,
+            mkClassLabel + `:${activeMkSubject}`,
             `Published ${effectiveExamName} marks for ${updatedStudents.length} student(s)`
           );
           setMkScores({});
@@ -526,7 +544,9 @@ export const OperationsModule: React.FC<Props> = ({
                 )}
               </div>
               <div>
-                <label className="block font-medium text-slate-600 mb-1">Class & Section</label>
+                <label className="block font-medium text-slate-600 mb-1">
+                  {sectionsEnabled ? 'Class & Section' : 'Class'}
+                </label>
                 <select
                   value={activeMkClassTag}
                   onChange={(e) => setMkClassTag(e.target.value)}
@@ -674,7 +694,7 @@ export const OperationsModule: React.FC<Props> = ({
                 id: `ac-${Date.now()}`,
                 kind: acKind,
                 className: acClass,
-                section: acSection || 'A',
+                section: sectionsEnabled ? (acSection || 'A') : '',
                 subject: acSubject.trim() || 'General',
                 title: acTitle.trim(),
                 dateOrSlot: acSlot.trim() || 'Scheduled',
@@ -682,13 +702,13 @@ export const OperationsModule: React.FC<Props> = ({
                 published: true,
               };
               onAddAcademic(item);
-              onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${item.className}-${item.section})`);
+              onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${formatClassLabel(item.className, item.section, sectionsEnabled)})`);
               setAcTitle('');
               setFeedback(`Published ${item.kind} item.`);
             }}
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
           >
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
+            <div className={`grid grid-cols-2 gap-3 ${sectionsEnabled ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}>
               <select value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 <option value="homework">Homework</option>
                 <option value="timetable">Timetable</option>
@@ -699,11 +719,13 @@ export const OperationsModule: React.FC<Props> = ({
                   <option key={name} value={name}>{name}</option>
                 ))}
               </select>
-              <select value={acSection} onChange={(e) => setAcSection(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
-                {Array.from(new Set([...classes.filter((c) => c.name === acClass).map((c) => c.section), 'A', 'B', 'C', 'D'])).map((sec) => (
-                  <option key={sec} value={sec}>Sec {sec}</option>
-                ))}
-              </select>
+              {sectionsEnabled && (
+                <select value={acSection} onChange={(e) => setAcSection(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                  {Array.from(new Set([...classes.filter((c) => c.name === acClass).map((c) => c.section).filter(Boolean), 'A', 'B', 'C', 'D'])).map((sec) => (
+                    <option key={sec} value={sec}>Sec {sec}</option>
+                  ))}
+                </select>
+              )}
               <select value={acSubject} onChange={(e) => setAcSubject(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 {subjectOptions.map((sub) => (
                   <option key={sub} value={sub}>{sub}</option>
@@ -732,7 +754,7 @@ export const OperationsModule: React.FC<Props> = ({
               <div key={ac.id} className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs">
                 <div>
                   <p className="text-slate-500 capitalize">
-                    {ac.kind} · {ac.className}-{ac.section} · {ac.subject}
+                    {ac.kind} · {formatClassLabel(ac.className, ac.section, sectionsEnabled)} · {ac.subject}
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-[#0F2942]">{ac.title}</p>
                   <p className="text-slate-500">{ac.dateOrSlot} · {ac.teacherName}</p>
@@ -790,7 +812,9 @@ export const OperationsModule: React.FC<Props> = ({
               <input value={editingAc.title} onChange={(e) => setEditingAc({ ...editingAc, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <div className="grid grid-cols-2 gap-2">
                 <input value={editingAc.className} onChange={(e) => setEditingAc({ ...editingAc, className: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
-                <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                {sectionsEnabled && (
+                  <input value={editingAc.section} onChange={(e) => setEditingAc({ ...editingAc, section: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
+                )}
                 <input value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
                 <input value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
               </div>
@@ -820,10 +844,16 @@ export const OperationsModule: React.FC<Props> = ({
 
   if (section === 'notices') {
     const pendingStudents = students.filter((s) => s.feeDue > 0);
+    const effectiveNtAudience: NoticeRecord['audience'] =
+      !sectionsEnabled && ntAudience === 'section' ? 'class' : ntAudience;
     const filteredTargetStudents =
       ntTargetStudentClassFilter === 'all'
         ? students
-        : students.filter((s) => `${s.className}-${s.section}` === ntTargetStudentClassFilter || s.className === ntTargetStudentClassFilter);
+        : students.filter(
+            (s) =>
+              formatClassLabel(s.className, s.section, sectionsEnabled) === ntTargetStudentClassFilter ||
+              s.className === ntTargetStudentClassFilter
+          );
     const selectedTargetStudent =
       filteredTargetStudents.find((s) => s.id === ntTargetStudentId) ||
       filteredTargetStudents[0] ||
@@ -835,7 +865,9 @@ export const OperationsModule: React.FC<Props> = ({
           <div>
             <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Notices, Reminders & WhatsApp</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Publish notices to everyone, a specific class/section, or directly to an individual student.
+              {sectionsEnabled
+                ? 'Publish notices to everyone, a specific class/section, or directly to an individual student.'
+                : 'Publish notices to everyone, a specific class, or directly to an individual student.'}
             </p>
           </div>
           <button
@@ -873,13 +905,13 @@ export const OperationsModule: React.FC<Props> = ({
             if (!ntTitle.trim() || !ntBody.trim()) return;
             let resolvedTarget = 'All Families';
             let recipientCount = students.length;
-            if (ntAudience === 'class') {
+            if (effectiveNtAudience === 'class') {
               resolvedTarget = ntTargetClass;
               recipientCount = students.filter((s) => s.className === ntTargetClass).length;
-            } else if (ntAudience === 'section') {
+            } else if (effectiveNtAudience === 'section') {
               resolvedTarget = ntTargetSection;
-              recipientCount = students.filter((s) => `${s.className}-${s.section}` === ntTargetSection).length;
-            } else if (ntAudience === 'student') {
+              recipientCount = students.filter((s) => formatClassLabel(s.className, s.section, sectionsEnabled) === ntTargetSection).length;
+            } else if (effectiveNtAudience === 'student') {
               if (!selectedTargetStudent) {
                 setFeedback('Select a student to send a student-specific notice.');
                 return;
@@ -892,7 +924,7 @@ export const OperationsModule: React.FC<Props> = ({
               schoolId,
               title: ntTitle.trim(),
               body: ntBody.trim(),
-              audience: ntAudience,
+              audience: effectiveNtAudience,
               targetValue: resolvedTarget,
               channel: ntChannel,
               templateName: 'school_notice_v1',
@@ -913,10 +945,10 @@ export const OperationsModule: React.FC<Props> = ({
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
             <input required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <select value={ntAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
+            <select value={effectiveNtAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="everyone">Everyone (Whole School)</option>
               <option value="class">Specific Class</option>
-              <option value="section">Specific Class-Section</option>
+              {sectionsEnabled && <option value="section">Specific Class-Section</option>}
               <option value="student">Single Student (Direct)</option>
             </select>
             <select value={ntChannel} onChange={(e) => setNtChannel(e.target.value as NoticeRecord['channel'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
@@ -930,7 +962,7 @@ export const OperationsModule: React.FC<Props> = ({
             </select>
           </div>
 
-          {ntAudience === 'class' && (
+          {effectiveNtAudience === 'class' && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
               <div>
                 <label className="block font-medium text-slate-600 mb-1">Select Target Class</label>
@@ -961,7 +993,7 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
           )}
 
-          {ntAudience === 'section' && (
+          {sectionsEnabled && effectiveNtAudience === 'section' && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
               <div>
                 <label className="block font-medium text-slate-600 mb-1">Select Target Class-Section</label>
@@ -971,7 +1003,7 @@ export const OperationsModule: React.FC<Props> = ({
                   className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                 >
                   {classes.map((c) => {
-                    const tag = `${c.name}-${c.section}`;
+                    const tag = formatClassLabel(c.name, c.section, sectionsEnabled);
                     const isMine =
                       linkedStaff &&
                       (c.classTeacherId === linkedStaff.id || c.teacherName === linkedStaff.name);
@@ -984,12 +1016,12 @@ export const OperationsModule: React.FC<Props> = ({
                 </select>
               </div>
               <div className="flex items-end text-slate-600 pb-1">
-                Recipients: <strong className="ml-1">{students.filter((s) => `${s.className}-${s.section}` === ntTargetSection).length} student(s)</strong>
+                Recipients: <strong className="ml-1">{students.filter((s) => formatClassLabel(s.className, s.section, sectionsEnabled) === ntTargetSection).length} student(s)</strong>
               </div>
             </div>
           )}
 
-          {ntAudience === 'student' && (
+          {effectiveNtAudience === 'student' && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
               <div>
                 <label className="block font-medium text-slate-600 mb-1">Filter by Class (optional)</label>
@@ -999,9 +1031,9 @@ export const OperationsModule: React.FC<Props> = ({
                   className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                 >
                   <option value="all">All Classes</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={`${c.name}-${c.section}`}>
-                      {c.name}-{c.section}
+                  {classTagOptions.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
                     </option>
                   ))}
                 </select>
@@ -1015,7 +1047,7 @@ export const OperationsModule: React.FC<Props> = ({
                 >
                   {filteredTargetStudents.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.name} · {s.loginId} ({s.className}-{s.section})
+                      {s.name} · {s.loginId} ({formatClassLabel(s.className, s.section, sectionsEnabled)})
                     </option>
                   ))}
                 </select>

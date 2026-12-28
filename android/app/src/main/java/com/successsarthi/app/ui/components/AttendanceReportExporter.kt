@@ -9,6 +9,7 @@ import android.graphics.pdf.PdfDocument
 import androidx.core.content.FileProvider
 import com.successsarthi.app.data.model.AttendanceEvent
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.nfc.protocol.ApduProtocol
 import java.io.File
 import java.io.FileOutputStream
@@ -35,6 +36,7 @@ data class AttendanceReportSnapshot(
     val lateCount: Int,
     val absentCount: Int,
     val attendancePct: Int,
+    val sectionsEnabled: Boolean = true,
 )
 
 private val IST_TZ: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")
@@ -95,6 +97,7 @@ fun buildDailyAttendanceReport(
     dateKey: String,
     students: List<StudentRecord>,
     events: List<AttendanceEvent>,
+    sectionsEnabled: Boolean = true,
 ): AttendanceReportSnapshot {
     val dayEvents = events.filter { evt ->
         evt.dateKey == dateKey &&
@@ -107,7 +110,7 @@ fun buildDailyAttendanceReport(
 
     val rows = students
         .filter { it.status != "transferred" }
-        .sortedWith(compareBy({ it.className }, { it.section }, { it.rollNo.padStart(5, '0') }, { it.name }))
+        .sortedWith(compareBy({ it.className }, { if (sectionsEnabled) it.section else "" }, { it.rollNo.padStart(5, '0') }, { it.name }))
         .map { student ->
             val stuEvents = dayEvents.filter { matchesStudentAttendanceEvent(student, it) }
             val tapIns = stuEvents
@@ -148,6 +151,7 @@ fun buildDailyAttendanceReport(
         lateCount = late,
         absentCount = absent,
         attendancePct = pct,
+        sectionsEnabled = sectionsEnabled,
     )
 }
 
@@ -189,7 +193,7 @@ fun exportAttendanceCsv(context: Context, report: AttendanceReportSnapshot): Fil
                 (idx + 1).toString(),
                 s.loginId,
                 s.name,
-                "${s.className}-${s.section}",
+                formatClassLabel(s.className, s.section, report.sectionsEnabled),
                 s.rollNo,
                 row.status,
                 formatIstClockShort(row.tapInMs),
@@ -306,7 +310,7 @@ fun exportAttendancePdf(context: Context, report: AttendanceReportSnapshot): Fil
         canvas.drawText((idx + 1).toString(), colX[0] + 4f, textY, cellPaint)
         canvas.drawText(row.student.loginId.take(15), colX[1] + 4f, textY, cellPaint)
         canvas.drawText(nameClipped, colX[2] + 4f, textY, cellPaint)
-        canvas.drawText("${row.student.className}-${row.student.section}".take(10), colX[3] + 4f, textY, cellPaint)
+        canvas.drawText(formatClassLabel(row.student.className, row.student.section, report.sectionsEnabled).take(10), colX[3] + 4f, textY, cellPaint)
 
         statusPaint.color = when (row.status) {
             "PRESENT" -> Color.parseColor("#047857")

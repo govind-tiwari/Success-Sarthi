@@ -2,12 +2,14 @@
 
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { formatClassLabel } from '../../lib/erpHelpers';
 import type { FeeBill, InventoryItem, StudentRecord } from '../../types/erp';
 
 interface Props {
   students: StudentRecord[];
   inventory: InventoryItem[];
   bills: FeeBill[];
+  sectionsEnabled?: boolean;
   onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
   onMarkBillPaid: (billId: string) => void;
   onReturnBill: (billId: string, reason: string) => void;
@@ -19,6 +21,7 @@ export const BillingCounterModule: React.FC<Props> = ({
   students,
   inventory,
   bills,
+  sectionsEnabled = true,
   onCreateBill,
   onMarkBillPaid,
   onReturnBill,
@@ -55,7 +58,7 @@ export const BillingCounterModule: React.FC<Props> = ({
     const lines: { label: string; qty: number; price: number; sku?: string }[] = [];
     if (includeTuition && matchedStudent) {
       lines.push({
-        label: `School Fee Due (${matchedStudent.className}-${matchedStudent.section})`,
+        label: `School Fee Due (${formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled)})`,
         qty: 1,
         price: matchedStudent.feeDue > 0 ? matchedStudent.feeDue : 3200,
       });
@@ -121,7 +124,7 @@ export const BillingCounterModule: React.FC<Props> = ({
         billNumber,
         studentId: matchedStudent.id,
         studentName: matchedStudent.name,
-        className: `${matchedStudent.className}-${matchedStudent.section}`,
+        className: formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled),
         items: cartItems,
         subtotal,
         discount: Number(discount || 0),
@@ -266,7 +269,8 @@ export const BillingCounterModule: React.FC<Props> = ({
             <div>
               <label className="block text-xs font-medium text-slate-700">Matched Student</label>
               <div className="mt-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                <span className="font-semibold text-slate-900">{matchedStudent?.name}</span> · {matchedStudent?.className}-{matchedStudent?.section}
+                <span className="font-semibold text-slate-900">{matchedStudent?.name}</span> ·{' '}
+                {matchedStudent ? formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled) : ''}
               </div>
             </div>
           </div>

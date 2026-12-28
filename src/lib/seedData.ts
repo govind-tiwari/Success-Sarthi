@@ -45,6 +45,7 @@ export const INITIAL_SETTINGS: SchoolSettings = {
   showTopperBanner: true,
   featuredTopperStudentId: '',
   libraryCountDisplay: '6,400+',
+  sectionsEnabled: true,
   hasCoaching: false,
   coachingIdPrefix: 'SC-2026-',
   coachingIdNextSeq: 1,

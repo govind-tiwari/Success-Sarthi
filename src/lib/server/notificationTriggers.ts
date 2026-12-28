@@ -1,5 +1,6 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { formatClassLabel } from '@/lib/erpHelpers';
 import {
   getActiveStaffProfilesByRoles,
   resolveClassTeacherRecipients,
@@ -226,13 +227,14 @@ export async function notifyMarksPublished(
       ...classTeachers,
       ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
     ];
+    const classLabel = formatClassLabel(params.className, params.section, Boolean(params.section));
     await dispatchBusinessNotification(supabase, {
       schoolId: params.schoolId,
       eventType: 'marks.published_class_teacher',
-      entityId: `${params.examName}:${params.className}-${params.section}:${params.subject}`,
+      entityId: `${params.examName}:${classLabel}:${params.subject}`,
       bucket,
-      title: `Marks Submitted: ${params.subject} (${params.className}-${params.section})`,
-      body: `${params.teacherActorName} submitted ${params.examName} marks for ${params.studentResults.length} student(s) in ${params.className}-${params.section}.`,
+      title: `Marks Submitted: ${params.subject} (${classLabel})`,
+      body: `${params.teacherActorName} submitted ${params.examName} marks for ${params.studentResults.length} student(s) in ${classLabel}.`,
       recipients,
       actorId: params.teacherActorId,
       actorName: params.teacherActorName,
@@ -500,13 +502,14 @@ export async function notifyErpCollectionMutation(
         })
       );
       const kindLabel = item.kind === 'homework' ? 'Homework' : item.kind === 'exam' ? 'Exam Schedule' : 'Timetable';
+      const itemClassLabel = formatClassLabel(item.className, item.section, Boolean(item.section));
       await dispatchBusinessNotification(supabase, {
         schoolId,
         eventType: 'academics.published',
         entityId: item.id,
         bucket: prev ? nowBucket : undefined,
         title: `New ${kindLabel}: ${item.subject}`,
-        body: `${item.title} (${item.className}-${item.section}) — ${item.dateOrSlot}.`,
+        body: `${item.title} (${itemClassLabel}) — ${item.dateOrSlot}.`,
         recipients,
         actorId,
         actorName: item.teacherName || actorName,
@@ -578,17 +581,18 @@ export async function notifyErpCollectionMutation(
             profiles: dir.profiles,
           }),
         ];
+        const studentClassLabel = formatClassLabel(student.className, student.section, Boolean(student.section));
         await dispatchBusinessNotification(supabase, {
           schoolId,
           eventType: 'students.enrolled',
           entityId: student.id,
           title: `Student Enrolled: ${student.name}`,
-          body: `${student.name} (${student.loginId || student.id}) joined Class ${student.className}-${student.section}.`,
+          body: `${student.name} (${student.loginId || student.id}) joined Class ${studentClassLabel}.`,
           recipients,
           actorId,
           actorName,
           actionRoute: 'people',
-          data: { studentId: student.id, className: `${student.className}-${student.section}` },
+          data: { studentId: student.id, className: studentClassLabel },
         });
       } else if (prev.cardStatus !== 'revoked' && student.cardStatus === 'revoked') {
         const recipients: NotificationRecipient[] = [
@@ -644,17 +648,18 @@ export async function notifyErpCollectionMutation(
         staff: dir.staff,
         profiles: dir.profiles,
       });
+      const clsLabel = formatClassLabel(cls.name, cls.section, Boolean(cls.section));
       await dispatchBusinessNotification(supabase, {
         schoolId,
         eventType: 'classes.teacher_assigned',
         entityId: `${cls.id}:${cls.classTeacherId || cls.teacherName}`,
-        title: `Class Teacher Assigned: ${cls.name}-${cls.section}`,
-        body: `${cls.teacherName} is assigned as Class Teacher for ${cls.name}-${cls.section}.`,
+        title: `Class Teacher Assigned: ${clsLabel}`,
+        body: `${cls.teacherName} is assigned as Class Teacher for ${clsLabel}.`,
         recipients: [...teacherRecipients, ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive'])],
         actorId,
         actorName,
         actionRoute: 'attendance',
-        data: { classId: cls.id, className: `${cls.name}-${cls.section}` },
+        data: { classId: cls.id, className: clsLabel },
       });
     } else if (collection === 'staff') {
       const st = raw as unknown as StaffRecord;

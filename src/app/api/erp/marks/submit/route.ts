@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { calculateGrade } from '@/lib/erpHelpers';
+import { calculateGrade, formatClassLabel } from '@/lib/erpHelpers';
 import { normalizeRole } from '@/lib/auth/permissions';
 import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
 import { notifyMarksPublished } from '@/lib/server/notificationTriggers';
@@ -52,7 +52,7 @@ export async function POST(request: Request) {
   const examName = String(body?.examName || '').trim().slice(0, 80);
   const subject = String(body?.subject || '').trim().slice(0, 80);
   const className = String(body?.className || '').trim().slice(0, 40);
-  const section = String(body?.section || 'A').trim().slice(0, 20);
+  const section = String(body?.section ?? '').trim().slice(0, 20);
   const entries = Array.isArray(body?.entries) ? body!.entries : [];
   const sendToStudent = (body?.notifyStudent ?? body?.sendToStudent) !== false;
   const sendToClassTeacher = (body?.notifyClassTeacher ?? body?.sendToClassTeacher) !== false;
@@ -90,6 +90,7 @@ export async function POST(request: Request) {
 
   // Enforce subject/class assignment check for teachers (fail closed if staff profile missing)
   let teacherAssignedClasses: string[] = [];
+  const requestedClassLabel = formatClassLabel(className, section, Boolean(section));
   if (role === 'teacher') {
     const emailLower = (authCheck.user.email || '').trim().toLowerCase();
     const displayLower = (authCheck.user.displayName || '').trim().toLowerCase();
@@ -112,7 +113,7 @@ export async function POST(request: Request) {
       );
     }
     teacherAssignedClasses = (matchedStaff.assignedClasses ?? []).map((x) => x.trim().toLowerCase());
-    const classTag = `${className}-${section}`.toLowerCase();
+    const classTag = requestedClassLabel.toLowerCase();
     if (
       className &&
       teacherAssignedClasses.length > 0 &&
@@ -120,7 +121,7 @@ export async function POST(request: Request) {
       !teacherAssignedClasses.includes(className.toLowerCase())
     ) {
       return NextResponse.json(
-        { error: `You are not assigned to class ${className}-${section}. Assigned: ${matchedStaff.assignedClasses.join(', ')}.` },
+        { error: `You are not assigned to class ${requestedClassLabel}. Assigned: ${matchedStaff.assignedClasses.join(', ')}.` },
         { status: 403 }
       );
     }
@@ -129,7 +130,7 @@ export async function POST(request: Request) {
   const classMatch = classes.find(
     (c) =>
       c.name.trim().toLowerCase() === className.toLowerCase() &&
-      c.section.trim().toLowerCase() === section.toLowerCase()
+      (!section || c.section.trim().toLowerCase() === section.toLowerCase())
   );
   const classTeacherLabel = classMatch?.teacherName || 'Class Teacher';
   const teacherActor = authCheck.user.displayName || authCheck.user.email || 'Teacher';
@@ -145,10 +146,10 @@ export async function POST(request: Request) {
     if (!target) continue;
     if (role === 'teacher' && teacherAssignedClasses.length > 0) {
       const targetClass = (target.className || '').trim().toLowerCase();
-      const targetTag = `${targetClass}-${(target.section || '').trim().toLowerCase()}`;
+      const targetTag = formatClassLabel(targetClass, target.section, Boolean(target.section)).toLowerCase();
       if (!teacherAssignedClasses.includes(targetTag) && !teacherAssignedClasses.includes(targetClass)) {
         return NextResponse.json(
-          { error: `You are not assigned to student ${target.name} (${target.className}-${target.section}).` },
+          { error: `You are not assigned to student ${target.name} (${formatClassLabel(target.className, target.section, Boolean(target.section))}).` },
           { status: 403 }
         );
       }
@@ -243,7 +244,7 @@ export async function POST(request: Request) {
     actorRole: authCheck.user.role,
     action: 'SUBMIT_EXAM_MARKS',
     entityType: 'marks',
-    entityId: `${examName}:${className}-${section}:${subject}`,
+    entityId: `${examName}:${requestedClassLabel}:${subject}`,
     reason: `Submitted ${subject} marks (${examName}) for ${updatedStudents.length} student(s). Student alert=${sendToStudent}, Class teacher (${classTeacherLabel})=${sendToClassTeacher}`,
     createdAt: displayTime,
   };

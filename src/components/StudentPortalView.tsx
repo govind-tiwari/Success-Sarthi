@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { StudentMarksheetCard, summarizeMarksheet } from './StudentMarksheetCard';
 import { NotificationCenter } from './notifications/NotificationCenter';
-import { normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
+import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import type {
   AcademicItem,
   AttendanceEvent,
@@ -27,6 +27,7 @@ import type {
 interface StudentPortalViewProps {
   schoolId?: string;
   schoolName: string;
+  sectionsEnabled?: boolean;
   student: StudentRecord;
   attendance: AttendanceEvent[];
   bills: FeeBill[];
@@ -107,16 +108,17 @@ function attendanceStatusInfo(evt: AttendanceEvent): { label: string; badgeClass
   return { label: 'PRESENT', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
 }
 
-function noticeAudienceLabel(n: NoticeRecord): string {
+function noticeAudienceLabel(n: NoticeRecord, sectionsEnabled: boolean): string {
   if (n.audience === 'everyone') return 'All Students';
   if (n.audience === 'class') return `Class ${n.targetValue}`;
-  if (n.audience === 'section') return `Section ${n.targetValue}`;
+  if (n.audience === 'section') return sectionsEnabled ? `Section ${n.targetValue}` : `Class ${n.targetValue}`;
   return 'Personal Notice';
 }
 
 export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   schoolId,
   schoolName,
+  sectionsEnabled = true,
   student,
   attendance,
   bills,
@@ -133,6 +135,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
   const studentClass = (student.className || '').trim().toLowerCase();
   const studentSection = (student.section || '').trim().toLowerCase();
+  const classLabel = formatClassLabel(student.className, student.section, sectionsEnabled);
   const classTag = `${studentClass}-${studentSection}`;
   const studentCard = (student.cardCode || '').trim().toUpperCase();
   const studentUid = normalizeNfcUid(student.cardUid);
@@ -253,9 +256,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         (ac) =>
           ac.published !== false &&
           (ac.className || '').trim().toLowerCase() === studentClass &&
-          (!ac.section || ac.section.trim().toLowerCase() === studentSection)
+          (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
       ),
-    [academics, studentClass, studentSection]
+    [academics, studentClass, studentSection, sectionsEnabled]
   );
 
   const myNotices = useMemo(
@@ -264,15 +267,17 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         .filter((n) => {
           if (n.audience === 'everyone') return true;
           const t = (n.targetValue || '').trim().toLowerCase();
-          if (n.audience === 'class') return t === studentClass || t === classTag;
-          if (n.audience === 'section') return t === classTag || t === studentSection;
+          if (n.audience === 'class') return t === studentClass || (sectionsEnabled && t === classTag);
+          if (n.audience === 'section') {
+            return sectionsEnabled ? t === classTag || t === studentSection : t === studentClass || t.startsWith(`${studentClass}-`);
+          }
           if (n.audience === 'student') {
             return t === student.id.toLowerCase() || t === (student.loginId || '').trim().toLowerCase();
           }
           return false;
         })
         .sort((a, b) => (b.scheduledAt || '').localeCompare(a.scheduledAt || '')),
-    [notices, studentClass, studentSection, classTag, student.id, student.loginId]
+    [notices, studentClass, studentSection, classTag, sectionsEnabled, student.id, student.loginId]
   );
 
   const sortedHolidays = useMemo(
@@ -370,7 +375,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 )}
               </div>
               <p className="mt-1 text-xs text-slate-600">
-                Class {student.className}-{student.section} · Roll #{student.rollNo} · Login ID{' '}
+                Class {classLabel} · Roll #{student.rollNo} · Login ID{' '}
                 <span className="font-mono font-medium">{student.loginId}</span> · Guardian: {student.guardianName} (
                 {student.guardianPhone})
               </p>
@@ -569,6 +574,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               <StudentMarksheetCard
                 student={student}
                 schoolName={schoolName}
+                sectionsEnabled={sectionsEnabled}
                 showPrintButton
                 showAchievements
               />
@@ -576,7 +582,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               <div className="rounded-lg border border-slate-200 bg-white p-5">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
                   <BookOpen className="h-4 w-4" />
-                  Homework, Timetable &amp; Exams ({student.className}-{student.section})
+                  Homework, Timetable &amp; Exams ({classLabel})
                 </h2>
                 <div className="mt-4 divide-y divide-slate-100 text-xs">
                   {myAcademics.length === 0 ? (
@@ -796,7 +802,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full bg-[#0F2942]/10 px-2 py-0.5 text-[10px] font-semibold text-[#0F2942]">
-                            {noticeAudienceLabel(n)}
+                            {noticeAudienceLabel(n, sectionsEnabled)}
                           </span>
                           <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] capitalize text-slate-600">
                             {n.status}

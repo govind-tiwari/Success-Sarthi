@@ -41,7 +41,7 @@ export async function GET(request: Request) {
     });
   }
 
-  const [{ data: rows, error }, { data: settingsRow }] = await Promise.all([
+  const [{ data: rows, error }, { data: settingsRow }, { data: brandingRow }] = await Promise.all([
     supabase
       .from('erp_records')
       .select('collection, id, data')
@@ -52,7 +52,15 @@ export async function GET(request: Request) {
       .select('school_name')
       .eq('school_id', session.schoolId)
       .maybeSingle(),
+    supabase
+      .from('erp_records')
+      .select('data')
+      .eq('school_id', session.schoolId)
+      .eq('collection', 'settings')
+      .eq('id', 'branding')
+      .maybeSingle(),
   ]);
+  const sectionsEnabled = (brandingRow?.data as { sectionsEnabled?: boolean } | null)?.sectionsEnabled !== false;
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -129,8 +137,10 @@ export async function GET(request: Request) {
       if (n.status && n.status !== 'sent') return false;
       if (n.audience === 'everyone') return true;
       const t = (n.targetValue || '').trim().toLowerCase();
-      if (n.audience === 'class') return t === studentClass || t === classTag;
-      if (n.audience === 'section') return t === classTag || t === studentSection;
+      if (n.audience === 'class') return t === studentClass || (sectionsEnabled && t === classTag);
+      if (n.audience === 'section') {
+        return sectionsEnabled ? t === classTag || t === studentSection : t === studentClass || t.startsWith(`${studentClass}-`);
+      }
       if (n.audience === 'student') {
         return t === student.id.toLowerCase() || t === (student.loginId || '').trim().toLowerCase();
       }
@@ -142,7 +152,7 @@ export async function GET(request: Request) {
     (ac) =>
       ac.published !== false &&
       (ac.className || '').trim().toLowerCase() === studentClass &&
-      (!ac.section || ac.section.trim().toLowerCase() === studentSection)
+      (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
   );
 
   const holidays = ((grouped.holidays ?? []) as HolidayEvent[]).toSorted((a, b) =>
@@ -153,6 +163,7 @@ export async function GET(request: Request) {
     authenticated: true,
     mustChangePassword: false,
     schoolName: settingsRow?.school_name ? String(settingsRow.school_name) : undefined,
+    sectionsEnabled,
     student,
     attendance,
     attendanceSummary: {

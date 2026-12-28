@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Award, Printer } from 'lucide-react';
-import { calculateGrade } from '@/lib/erpHelpers';
+import { calculateGrade, formatClassLabel } from '@/lib/erpHelpers';
 import type { StudentRecord } from '@/types/erp';
 
 export interface MarksheetSummary {
@@ -37,6 +37,7 @@ function gradeBadgeClasses(grade: string): string {
 interface StudentMarksheetCardProps {
   student: StudentRecord;
   schoolName?: string;
+  sectionsEnabled?: boolean;
   showPrintButton?: boolean;
   showAchievements?: boolean;
 }
@@ -44,6 +45,7 @@ interface StudentMarksheetCardProps {
 export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
   student,
   schoolName,
+  sectionsEnabled = true,
   showPrintButton = false,
   showAchievements = true,
 }) => {
@@ -60,7 +62,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
             </p>
             <h2 className="mt-0.5 font-display text-lg font-semibold">{student.name}</h2>
             <p className="text-xs text-slate-200">
-              Class {student.className}-{student.section} · Roll #{student.rollNo} · ID{' '}
+              Class {formatClassLabel(student.className, student.section, sectionsEnabled)} · Roll #{student.rollNo} · ID{' '}
               <span className="font-mono">{student.loginId}</span>
             </p>
           </div>

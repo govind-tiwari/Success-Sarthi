@@ -29,12 +29,13 @@ import {
 } from '../../lib/attendance/webCardReader';
 import { announceAttendanceEvent } from '../../lib/attendance/webVoiceAlert';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
-import { normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
+import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import type { AttendanceEvent, CardReaderDevice, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface Props {
   schoolId?: string;
   schoolName?: string;
+  sectionsEnabled?: boolean;
   backendKind?: 'local' | 'supabase' | 'aws';
   classes?: SchoolClass[];
   students: StudentRecord[];
@@ -123,6 +124,7 @@ function formatIstClock(timestampMs: number): string {
 export const NfcAttendanceModule: React.FC<Props> = ({
   schoolId = 'success-sarthi',
   schoolName = 'Success Sarthi',
+  sectionsEnabled = true,
   backendKind = 'local',
   classes = [],
   students,
@@ -509,7 +511,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             studentPhotoUrl: matchedStu?.photoUrl,
             className:
               data.student?.className ||
-              (matchedStu ? `${matchedStu.className}-${matchedStu.section}` : undefined),
+              (matchedStu ? formatClassLabel(matchedStu.className, matchedStu.section, sectionsEnabled) : undefined),
             dateKey: data.attendance.dateKey,
             timestampMs: data.attendance.timestampMs,
             serverConfirmed: true,
@@ -546,7 +548,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             studentPhotoUrl: matchedStu?.photoUrl,
             className:
               data.student?.className ||
-              (matchedStu ? `${matchedStu.className}-${matchedStu.section}` : undefined),
+              (matchedStu ? formatClassLabel(matchedStu.className, matchedStu.section, sectionsEnabled) : undefined),
             dateKey: data.attendance?.dateKey || todayIst,
             timestampMs: data.attendance?.timestampMs,
             serverConfirmed: true,
@@ -716,7 +718,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       const personLoginId = stu ? stu.loginId : tch!.loginId;
       const personName = stu ? stu.name : tch!.name;
       const personType: 'student' | 'teacher' = stu ? 'student' : 'teacher';
-      const personClass = stu ? `${stu.className}-${stu.section}` : tch!.department;
+      const personClass = stu
+        ? formatClassLabel(stu.className, stu.section, sectionsEnabled)
+        : tch!.department;
 
       const recentSame = events.find(
         (e) =>
@@ -1135,6 +1139,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       {viewMode === 'report' && (
         <AttendanceReportPanel
           schoolName={schoolName}
+          sectionsEnabled={sectionsEnabled}
           classes={classes}
           students={students}
           staff={staff}
@@ -1336,7 +1341,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               >
                 {students.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.loginId} · {s.className}-{s.section})
+                    {s.name} ({s.loginId} · {formatClassLabel(s.className, s.section, sectionsEnabled)})
                   </option>
                 ))}
               </select>

@@ -29,8 +29,10 @@ import type {
 } from '../../types/erp';
 import {
   DEFAULT_SUBJECTS,
+  areSectionsEnabled,
   calculateGrade,
   compressPassportPhotoToDataUrl,
+  formatClassLabel,
   formatEnrollmentStudentId,
   formatStudentId,
   normalizeEnrollmentType,
@@ -90,12 +92,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
   onAddAudit,
   attendanceEvents = [],
 }) => {
+  const sectionsEnabled = areSectionsEnabled(settings);
   const [subTab, setSubTab] = useState<'students' | 'admissions' | 'classes' | 'staff'>('students');
   const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
   const [docType, setDocType] = useState<'id' | 'bonafide' | 'transfer' | 'character'>('id');
 
   // Inline delete confirm state: `${entity}:${id}`
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [sectionToggleSaving, setSectionToggleSaving] = useState(false);
 
   // Student ID sequence configurator
   const [seqPrefix, setSeqPrefix] = useState(settings.studentIdPrefix);
@@ -362,13 +366,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   // Computed class student counts dynamically from real students list
   const getClassStudentCount = (cls: SchoolClass) =>
-    students.filter((s) => s.className === cls.name && s.section === cls.section).length;
+    students.filter((s) => s.className === cls.name && (!sectionsEnabled || s.section === cls.section)).length;
 
   const filteredStudents = useMemo(() => {
     const q = stuSearch.trim().toLowerCase();
     return students.filter((s) => {
       const matchClass =
-        stuClassFilter === 'all' || `${s.className}-${s.section}` === stuClassFilter || s.className === stuClassFilter;
+        stuClassFilter === 'all' ||
+        formatClassLabel(s.className, s.section, sectionsEnabled) === stuClassFilter ||
+        s.className === stuClassFilter;
       const matchStatus = stuStatusFilter === 'all' || s.status === stuStatusFilter;
       const stream = normalizeEnrollmentType(s.enrollmentType);
       const matchStream = !settings.hasCoaching || stuStreamFilter === 'all' || stream === stuStreamFilter;
@@ -381,7 +387,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         s.guardianName.toLowerCase().includes(q);
       return matchClass && matchStatus && matchStream && matchQuery;
     });
-  }, [students, stuSearch, stuClassFilter, stuStatusFilter, stuStreamFilter, settings.hasCoaching]);
+  }, [students, stuSearch, stuClassFilter, stuStatusFilter, stuStreamFilter, settings.hasCoaching, sectionsEnabled]);
 
   const filteredAdmissions = useMemo(() => {
     const q = admSearch.trim().toLowerCase();
@@ -422,8 +428,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
     try {
       const resolvedStream: 'school' | 'coaching' = settings.hasCoaching ? stuEnrollmentType : 'school';
       const loginId = customId || (await onAllocateStudentId(resolvedStream));
-      const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
-      const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
+      const resolvedSection = sectionsEnabled ? stuSection : '';
+      const classCount = students.filter(
+        (s) => s.className === stuClass && (!sectionsEnabled || s.section === resolvedSection)
+      ).length;
+      const clsMatch = classes.find(
+        (c) => c.name === stuClass && (!sectionsEnabled || c.section === resolvedSection)
+      );
       const resolvedCard =
         stuCard.trim().toUpperCase() ||
         (normalizedUid
@@ -435,7 +446,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         loginId,
         name: stuName.trim(),
         className: stuClass,
-        section: stuSection,
+        section: resolvedSection,
         rollNo: stuRollNo.trim() || String(classCount + 1).padStart(2, '0'),
         enrollmentType: resolvedStream,
         dateOfBirth: stuDob.trim() || undefined,
@@ -463,7 +474,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         'ADD_STUDENT',
         'student',
         rec.loginId,
-        `Enrolled ${rec.name} (${resolvedStream}) in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
+        `Enrolled ${rec.name} (${resolvedStream}) in ${formatClassLabel(rec.className, rec.section, sectionsEnabled)}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
       );
       setStuFeedbackTone('ok');
       setStuFeedback(`Enrolled ${rec.name} (${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''} · Default Password: password (must change on first login)`);
@@ -499,7 +510,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       const [
         name,
         className = 'Grade 5',
-        section = 'A',
+        section = '',
         guardianName = 'Parent',
         phone = '+91 98000 00000',
         cardCode = '',
@@ -514,7 +525,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
           loginId,
           name,
           className,
-          section,
+          section: sectionsEnabled ? (section || 'A') : '',
           rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
           cardCode: cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
           guardianName,
@@ -567,25 +578,50 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setClsCoTeachers(cls.coTeachers || []);
   };
 
+  const handleToggleSectionsEnabled = async (enabled: boolean) => {
+    setSectionToggleSaving(true);
+    try {
+      await onSaveSettings({ ...settings, sectionsEnabled: enabled });
+      onAddAudit(
+        'UPDATE_SECTIONS_MODE',
+        'settings',
+        settings.schoolId,
+        enabled ? 'Enabled sections for this school' : 'Disabled sections platform-wide for this school'
+      );
+      if (!enabled) {
+        setClsSection('');
+        setStuSection('');
+        setStuClassFilter('all');
+      } else if (!clsSection) {
+        setClsSection('A');
+      }
+    } finally {
+      setSectionToggleSaving(false);
+    }
+  };
+
   const handleSaveClass = (e: React.FormEvent) => {
     e.preventDefault();
     if (!clsName.trim()) return;
     const assignedTeacher = staff.find((s) => s.id === clsTeacherId);
     const teacherName = assignedTeacher?.name || 'Unassigned';
-    const classLabel = `${clsName.trim()}-${clsSection.trim() || 'A'}`;
+    const resolvedSection = sectionsEnabled ? (clsSection.trim() || 'A') : '';
+    const classLabel = formatClassLabel(clsName.trim(), resolvedSection, sectionsEnabled);
     if (editingClassId) {
       const existing = classes.find((c) => c.id === editingClassId);
       const updated: SchoolClass = {
         id: editingClassId,
         schoolId: existing?.schoolId || settings.schoolId,
         name: clsName.trim(),
-        section: clsSection.trim() || 'A',
+        section: resolvedSection,
         capacity: clsCap.trim() ? Number(clsCap) : null,
         classTeacherId: assignedTeacher?.id,
         teacherName,
         coTeachers: clsCoTeachers,
         monthlyFee: Number(clsFee || 0),
-        studentCount: students.filter((s) => s.className === clsName.trim() && s.section === (clsSection.trim() || 'A')).length,
+        studentCount: students.filter(
+          (s) => s.className === clsName.trim() && (!sectionsEnabled || s.section === resolvedSection)
+        ).length,
       };
       onUpdateClass(updated);
       onAddAudit('UPDATE_CLASS', 'class', classLabel, `Updated class manager to ${teacherName} (Co: ${clsCoTeachers.join(', ') || 'None'})`);
@@ -594,7 +630,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         id: `cls-${Date.now()}`,
         schoolId: settings.schoolId,
         name: clsName.trim(),
-        section: clsSection.trim() || 'A',
+        section: resolvedSection,
         capacity: clsCap.trim() ? Number(clsCap) : null,
         classTeacherId: assignedTeacher?.id,
         teacherName,
@@ -894,15 +930,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         <option key={name} value={name}>{name}</option>
                       ))}
                     </select>
-                    <select
-                      value={stuSection}
-                      onChange={(e) => setStuSection(e.target.value)}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                    >
-                      {getSectionOptionsForClass(stuClass).map((sec) => (
-                        <option key={sec} value={sec}>Section {sec}</option>
-                      ))}
-                    </select>
+                    {sectionsEnabled && (
+                      <select
+                        value={stuSection}
+                        onChange={(e) => setStuSection(e.target.value)}
+                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      >
+                        {getSectionOptionsForClass(stuClass).map((sec) => (
+                          <option key={sec} value={sec}>Section {sec}</option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       required
                       value={stuGuardian}
@@ -1048,11 +1086,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="all">All Classes</option>
-                  {classes.map((c) => (
-                    <option key={c.id} value={`${c.name}-${c.section}`}>
-                      {c.name}-{c.section}
-                    </option>
-                  ))}
+                  {Array.from(
+                    new Set(classes.map((c) => formatClassLabel(c.name, c.section, sectionsEnabled)))
+                  )
+                    .filter(Boolean)
+                    .map((label) => (
+                      <option key={label} value={label}>
+                        {label}
+                      </option>
+                    ))}
                 </select>
                 <select
                   value={stuStatusFilter}
@@ -1126,7 +1168,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               </div>
                             </td>
                             <td className="px-4 py-2.5">
-                              <p>{s.className}-{s.section}</p>
+                              <p>{formatClassLabel(s.className, s.section, sectionsEnabled)}</p>
                               <p className="text-[11px] capitalize text-slate-500">{s.status}</p>
                             </td>
                             <td className="px-4 py-2.5">
@@ -1289,7 +1331,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             )}
                           </div>
                           <p>
-                            Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll:{' '}
+                            Class: <strong>{formatClassLabel(selectedStudent.className, selectedStudent.section, sectionsEnabled)}</strong> · Roll:{' '}
                             {selectedStudent.rollNo}
                           </p>
                           {(selectedStudent.dateOfBirth || selectedStudent.address) && (
@@ -1316,7 +1358,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         This certifies that <strong>{selectedStudent.name}</strong> (Login ID:{' '}
                         <span className="font-mono">{selectedStudent.loginId}</span>), ward of{' '}
                         <strong>{selectedStudent.guardianName}</strong>, is enrolled in{' '}
-                        <strong>{selectedStudent.className}-{selectedStudent.section}</strong> at {settings.schoolName} during
+                        <strong>{formatClassLabel(selectedStudent.className, selectedStudent.section, sectionsEnabled)}</strong> at {settings.schoolName} during
                         the academic session 2026–27. Attendance stands at <strong>{selectedStudent.attendancePct}%</strong>.
                         Conduct observed by faculty is satisfactory.
                       </p>
@@ -1535,18 +1577,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="block font-medium text-slate-600">Section</label>
-                <select
-                  value={editingStudent.section}
-                  onChange={(e) => setEditingStudent({ ...editingStudent, section: e.target.value })}
-                  className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
-                >
-                  {Array.from(new Set([...getSectionOptionsForClass(editingStudent.className), editingStudent.section])).map((sec) => (
-                    <option key={sec} value={sec}>{sec}</option>
-                  ))}
-                </select>
-              </div>
+              {sectionsEnabled && (
+                <div>
+                  <label className="block font-medium text-slate-600">Section</label>
+                  <select
+                    value={editingStudent.section}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, section: e.target.value })}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                  >
+                    {Array.from(new Set([...getSectionOptionsForClass(editingStudent.className), editingStudent.section].filter(Boolean))).map((sec) => (
+                      <option key={sec} value={sec}>{sec}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block font-medium text-slate-600">Roll No</label>
                 <input
@@ -2121,7 +2165,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           Class Teacher: <span className="text-[#0F2942] font-semibold">{c.teacherName || 'Unassigned'}</span>
                         </p>
                         <h3 className="mt-0.5 font-display text-xl font-semibold text-[#0F2942]">
-                          {c.name} — {c.section}
+                          {sectionsEnabled && c.section ? `${c.name} — ${c.section}` : c.name}
                         </h3>
                       </div>
                       <div className="flex items-center gap-1">
@@ -2139,7 +2183,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               type="button"
                               onClick={() => {
                                 onDeleteClass(c.id);
-                                onAddAudit('DELETE_CLASS', 'class', `${c.name}-${c.section}`, 'Deleted class record');
+                                onAddAudit('DELETE_CLASS', 'class', formatClassLabel(c.name, c.section, sectionsEnabled), 'Deleted class record');
                                 setConfirmDeleteKey(null);
                               }}
                               className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
@@ -2178,12 +2222,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setStuClassFilter(`${c.name}-${c.section}`);
+                        setStuClassFilter(formatClassLabel(c.name, c.section, sectionsEnabled));
                         setSubTab('students');
                       }}
                       className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F2942] hover:underline cursor-pointer"
                     >
-                      <Users className="h-3 w-3" /> View Students in {c.name}-{c.section}
+                      <Users className="h-3 w-3" /> View Students in {formatClassLabel(c.name, c.section, sectionsEnabled)}
                     </button>
                   </div>
                 </div>
@@ -2194,7 +2238,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
           <form onSubmit={handleSaveClass} className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-3 h-fit">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-[#0F2942]">
-                {editingClassId ? 'Edit Class & Managers' : 'Create Class / Section'}
+                {editingClassId
+                  ? 'Edit Class & Managers'
+                  : sectionsEnabled
+                    ? 'Create Class / Section'
+                    : 'Create Class'}
               </h3>
               {editingClassId && (
                 <button type="button" onClick={resetClassForm} className="text-xs text-slate-500 hover:underline cursor-pointer">
@@ -2202,8 +2250,27 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </button>
               )}
             </div>
+            <label className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950 cursor-pointer">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={sectionsEnabled}
+                disabled={sectionToggleSaving}
+                onChange={(e) => void handleToggleSectionsEnabled(e.target.checked)}
+              />
+              <span>
+                <strong>Keep Sections (A, B, C...)?</strong>
+                <span className="block text-[10px] text-emerald-800 mt-0.5">
+                  {sectionsEnabled
+                    ? 'ON: This school uses sections inside classes.'
+                    : 'OFF: Sections are hidden everywhere for this school — only Classes are used.'}
+                </span>
+              </span>
+            </label>
             <input required value={clsName} onChange={(e) => setClsName(e.target.value)} placeholder="Grade 9" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <input value={clsSection} onChange={(e) => setClsSection(e.target.value)} placeholder="Section (e.g., A)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            {sectionsEnabled && (
+              <input value={clsSection} onChange={(e) => setClsSection(e.target.value)} placeholder="Section (e.g., A)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            )}
             <input type="number" value={clsCap} onChange={(e) => setClsCap(e.target.value)} placeholder="Capacity (blank = Unlimited)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <input type="number" value={clsFee} onChange={(e) => setClsFee(e.target.value)} placeholder="Monthly Fee (₹)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
 
@@ -2489,24 +2556,27 @@ export const PeopleClassesModule: React.FC<Props> = ({
             <div>
               <label className="block font-medium text-slate-700 mb-1">Assigned Classes</label>
               <div className="flex flex-wrap gap-1.5">
-                {classes.map((c) => {
-                  const tag = `${c.name}-${c.section}`;
-                  const active = stClasses.includes(tag);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() =>
-                        setStClasses((prev) => (active ? prev.filter((x) => x !== tag) : [...prev, tag]))
-                      }
-                      className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
-                        active ? 'border-[#0F2942] bg-[#0F2942] text-white' : 'border-slate-300 bg-white text-slate-600'
-                      }`}
-                    >
-                      {tag}
-                    </button>
-                  );
-                })}
+                {Array.from(
+                  new Set(classes.map((c) => formatClassLabel(c.name, c.section, sectionsEnabled)))
+                )
+                  .filter(Boolean)
+                  .map((tag) => {
+                    const active = stClasses.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          setStClasses((prev) => (active ? prev.filter((x) => x !== tag) : [...prev, tag]))
+                        }
+                        className={`rounded border px-2 py-0.5 text-[11px] cursor-pointer ${
+                          active ? 'border-[#0F2942] bg-[#0F2942] text-white' : 'border-slate-300 bg-white text-slate-600'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
               </div>
             </div>
             <div>

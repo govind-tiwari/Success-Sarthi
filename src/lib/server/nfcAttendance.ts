@@ -1,7 +1,7 @@
 import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveAppEnvironment } from '@/lib/config/environment';
-import { normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
+import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import {
   INITIAL_CLASSES,
   INITIAL_READERS,
@@ -104,6 +104,7 @@ export interface NfcLoadedState {
   revocations: RevokedCredentialRecord[];
   cutoffTime: string;
   schoolName: string;
+  sectionsEnabled: boolean;
   dbMs: number;
 }
 
@@ -186,7 +187,7 @@ export async function loadSchoolErpCollectionsForNfc(
           .eq('collection', 'attendance')
           .in('data->>dateKey', targetDates);
 
-  const [readersRes, studentsRes, staffRes, attendanceRes, classesRes, revocationsRes, settingsRes] =
+  const [readersRes, studentsRes, staffRes, attendanceRes, classesRes, revocationsRes, settingsRes, brandingRes] =
     await Promise.all([
       supabase
         .from('erp_records')
@@ -222,6 +223,13 @@ export async function loadSchoolErpCollectionsForNfc(
         .from('school_settings')
         .select('school_name, cutoff_time')
         .eq('school_id', schoolId)
+        .maybeSingle(),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'settings')
+        .eq('id', 'branding')
         .maybeSingle(),
     ]);
 
@@ -290,11 +298,12 @@ export async function loadSchoolErpCollectionsForNfc(
     revocations: revocationsRaw,
     cutoffTime: String(settingsRes.data?.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
     schoolName: String(settingsRes.data?.school_name ?? INITIAL_SETTINGS.schoolName),
+    sectionsEnabled: (brandingRes.data?.data as { sectionsEnabled?: boolean } | null)?.sectionsEnabled !== false,
     dbMs: Date.now() - startedAt,
   };
 }
 
-export function buildAttendanceSessions(classes: SchoolClass[], cutoffTime: string) {
+export function buildAttendanceSessions(classes: SchoolClass[], cutoffTime: string, sectionsEnabled = true) {
   const today = toIstDateKey(Date.now());
   return [
     {
@@ -311,7 +320,7 @@ export function buildAttendanceSessions(classes: SchoolClass[], cutoffTime: stri
     },
     ...classes.map((cls) => ({
       id: `cls-${cls.id}-${today}`,
-      label: `${cls.name}-${cls.section} Classroom`,
+      label: `${formatClassLabel(cls.name, cls.section, sectionsEnabled)} Classroom`,
       dateKey: today,
       kind: 'class',
     })),
@@ -543,7 +552,9 @@ export async function processNfcAttendanceTap(params: {
                 id: existing.personId,
                 loginId: studentMatch?.loginId || existing.personId,
                 name: existing.personName,
-                className: studentMatch ? `${studentMatch.className}-${studentMatch.section}` : '',
+                className: studentMatch
+                  ? formatClassLabel(studentMatch.className, studentMatch.section, state.sectionsEnabled)
+                  : '',
                 personType: existing.personType === 'teacher' ? 'teacher' : 'student',
               }
             : undefined,
@@ -786,7 +797,7 @@ export async function processNfcAttendanceTap(params: {
           id: matchedStudent.id,
           loginId: matchedStudent.loginId || matchedStudent.id,
           name: matchedStudent.name,
-          className: `${matchedStudent.className}-${matchedStudent.section}`,
+          className: formatClassLabel(matchedStudent.className, matchedStudent.section, state.sectionsEnabled),
           personType: 'student',
         },
         credentialType,
@@ -801,7 +812,7 @@ export async function processNfcAttendanceTap(params: {
   const personName = matchedStudent ? matchedStudent.name : matchedStaff!.name;
   const personType: 'student' | 'teacher' = matchedStudent ? 'student' : 'teacher';
   const className = matchedStudent
-    ? `${matchedStudent.className}-${matchedStudent.section}`
+    ? formatClassLabel(matchedStudent.className, matchedStudent.section, state.sectionsEnabled)
     : matchedStaff!.department;
 
   const buildAlreadyMarkedResponse = (existing: AttendanceEvent) => {

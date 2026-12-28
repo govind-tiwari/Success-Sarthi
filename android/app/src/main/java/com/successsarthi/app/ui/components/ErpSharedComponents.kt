@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.successsarthi.app.data.model.PublicTopper
 import com.successsarthi.app.data.model.PublicToppers
+import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 import java.io.ByteArrayOutputStream
@@ -289,13 +290,18 @@ fun SarthiDropdown(
 fun TopperShowcaseBanner(
     toppers: PublicToppers,
     academicSession: String,
+    sectionsEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val entries = remember(toppers) {
+    val entries = remember(toppers, sectionsEnabled) {
         buildList<Pair<String, PublicTopper>> {
             toppers.overall?.let { add("Overall Topper" to it) }
+            val seen = mutableSetOf<String>()
             toppers.byClass.forEach { cls ->
-                add("${cls.className}-${cls.section}" to cls)
+                val label = formatClassLabel(cls.className, cls.section, sectionsEnabled)
+                if (label.isNotBlank() && seen.add(label.lowercase())) {
+                    add(label to cls)
+                }
             }
         }
     }
@@ -370,7 +376,7 @@ fun TopperShowcaseBanner(
                                 text = if (active.scope == "overall") {
                                     "SCHOOL TOPPER · $academicSession"
                                 } else {
-                                    "CLASS TOPPER · ${active.className}-${active.section}"
+                                    "CLASS TOPPER · ${formatClassLabel(active.className, active.section, sectionsEnabled)}"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = JetBrainsMonoFont,
@@ -399,7 +405,7 @@ fun TopperShowcaseBanner(
                                 contentColor = SarthiColors.NavyDeep,
                             )
                             Text(
-                                text = "${active.className}-${active.section}",
+                                text = formatClassLabel(active.className, active.section, sectionsEnabled),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White.copy(alpha = 0.85f),
                             )

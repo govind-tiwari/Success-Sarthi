@@ -3,7 +3,13 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
-import { compressPassportPhotoToDataUrl, formatCoachingId, formatStudentId } from '../../lib/erpHelpers';
+import {
+  areSectionsEnabled,
+  compressPassportPhotoToDataUrl,
+  formatClassLabel,
+  formatCoachingId,
+  formatStudentId,
+} from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
 
 interface InfraStatus {
@@ -50,6 +56,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
       .catch(() => {});
   }, []);
 
+  const sectionsEnabled = areSectionsEnabled(settings);
   const previewStudentId = formatStudentId(settings, settings.studentIdNextSeq);
   const previewCoachingId = formatCoachingId(settings, settings.coachingIdNextSeq ?? 1);
 
@@ -85,7 +92,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
             <Sparkles className="h-4 w-4 text-amber-600" />
             <h3 className="text-sm font-semibold text-[#0F2942]">School Identity, Website Content & Topper Banner</h3>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -93,6 +100,17 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 onChange={(e) => onUpdateSettings({ ...settings, showTopperBanner: e.target.checked })}
               />
               Show Topper Banner on Public Website
+            </label>
+            <label
+              className="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-900 cursor-pointer"
+              title="Turn off if this school only has Classes (no A/B/C sections)."
+            >
+              <input
+                type="checkbox"
+                checked={sectionsEnabled}
+                onChange={(e) => onUpdateSettings({ ...settings, sectionsEnabled: e.target.checked })}
+              />
+              Use Sections (A, B, C...)
             </label>
             <label className="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-900 cursor-pointer">
               <input
@@ -155,7 +173,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
               <option value="">Auto-select highest % topper</option>
               {students.map((st) => (
                 <option key={st.id} value={st.id}>
-                  {st.name} ({st.className}-{st.section}) {st.parentalConsent ? '✓ Consent' : '• Private'}
+                  {st.name} ({formatClassLabel(st.className, st.section, sectionsEnabled)}) {st.parentalConsent ? '✓ Consent' : '• Private'}
                 </option>
               ))}
             </select>

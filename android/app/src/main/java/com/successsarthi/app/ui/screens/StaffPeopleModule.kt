@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,8 +64,12 @@ import androidx.compose.ui.unit.dp
 import com.successsarthi.app.data.model.AdmissionRecord
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.SchoolClass
+import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
+import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.splitClassTag
 import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
@@ -114,6 +119,7 @@ fun PeopleAndAdmissionsModule(
     onSaveClass: (SchoolClass, onResult: (Boolean) -> Unit) -> Unit,
     onSaveStaff: (StaffRecord, onResult: (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
+    onSaveSettings: (SchoolSettings, onResult: (Boolean) -> Unit) -> Unit = { _, cb -> cb(true) },
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Students (${snapshot.students.size})", "Admissions (${snapshot.admissions.size})", "Classes (${snapshot.classes.size})", "Staff (${snapshot.staff.size})")
@@ -155,8 +161,10 @@ fun PeopleAndAdmissionsModule(
             2 -> ClassesSubSection(
                 snapshot = snapshot,
                 isSaving = "class_save" in busyKeys,
+                isSavingSettings = "settings_save" in busyKeys,
                 canWriteClasses = canWriteClasses,
                 onSaveClass = onSaveClass,
+                onSaveSettings = onSaveSettings,
             )
             3 -> StaffSubSection(
                 snapshot = snapshot,
@@ -275,6 +283,7 @@ private fun StudentsSubSection(
     onResetStudentPassword: (StudentRecord) -> Unit,
 ) {
     val isSavingStudent = "student_save" in busyKeys
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var streamFilter by remember { mutableStateOf("all") }
@@ -338,7 +347,7 @@ private fun StudentsSubSection(
         editingStudent = null
         name = ""
         className = snapshot.classes.firstOrNull()?.name ?: "Grade 5"
-        section = snapshot.classes.firstOrNull()?.section ?: "A"
+        section = if (sectionsEnabled) snapshot.classes.firstOrNull()?.section ?: "A" else ""
         guardian = ""
         phone = ""
         customStudentId = ""
@@ -465,13 +474,15 @@ private fun StudentsSubSection(
                                 onSelect = { className = it },
                                 modifier = Modifier.weight(1f),
                             )
-                            SarthiDropdown(
-                                label = "Section",
-                                selectedValue = section,
-                                options = sectionOptions,
-                                onSelect = { section = it },
-                                modifier = Modifier.weight(0.8f),
-                            )
+                            if (sectionsEnabled) {
+                                SarthiDropdown(
+                                    label = "Section",
+                                    selectedValue = section,
+                                    options = sectionOptions,
+                                    onSelect = { section = it },
+                                    modifier = Modifier.weight(0.8f),
+                                )
+                            }
                         }
                         OutlinedTextField(value = guardian, onValueChange = { guardian = it }, label = { Text("Guardian Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(
@@ -580,7 +591,7 @@ private fun StudentsSubSection(
                                             loginId = customStudentId.trim().ifBlank { editing.loginId },
                                             name = name.trim(),
                                             className = className.trim(),
-                                            section = section.trim(),
+                                            section = if (sectionsEnabled) section.trim() else editing.section,
                                             rollNo = customRollNo.trim().ifBlank { editing.rollNo },
                                             enrollmentType = if (snapshot.settings.hasCoaching == true) enrollmentType else editing.enrollmentType,
                                             dateOfBirth = dateOfBirth.trim().ifBlank { null },
@@ -601,7 +612,7 @@ private fun StudentsSubSection(
                                     }
                                 } else {
                                     onAddStudent(
-                                        name, className, section, guardian, phone,
+                                        name, className, if (sectionsEnabled) section else "", guardian, phone,
                                         cardCode, normUid, cardStatus, photoUrl, parentalConsent,
                                         enrollmentType, customStudentId, customRollNo, dateOfBirth, address
                                     ) { ok ->
@@ -679,7 +690,7 @@ private fun StudentsSubSection(
                             }
                         }
                         Text(
-                            "${stu.loginId} · Roll #${stu.rollNo} · ${stu.className}-${stu.section} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
+                            "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                             color = SarthiColors.InkSubtle,
                             maxLines = 1,
@@ -793,13 +804,16 @@ private fun AdmissionsSubSection(
 private fun ClassesSubSection(
     snapshot: ErpSnapshot,
     isSaving: Boolean,
+    isSavingSettings: Boolean,
     canWriteClasses: Boolean,
     onSaveClass: (SchoolClass, (Boolean) -> Unit) -> Unit,
+    onSaveSettings: (SchoolSettings, (Boolean) -> Unit) -> Unit,
 ) {
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     var editing by remember { mutableStateOf<SchoolClass?>(null) }
     var formOpen by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
-    var section by remember { mutableStateOf("A") }
+    var section by remember { mutableStateOf(if (sectionsEnabled) "A" else "") }
     var teacherId by remember { mutableStateOf("") }
     var monthlyFee by remember { mutableStateOf("") }
 
@@ -822,7 +836,7 @@ private fun ClassesSubSection(
                 if (canWriteClasses) {
                     OutlinedButton(
                         onClick = {
-                            editing = null; name = ""; section = "A"; teacherId = ""; monthlyFee = ""
+                            editing = null; name = ""; section = if (sectionsEnabled) "A" else ""; teacherId = ""; monthlyFee = ""
                             formOpen = !formOpen
                         },
                         modifier = Modifier.height(48.dp),
@@ -837,15 +851,50 @@ private fun ClassesSubSection(
             if (formOpen && canWriteClasses) {
                 Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(
+                            color = SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, SarthiColors.Border),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Keep Sections (A, B, C...)?", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                                    Text(
+                                        if (sectionsEnabled) "ON: This school uses sections inside classes."
+                                        else "OFF: Sections are hidden everywhere — only Classes are used.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkSubtle,
+                                    )
+                                }
+                                Switch(
+                                    checked = sectionsEnabled,
+                                    enabled = !isSavingSettings,
+                                    onCheckedChange = { enabled ->
+                                        onSaveSettings(snapshot.settings.copy(sectionsEnabled = enabled)) { ok ->
+                                            if (ok) {
+                                                if (!enabled) section = ""
+                                                else if (section.isBlank()) section = "A"
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Class (e.g., Grade 5)") }, singleLine = true, modifier = Modifier.weight(1f))
-                            SarthiDropdown(
-                                label = "Section",
-                                selectedValue = section,
-                                options = DEFAULT_SECTIONS.map { it to it },
-                                onSelect = { section = it },
-                                modifier = Modifier.weight(0.6f),
-                            )
+                            if (sectionsEnabled) {
+                                SarthiDropdown(
+                                    label = "Section",
+                                    selectedValue = section.ifBlank { "A" },
+                                    options = DEFAULT_SECTIONS.map { it to it },
+                                    onSelect = { section = it },
+                                    modifier = Modifier.weight(0.6f),
+                                )
+                            }
                         }
                         SarthiDropdown(
                             label = "Class Teacher",
@@ -864,10 +913,11 @@ private fun ClassesSubSection(
                         Button(
                             onClick = {
                                 val t = snapshot.staff.firstOrNull { it.id == teacherId }
+                                val resolvedSection = if (sectionsEnabled) section.trim().ifBlank { "A" } else (editing?.section.orEmpty())
                                 onSaveClass(
                                     (editing ?: SchoolClass()).copy(
                                         name = name.trim(),
-                                        section = section.trim(),
+                                        section = resolvedSection,
                                         classTeacherId = t?.id,
                                         teacherName = t?.name.orEmpty(),
                                         monthlyFee = monthlyFee.toDoubleOrNull() ?: 0.0,
@@ -888,7 +938,7 @@ private fun ClassesSubSection(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Saving...")
                             } else {
-                                Text(if (editing != null) "Save Class" else "Create Class")
+                                Text(if (editing != null) "Save Class" else if (sectionsEnabled) "Create Class / Section" else "Create Class")
                             }
                         }
                     }
@@ -902,7 +952,11 @@ private fun ClassesSubSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("${cls.name} – Section ${cls.section}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                        Text(
+                            if (sectionsEnabled && cls.section.isNotBlank()) "${cls.name} – Section ${cls.section}" else cls.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SarthiColors.Ink,
+                        )
                         Text(
                             "Class Teacher: ${cls.teacherName.ifBlank { "Unassigned" }} · Fee ₹${cls.monthlyFee.toInt()}/mo",
                             style = MaterialTheme.typography.bodySmall,
@@ -950,8 +1004,12 @@ private fun StaffSubSection(
     var selectedSubjects by remember { mutableStateOf<List<String>>(emptyList()) }
     var customSubject by remember { mutableStateOf("") }
 
-    val availableClassKeys = remember(snapshot.classes) {
-        snapshot.classes.map { "${it.name}-${it.section}" }.distinct().ifEmpty { listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") }
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val availableClassKeys = remember(snapshot.classes, sectionsEnabled) {
+        snapshot.classes.map { formatClassLabel(it.name, it.section, sectionsEnabled) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { if (sectionsEnabled) listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") else listOf("Grade 5", "Grade 8") }
     }
     val staffDuplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editing) {
         val normalized = ApduProtocol.normalizeNfcIdentifier(cardUid)
@@ -1124,9 +1182,13 @@ private fun StaffSubSection(
                             Text(stf.email!!, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                         }
                         if (stf.assignedSubjects.isNotEmpty() || stf.assignedClasses.isNotEmpty()) {
+                            val displayClasses = stf.assignedClasses
+                                .map { splitClassTag(it, sectionsEnabled).let { (c, s) -> formatClassLabel(c, s, sectionsEnabled) } }
+                                .filter { it.isNotBlank() }
+                                .distinct()
                             Text(
                                 text = listOfNotNull(
-                                    stf.assignedClasses.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                                    displayClasses.takeIf { it.isNotEmpty() }?.joinToString(", "),
                                     stf.assignedSubjects.takeIf { it.isNotEmpty() }?.joinToString(", "),
                                 ).joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),

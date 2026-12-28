@@ -173,7 +173,7 @@ fun StudentPortalScreen(
                             )
                             Text(
                                 text = if (student != null) {
-                                    "Class ${student.className}-${student.section} · Roll #${student.rollNo} · ${student.loginId}"
+                                    "Class ${com.successsarthi.app.data.model.formatClassLabel(student.className, student.section, portal.sectionsEnabled != false)} · Roll #${student.rollNo} · ${student.loginId}"
                                 } else {
                                     state.studentSession?.loginId.orEmpty()
                                 },
@@ -412,7 +412,7 @@ fun StudentPortalScreen(
                                     Text("No notices published for your class yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        StatusPill(noticeAudienceLabel(latest), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
+                                        StatusPill(noticeAudienceLabel(latest, portal.sectionsEnabled != false), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
                                         Text(latest.scheduledAt, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
                                     }
                                     Text(latest.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Ink)
@@ -479,6 +479,7 @@ fun StudentPortalScreen(
                             student = student,
                             schoolName = schoolName,
                             showAchievements = true,
+                            sectionsEnabled = portal.sectionsEnabled != false,
                         )
                     }
                 }
@@ -515,6 +516,7 @@ fun StudentPortalScreen(
                                 student = student,
                                 schoolName = schoolName,
                                 showAchievements = true,
+                                sectionsEnabled = portal.sectionsEnabled != false,
                             )
                         }
                     } else {
@@ -736,7 +738,7 @@ fun StudentPortalScreen(
                         }
                     } else {
                         items(sortedNotices) { n ->
-                            StudentNoticeCard(n)
+                            StudentNoticeCard(n, portal.sectionsEnabled != false)
                         }
                     }
                     if (sortedHolidays.isNotEmpty()) {
