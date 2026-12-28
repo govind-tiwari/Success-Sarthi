@@ -189,6 +189,7 @@ export async function dispatchResendEmail(params: {
         html: params.html,
         text: params.text,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };

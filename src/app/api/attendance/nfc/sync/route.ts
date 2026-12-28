@@ -35,10 +35,13 @@ export async function POST(request: Request) {
     );
   }
 
-  const events = Array.isArray(body?.events) ? body!.events.slice(0, 100) : [];
-  if (events.length === 0) {
+  if (!Array.isArray(body?.events) || body.events.length === 0) {
     return NextResponse.json({ ok: true, results: [] as NfcTapResponse[] });
   }
+  if (body.events.length > 100) {
+    return NextResponse.json({ error: 'Cannot sync more than 100 events in a single batch.' }, { status: 400 });
+  }
+  const events = body.events;
 
   try {
     const dateKeys = events.map((evt) => {

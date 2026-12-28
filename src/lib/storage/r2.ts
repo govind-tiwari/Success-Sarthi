@@ -25,7 +25,14 @@ export async function uploadAssetToR2(
     }),
   });
 
-  const data = await res.json();
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    configured?: boolean;
+    uploadUrl?: string;
+    key?: string;
+    publicUrl?: string;
+    message?: string;
+  };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to prepare Cloudflare R2 upload.');
   }

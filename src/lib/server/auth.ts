@@ -116,6 +116,7 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
         cache: 'no-store',
+        signal: AbortSignal.timeout(8_000),
       }
     );
     if (!res.ok) return null;

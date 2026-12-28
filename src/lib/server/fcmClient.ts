@@ -76,6 +76,7 @@ async function getOAuth2AccessToken(sa: ServiceAccountJson): Promise<{ token: st
       assertion,
     }),
     cache: 'no-store',
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!tokenRes.ok) {
@@ -200,6 +201,7 @@ export async function sendFcmHttpV1Message(input: FcmSendMessageInput): Promise<
       },
       body: JSON.stringify(messagePayload),
       cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
     });
 
     const json = (await res.json().catch(() => ({}))) as {

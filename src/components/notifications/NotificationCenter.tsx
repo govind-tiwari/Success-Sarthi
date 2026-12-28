@@ -124,10 +124,17 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     [category, getHeaders, items.length, schoolId]
   );
 
+  const fetchListRef = useRef(fetchList);
+  const onNavigateRef = useRef(onNavigate);
+  useEffect(() => {
+    fetchListRef.current = fetchList;
+    onNavigateRef.current = onNavigate;
+  });
+
   // Initial load + gentle cross-device polling + Web Push foreground events
   useEffect(() => {
     setPushState(getWebPushSupportState());
-    void fetchList({ reset: true, categoryOverride: 'all' });
+    void fetchListRef.current({ reset: true, categoryOverride: 'all' });
 
     // Silently refresh token if user already granted notification permission
     if (getWebPushSupportState() === 'ready') {
@@ -135,21 +142,21 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     }
 
     const unsubscribe = subscribeForegroundWebPush((evt) => {
-      void fetchList({ reset: true });
-      if (evt.clicked && evt.actionRoute && onNavigate) {
-        onNavigate(evt.actionRoute);
+      void fetchListRef.current({ reset: true });
+      if (evt.clicked && evt.actionRoute && onNavigateRef.current) {
+        onNavigateRef.current(evt.actionRoute);
       }
     });
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchList({ reset: true });
+        void fetchListRef.current({ reset: true });
       }
     }, 45_000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void fetchList({ reset: true });
+        void fetchListRef.current({ reset: true });
       }
     };
     document.addEventListener('visibilitychange', onVisibility);

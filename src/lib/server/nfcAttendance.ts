@@ -438,8 +438,15 @@ export async function processNfcAttendanceTap(params: {
   const sessionId = String(input.sessionId || `morning-gate-${toIstDateKey(Date.now())}`).trim().slice(0, 80);
   const clientEventId = input.clientEventId ? String(input.clientEventId).trim().slice(0, 100) : undefined;
 
-  const parsedTs = input.timestamp ? Date.parse(input.timestamp) : NaN;
-  const nowMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+  const serverNowMs = Date.now();
+  const parsedTs = input.fromOfflineSync && input.timestamp ? Date.parse(input.timestamp) : NaN;
+  const OFFLINE_MAX_PAST_MS = 14 * 24 * 60 * 60 * 1000;
+  const OFFLINE_MAX_FUTURE_MS = 5 * 60 * 1000;
+  const isValidOfflineTs =
+    Number.isFinite(parsedTs) &&
+    parsedTs >= serverNowMs - OFFLINE_MAX_PAST_MS &&
+    parsedTs <= serverNowMs + OFFLINE_MAX_FUTURE_MS;
+  const nowMs = isValidOfflineTs ? parsedTs : serverNowMs;
   const dateKey = toIstDateKey(nowMs);
 
   if (!credentialType) {

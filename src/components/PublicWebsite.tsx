@@ -73,9 +73,21 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       let documentName: string | undefined;
 
       if (selectedFile) {
-        const upload = await uploadAssetToR2(selectedFile, 'admissions', settings.schoolId);
-        documentKey = upload.key;
-        documentName = selectedFile.name;
+        try {
+          const upload = await uploadAssetToR2(selectedFile, 'admissions', settings.schoolId);
+          documentKey = upload.key;
+          documentName = selectedFile.name;
+        } catch (uploadErr) {
+          const uploadMsg = uploadErr instanceof Error ? uploadErr.message : '';
+          if (/401|authentication required|unauthoriz|sign in/i.test(uploadMsg)) {
+            setFeedback({
+              ok: false,
+              text: 'Please sign in to upload a document, or remove the attached file to submit your admission enquiry without an attachment.',
+            });
+            return;
+          }
+          throw uploadErr;
+        }
       }
 
       const saved = await saveAdmissionEnquiry(activeDbProvider, {
@@ -597,19 +609,30 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <label className="block text-xs font-medium text-slate-700">
                       Birth Certificate / Previous Report Card (PDF, JPG, PNG — stored in Cloudflare R2)
                     </label>
-                    <label className="mt-1.5 flex cursor-pointer items-center justify-between rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600 hover:border-[#0F2942]">
-                      <span className="inline-flex items-center gap-2 truncate">
-                        <FileUp className="h-4 w-4 text-[#0F2942] shrink-0" />
-                        {selectedFile ? selectedFile.name : 'Choose file to attach (optional)'}
-                      </span>
-                      <span className="text-xs font-medium text-[#0F2942] shrink-0">Browse</span>
-                      <input
-                        type="file"
-                        accept=".pdf,.jpg,.jpeg,.png,.webp"
-                        className="sr-only"
-                        onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                      />
-                    </label>
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <label className="flex flex-1 min-w-0 cursor-pointer items-center justify-between rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-600 hover:border-[#0F2942]">
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <FileUp className="h-4 w-4 text-[#0F2942] shrink-0" />
+                          {selectedFile ? selectedFile.name : 'Choose file to attach (optional)'}
+                        </span>
+                        <span className="text-xs font-medium text-[#0F2942] shrink-0">Browse</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp"
+                          className="sr-only"
+                          onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                        />
+                      </label>
+                      {selectedFile && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFile(null)}
+                          className="rounded-md border border-slate-300 bg-white px-3 py-3 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {feedback && (

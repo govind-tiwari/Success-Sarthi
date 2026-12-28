@@ -171,6 +171,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [resetPasswordFeedback, setResetPasswordFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [newAchievement, setNewAchievement] = useState('');
   const [newMarkSubject, setNewMarkSubject] = useState('');
   const [newMarkExam, setNewMarkExam] = useState('Unit Test 1');
@@ -477,32 +479,41 @@ export const PeopleClassesModule: React.FC<Props> = ({
         explicitLoginId = '',
       ] = line.split(',').map((c) => c.trim());
       if (!name) continue;
-      const loginId = explicitLoginId || (await onAllocateStudentId());
-      parsed.push({
-        id: `stu-imp-${Date.now()}-${idx}`,
-        schoolId: settings.schoolId,
-        loginId,
-        name,
-        className,
-        section,
-        rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
-        cardCode: cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
-        guardianName,
-        guardianPhone: phone,
-        parentalConsent: false,
-        status: 'active',
-        feeDue: 3000,
-        attendancePct: 100,
-        lastRemarks: 'Imported from CSV/Excel sheet.',
-        achievements: [],
-        marks: [],
-      });
+      try {
+        const loginId = explicitLoginId || (await onAllocateStudentId());
+        parsed.push({
+          id: `stu-imp-${Date.now()}-${idx}`,
+          schoolId: settings.schoolId,
+          loginId,
+          name,
+          className,
+          section,
+          rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
+          cardCode: cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
+          guardianName,
+          guardianPhone: phone,
+          parentalConsent: false,
+          status: 'active',
+          feeDue: 3000,
+          attendancePct: 100,
+          lastRemarks: 'Imported from CSV/Excel sheet.',
+          achievements: [],
+          marks: [],
+        });
+      } catch (err) {
+        setStuFeedbackTone('err');
+        setStuFeedback(err instanceof Error ? err.message : 'Failed to allocate Student ID during CSV import.');
+        e.target.value = '';
+        return;
+      }
     }
     if (parsed.length > 0) {
       onAddStudents(parsed);
       onAddAudit('BULK_IMPORT_STUDENTS', 'student', 'csv', `Imported ${parsed.length} student records using ID sequence`);
+      setStuFeedbackTone('ok');
       setStuFeedback(`Imported ${parsed.length} student(s) from ${file.name}.`);
     } else {
+      setStuFeedbackTone('err');
       setStuFeedback('No valid rows found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)');
     }
     e.target.value = '';
@@ -1246,25 +1257,63 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 {onResetStudentPassword && (
                   <button
                     type="button"
-                    onClick={() => {
-                      void onResetStudentPassword(editingStudent);
-                      setEditingStudent({ ...editingStudent, mustChangePassword: true });
-                      setStuFeedback(`Reset password for ${editingStudent.loginId} back to "password" (forced reset on next login).`);
+                    disabled={isResettingPassword}
+                    onClick={async () => {
+                      if (isResettingPassword) return;
+                      const targetStudent = editingStudent;
+                      setIsResettingPassword(true);
+                      setResetPasswordFeedback(null);
+                      try {
+                        await onResetStudentPassword(targetStudent);
+                        setEditingStudent((prev) =>
+                          prev && prev.id === targetStudent.id ? { ...prev, mustChangePassword: true } : prev
+                        );
+                        const msg = `Reset password for ${targetStudent.loginId} back to "password" (forced reset on next login).`;
+                        setStuFeedbackTone('ok');
+                        setStuFeedback(msg);
+                        setResetPasswordFeedback({ tone: 'ok', text: msg });
+                      } catch (err) {
+                        const msg =
+                          err instanceof Error
+                            ? err.message
+                            : `Failed to reset password for ${targetStudent.loginId}.`;
+                        setStuFeedbackTone('err');
+                        setStuFeedback(msg);
+                        setResetPasswordFeedback({ tone: 'err', text: msg });
+                      } finally {
+                        setIsResettingPassword(false);
+                      }
                     }}
-                    className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
                   >
-                    Reset Password
+                    {isResettingPassword && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {isResettingPassword ? 'Resetting…' : 'Reset Password'}
                   </button>
                 )}
               <button
                 type="button"
-                onClick={() => setEditingStudent(null)}
+                onClick={() => {
+                  setEditingStudent(null);
+                  setResetPasswordFeedback(null);
+                }}
                 className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
               </div>
             </div>
+
+            {resetPasswordFeedback && (
+              <div
+                className={`rounded-md border px-3 py-2 text-xs ${
+                  resetPasswordFeedback.tone === 'err'
+                    ? 'border-rose-200 bg-rose-50 text-rose-900'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                }`}
+              >
+                {resetPasswordFeedback.text}
+              </div>
+            )}
 
             {/* Passport photo & NFC mapping inside Edit modal */}
             <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center text-xs">

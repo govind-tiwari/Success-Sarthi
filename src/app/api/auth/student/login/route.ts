@@ -26,17 +26,48 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Student ID and password are required.' }, { status: 400 });
   }
 
-  // Locate student record in erp_records by loginId (case-insensitive)
-  const { data: studentRows } = await supabase
-    .from('erp_records')
-    .select('id, data')
-    .eq('school_id', schoolId)
-    .eq('collection', 'students');
+  const escapedLoginId = loginId.replace(/[\\%_]/g, '\\$&');
 
-  const matchedRow = (studentRows ?? []).find((r) => {
-    const d = r.data as Partial<StudentRecord> | null;
-    return String(d?.loginId || '').trim().toUpperCase() === loginId.toUpperCase();
-  });
+  // Look up indexed student_credentials row first (case-insensitive login_id)
+  let { data: cred, error: credError } = await supabase
+    .from('student_credentials')
+    .select('*')
+    .eq('school_id', schoolId)
+    .ilike('login_id', escapedLoginId)
+    .maybeSingle();
+
+  if (credError) {
+    return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
+  }
+
+  let matchedRow: { id: string; data: unknown } | null = null;
+  if (cred?.student_id) {
+    const stuRes = await supabase
+      .from('erp_records')
+      .select('id, data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'students')
+      .eq('id', String(cred.student_id))
+      .maybeSingle();
+    if (stuRes.error) {
+      return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
+    }
+    matchedRow = stuRes.data;
+  } else {
+    // Fallback for students predating migration 0005: targeted JSONB lookup
+    const stuRes = await supabase
+      .from('erp_records')
+      .select('id, data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'students')
+      .ilike('data->>loginId', escapedLoginId)
+      .limit(1)
+      .maybeSingle();
+    if (stuRes.error) {
+      return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
+    }
+    matchedRow = stuRes.data;
+  }
 
   if (!matchedRow) {
     return NextResponse.json({ error: 'Invalid Student ID or password.' }, { status: 401 });
@@ -45,14 +76,7 @@ export async function POST(request: Request) {
   const student = matchedRow.data as StudentRecord;
   const studentId = String(matchedRow.id);
 
-  // Check credential row; auto-initialize default password if this student predates migration 0005
-  let { data: cred } = await supabase
-    .from('student_credentials')
-    .select('*')
-    .eq('school_id', schoolId)
-    .eq('student_id', studentId)
-    .maybeSingle();
-
+  // Auto-initialize default password if this student predates migration 0005
   if (!cred) {
     await ensureStudentCredentialInSupabase(supabase, schoolId, studentId, student.loginId);
     const reloaded = await supabase
@@ -61,6 +85,9 @@ export async function POST(request: Request) {
       .eq('school_id', schoolId)
       .eq('student_id', studentId)
       .maybeSingle();
+    if (reloaded.error) {
+      return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
+    }
     cred = reloaded.data;
   }
 

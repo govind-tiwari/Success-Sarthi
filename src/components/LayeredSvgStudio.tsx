@@ -77,11 +77,10 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
     setRawSvg(new XMLSerializer().serializeToString(svgEl));
   };
 
-  const toggleLayerVisibility = (layerId: string) => {
+  const toggleLayerVisibility = (index: number) => {
     updateSvgDom((svgEl) => {
-      const target = Array.from(svgEl.children).find(
-        (el) => el.tagName.toLowerCase() === 'g' && (el.getAttribute('id') || '') === layerId
-      );
+      const groups = Array.from(svgEl.children).filter((el) => el.tagName.toLowerCase() === 'g');
+      const target = groups[index];
       if (!target) return;
       const hidden = target.getAttribute('display') === 'none';
       if (hidden) target.removeAttribute('display');
@@ -101,11 +100,10 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
     });
   };
 
-  const recolorLayer = (layerId: string, color: string) => {
+  const recolorLayer = (index: number, color: string) => {
     updateSvgDom((svgEl) => {
-      const target = Array.from(svgEl.children).find(
-        (el) => el.tagName.toLowerCase() === 'g' && (el.getAttribute('id') || '') === layerId
-      );
+      const groups = Array.from(svgEl.children).filter((el) => el.tagName.toLowerCase() === 'g');
+      const target = groups[index];
       const firstShape = target?.querySelector('rect, circle, path, polygon, ellipse');
       if (firstShape) firstShape.setAttribute('fill', color);
     });
@@ -129,12 +127,12 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
         headers,
         body: JSON.stringify({ prompt, aspectRatio }),
       });
-      const data = await res.json();
+      const data = (await res.json().catch(() => ({}))) as { svg?: string; error?: string };
       if (!res.ok) {
         setErrorMessage(data.error || 'SVG generation failed.');
         return;
       }
-      setRawSvg(data.svg);
+      if (data.svg) setRawSvg(data.svg);
       setStatusMessage('Generated editable layered SVG with gemini-nano-banana-3.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to reach SVG generation endpoint.');
@@ -268,12 +266,12 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
             <h3 className="text-sm font-semibold text-[#0F2942]">Layers ({layers.length})</h3>
             <div className="mt-3 divide-y divide-slate-100">
               {layers.map((layer, idx) => (
-                <div key={layer.id} className="flex items-center justify-between gap-2 py-2.5">
+                <div key={`${layer.id}-${idx}`} className="flex items-center justify-between gap-2 py-2.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <input
                       type="color"
                       value={layer.fill}
-                      onChange={(e) => recolorLayer(layer.id, e.target.value)}
+                      onChange={(e) => recolorLayer(idx, e.target.value)}
                       title={`Change primary fill for ${layer.label}`}
                       className="h-6 w-6 cursor-pointer rounded border border-slate-300 bg-transparent p-0"
                     />
@@ -300,7 +298,7 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleLayerVisibility(layer.id)}
+                      onClick={() => toggleLayerVisibility(idx)}
                       className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       aria-label="Toggle layer visibility"
                     >

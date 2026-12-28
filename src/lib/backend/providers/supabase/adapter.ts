@@ -47,15 +47,19 @@ const BOOTSTRAPPED_ADMIN_EMAIL = 'Govindtiwari1998@gmail.com';
 
 function mapSupabaseRole(raw?: string, email?: string | null, emailVerified?: boolean): AppUser['role'] {
   const value = (raw ?? '').toLowerCase();
+  if (value === 'owner') return 'owner';
   if (value === 'admin') return 'admin';
+  if (value === 'executive') return 'executive';
   if (value === 'staff') return 'staff';
   if (value === 'office_staff') return 'office_staff';
   if (value === 'teacher') return 'teacher';
+  if (value === 'parent') return 'parent';
   if (value === 'student_parent') return 'student_parent';
+  if (value === 'visitor') return 'visitor';
   if (email && emailVerified && email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
-    return 'admin';
+    return 'owner';
   }
-  return 'staff';
+  return 'visitor';
 }
 
 export class SupabaseBackendAdapter implements BackendAdapter {

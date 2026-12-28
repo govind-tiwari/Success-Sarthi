@@ -75,7 +75,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ svg: svgContent, previewDataUrl, model: 'gemini-nano-banana-3' });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
-    const isQuotaOrAuth = /429|RESOURCE_EXHAUSTED|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg);
-    return NextResponse.json({ error: msg }, { status: isQuotaOrAuth ? 402 : 500 });
+    if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
+      return NextResponse.json({ error: 'SVG generation rate limit reached. Please try again later.' }, { status: 429 });
+    }
+    if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+      return NextResponse.json({ error: 'SVG generation service is misconfigured on the server.' }, { status: 503 });
+    }
+    return NextResponse.json({ error: 'SVG generation failed.' }, { status: 500 });
   }
 }

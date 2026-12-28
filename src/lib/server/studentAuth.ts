@@ -97,8 +97,12 @@ export function readStudentSessionFromRequest(request: Request): StudentSessionP
     .map((s) => s.trim())
     .find((s) => s.startsWith(`${STUDENT_SESSION_COOKIE}=`));
   if (!match) return null;
-  const token = decodeURIComponent(match.slice(STUDENT_SESSION_COOKIE.length + 1));
-  return verifyStudentSessionToken(token);
+  try {
+    const token = decodeURIComponent(match.slice(STUDENT_SESSION_COOKIE.length + 1));
+    return verifyStudentSessionToken(token);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -122,7 +126,7 @@ export async function ensureStudentCredentialInSupabase(
     .eq('student_id', studentId)
     .maybeSingle();
 
-  if (existing.data) return;
+  if (existing.error || existing.data) return;
 
   await supabase
     .from('student_credentials')
@@ -134,7 +138,7 @@ export async function ensureStudentCredentialInSupabase(
         password_hash: hashStudentPassword(DEFAULT_STUDENT_PASSWORD),
         must_change_password: true,
       },
-      { onConflict: 'school_id,student_id' }
+      { onConflict: 'school_id,student_id', ignoreDuplicates: true }
     )
     .then(() => {});
 }

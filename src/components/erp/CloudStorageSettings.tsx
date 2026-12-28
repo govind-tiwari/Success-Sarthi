@@ -43,8 +43,10 @@ export const CloudStorageSettings: React.FC<Props> = ({
 
   useEffect(() => {
     fetch('/api/infra/status')
-      .then((r) => r.json())
-      .then(setInfra)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setInfra(data as InfraStatus);
+      })
       .catch(() => {});
   }, []);
 
@@ -462,14 +464,14 @@ export const CloudStorageSettings: React.FC<Props> = ({
               </div>
               <div className="flex justify-between py-2">
                 <span className="text-slate-600">Cloudflare R2 Presign</span>
-                <span className={infra?.storage.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
-                  {infra?.storage.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
+                <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
+                  {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
                 </span>
               </div>
               <div className="flex justify-between py-2">
                 <span className="text-slate-600">Razorpay Webhook Secret</span>
-                <span className={infra?.payments.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
-                  {infra?.payments.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
+                <span className={infra?.payments?.razorpayConfigured ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                  {infra?.payments?.razorpayConfigured ? 'Configured' : 'Prototype Verify Mode'}
                 </span>
               </div>
               <div className="flex justify-between py-2">

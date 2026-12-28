@@ -120,7 +120,7 @@ export function canWriteCollection(
   }
   const normalized = normalizeRole(role);
   if (!normalized) return false;
-  if (collection === 'users') return false; // Always restricted to /api/admin/users
+  if (collection === 'users' || collection === 'audit_logs') return false; // Server-only collections
   if (normalized === 'owner') return true;
   if (normalized === 'parent') return false;
 
@@ -140,7 +140,6 @@ export function canWriteCollection(
       return normalized === 'executive' || normalized === 'staff';
     case 'attendance':
     case 'notices':
-    case 'audit_logs':
       return normalized === 'executive' || normalized === 'staff' || normalized === 'teacher';
     case 'academics':
       return normalized === 'executive' || normalized === 'teacher';

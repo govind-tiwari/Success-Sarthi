@@ -1,5 +1,6 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { computeToppers, formatStudentId, normalizeNfcUid } from '@/lib/erpHelpers';
+import { computeToppers, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
@@ -199,10 +200,14 @@ export async function GET(request: Request) {
     authorized && canReadAdminConsole(authorized.role, authorized.approvalStatus)
   );
 
-  const { data: rows, error } = await supabase
+  let recordsQuery = supabase
     .from('erp_records')
     .select('collection, id, data')
     .eq('school_id', schoolId);
+  if (!isApproved) {
+    recordsQuery = recordsQuery.eq('collection', 'content');
+  }
+  const { data: rows, error } = await recordsQuery;
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -271,6 +276,23 @@ export async function PUT(request: Request) {
     if (authCheck.errorResponse) return authCheck.errorResponse;
 
     const s = body.settings;
+    const rawLogoUrl = String(s.schoolLogoUrl || '').trim();
+    if (rawLogoUrl) {
+      const isAllowedLogoUrl =
+        rawLogoUrl.startsWith('https://') ||
+        rawLogoUrl.startsWith('http://') ||
+        (rawLogoUrl.startsWith('/') && !rawLogoUrl.startsWith('//')) ||
+        /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawLogoUrl);
+      if (!isAllowedLogoUrl) {
+        return NextResponse.json(
+          {
+            error:
+              'Invalid schoolLogoUrl. Only http(s), relative paths, or base64 png/jpeg/webp images are allowed.',
+          },
+          { status: 400 }
+        );
+      }
+    }
     const dbStart = Date.now();
     const [{ error }, { error: brandingError }] = await Promise.all([
       supabase.from('school_settings').upsert({
@@ -298,7 +320,7 @@ export async function PUT(request: Request) {
             schoolAddress: String(s.schoolAddress || '').trim().slice(0, 200),
             schoolPhone: String(s.schoolPhone || '').trim().slice(0, 60),
             schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
-            schoolLogoUrl: String(s.schoolLogoUrl || '').trim().slice(0, 40000),
+            schoolLogoUrl: rawLogoUrl.slice(0, 40000),
             showTopperBanner: s.showTopperBanner !== false,
             featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
             libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
@@ -331,6 +353,12 @@ export async function PUT(request: Request) {
 
   if (!body?.collection || !ALLOWED_COLLECTIONS.has(body.collection) || !Array.isArray(body.records)) {
     return NextResponse.json({ error: 'Invalid ERP upsert payload.' }, { status: 400 });
+  }
+  if (body.collection === 'audit_logs') {
+    return NextResponse.json({ error: 'Audit logs are immutable and cannot be modified by clients.' }, { status: 403 });
+  }
+  if (body.records.length > 200) {
+    return NextResponse.json({ error: 'Cannot upsert more than 200 records in a single request.' }, { status: 400 });
   }
 
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
@@ -413,7 +441,10 @@ export async function PUT(request: Request) {
       consent_verified: Boolean(item.consentVerified),
       updated_at: now,
     }));
-    await supabase.from('school_content').upsert(cmsRows);
+    const { error: contentSyncError } = await supabase.from('school_content').upsert(cmsRows);
+    if (contentSyncError) {
+      return NextResponse.json({ error: contentSyncError.message }, { status: 500 });
+    }
   } else if (body.collection === 'admissions') {
     const admissionRows = (normalizedRecords as unknown as AdmissionRecord[]).map((adm) => ({
       id: adm.id,
@@ -427,7 +458,10 @@ export async function PUT(request: Request) {
       document_key: adm.documentKey ?? null,
       status: adm.status,
     }));
-    await supabase.from('admission_enquiries').upsert(admissionRows);
+    const { error: admissionSyncError } = await supabase.from('admission_enquiries').upsert(admissionRows);
+    if (admissionSyncError) {
+      return NextResponse.json({ error: admissionSyncError.message }, { status: 500 });
+    }
   }
 
   void notifyErpCollectionMutation(supabase, {
@@ -471,15 +505,23 @@ export async function POST(request: Request) {
 
   if (body?.action === 'submitAdmission' && body.enquiry) {
     const e = body.enquiry;
-    const id = `adm_${Date.now()}`;
+    const applicantName = String(e.applicantName || '').trim().slice(0, 120);
+    const phone = String(e.phone || '').trim().slice(0, 20);
+    if (!applicantName || !phone) {
+      return NextResponse.json(
+        { error: 'Applicant name and phone number are required.' },
+        { status: 400 }
+      );
+    }
+    const id = `adm_${crypto.randomUUID()}`;
     const createdAt = new Date().toISOString().slice(0, 10);
     const { error } = await supabase.from('admission_enquiries').insert({
       id,
       school_id: schoolId,
-      applicant_name: String(e.applicantName || '').trim().slice(0, 120),
+      applicant_name: applicantName,
       target_class: String(e.targetClass || '').trim().slice(0, 40),
       guardian_name: String(e.guardianName || '').trim().slice(0, 120),
-      phone: String(e.phone || '').trim().slice(0, 20),
+      phone,
       email: String(e.email || '').trim().slice(0, 160),
       notes: String(e.notes || '').trim().slice(0, 600),
       document_key: e.documentKey ? String(e.documentKey).slice(0, 240) : null,
@@ -487,16 +529,17 @@ export async function POST(request: Request) {
     });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-    await supabase.from('erp_records').upsert(
+    const { error: erpError } = await supabase.from('erp_records').upsert(
       {
         school_id: schoolId,
         collection: 'admissions',
         id,
-        data: { ...e, id, schoolId, status: 'pending', createdAt },
+        data: { ...e, applicantName, phone, id, schoolId, status: 'pending', createdAt },
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'school_id,collection,id' }
     );
+    if (erpError) return NextResponse.json({ error: erpError.message }, { status: 500 });
 
     void notifyAdmissionSubmitted(supabase, {
       schoolId,
@@ -554,31 +597,25 @@ export async function POST(request: Request) {
 
   if (body?.action === 'allocateStudentId') {
     const rpc = await supabase.rpc('next_student_id', { p_school_id: schoolId });
-    if (!rpc.error && typeof rpc.data === 'string' && rpc.data.trim()) {
-      const { data: settingsRow } = await supabase
-        .from('school_settings')
-        .select('student_id_next_seq')
-        .eq('school_id', schoolId)
-        .maybeSingle();
-      return NextResponse.json({
-        studentId: rpc.data,
-        nextSeq: Number(settingsRow?.student_id_next_seq ?? 1),
-      });
+    if (rpc.error || typeof rpc.data !== 'string' || !rpc.data.trim()) {
+      return NextResponse.json(
+        {
+          error:
+            rpc.error?.message ||
+            'Atomic student ID sequence allocator (next_student_id) is unavailable.',
+        },
+        { status: 503 }
+      );
     }
-
-    const cfg = body.currentSettings ?? mapSettingsRow(schoolId, null);
-    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
-    const studentId = formatStudentId(cfg, seq);
-    const nextSeq = seq + 1;
-    await supabase.from('school_settings').upsert({
-      school_id: schoolId,
-      school_name: cfg.schoolName || 'Success Sarthi',
-      student_id_prefix: cfg.studentIdPrefix,
-      student_id_next_seq: nextSeq,
-      student_id_padding: cfg.studentIdPadding,
-      student_id_suffix: cfg.studentIdSuffix,
+    const { data: settingsRow } = await supabase
+      .from('school_settings')
+      .select('student_id_next_seq')
+      .eq('school_id', schoolId)
+      .maybeSingle();
+    return NextResponse.json({
+      studentId: rpc.data,
+      nextSeq: Number(settingsRow?.student_id_next_seq ?? 1),
     });
-    return NextResponse.json({ studentId, nextSeq });
   }
 
   return NextResponse.json({ error: 'Unsupported action.' }, { status: 400 });
@@ -599,6 +636,9 @@ export async function DELETE(request: Request) {
   if (collection === 'audit_logs') {
     return NextResponse.json({ error: 'Audit logs are immutable and cannot be deleted.' }, { status: 403 });
   }
+  if (collection === 'settings') {
+    return NextResponse.json({ error: 'School settings cannot be deleted.' }, { status: 403 });
+  }
 
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
@@ -618,9 +658,14 @@ export async function DELETE(request: Request) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
   if (collection === 'content') {
-    await supabase.from('school_content').delete().eq('school_id', schoolId).eq('id', id);
+    const { error: syncError } = await supabase.from('school_content').delete().eq('school_id', schoolId).eq('id', id);
+    if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
   } else if (collection === 'admissions') {
-    await supabase.from('admission_enquiries').delete().eq('school_id', schoolId).eq('id', id);
+    const { error: syncError } = await supabase.from('admission_enquiries').delete().eq('school_id', schoolId).eq('id', id);
+    if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
+  } else if (collection === 'students') {
+    const { error: syncError } = await supabase.from('student_credentials').delete().eq('school_id', schoolId).eq('student_id', id);
+    if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true, id });

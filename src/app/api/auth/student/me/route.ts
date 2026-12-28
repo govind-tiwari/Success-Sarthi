@@ -19,8 +19,20 @@ export async function GET(request: Request) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
 
+  // Check live DB flag so admin password resets take effect immediately
+  const { data: credRow, error: credErr } = await supabase
+    .from('student_credentials')
+    .select('must_change_password')
+    .eq('school_id', session.schoolId)
+    .eq('student_id', session.studentId)
+    .maybeSingle();
+
+  if (credErr) {
+    return NextResponse.json({ error: credErr.message }, { status: 500 });
+  }
+
   // Strictly block access to student portal data until default password is changed!
-  if (session.mustChangePassword) {
+  if (session.mustChangePassword || credRow?.must_change_password) {
     return NextResponse.json({
       authenticated: true,
       mustChangePassword: true,
@@ -109,11 +121,12 @@ export async function GET(request: Request) {
   }
 
   const bills = ((grouped.bills ?? []) as FeeBill[])
-    .filter((b) => b.studentId === student.id || b.studentName === student.name)
-    .sort((a, b) => `${b.dateKey || ''}${b.createdAt || ''}`.localeCompare(`${a.dateKey || ''}${a.createdAt || ''}`));
+    .filter((b) => b.studentId === student.id)
+    .toSorted((a, b) => `${b.dateKey || ''}${b.createdAt || ''}`.localeCompare(`${a.dateKey || ''}${a.createdAt || ''}`));
 
   const notices = ((grouped.notices ?? []) as NoticeRecord[])
     .filter((n) => {
+      if (n.status && n.status !== 'sent') return false;
       if (n.audience === 'everyone') return true;
       const t = (n.targetValue || '').trim().toLowerCase();
       if (n.audience === 'class') return t === studentClass || t === classTag;

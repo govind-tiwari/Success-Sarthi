@@ -74,7 +74,10 @@ function matchesStudentEvent(student: StudentRecord, evt: AttendanceEvent): bool
 }
 
 function csvCell(val: string | number): string {
-  const s = String(val ?? '');
+  let s = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   const escaped = s.replace(/"/g, '""');
   return /[",\n]/.test(escaped) ? `"${escaped}"` : escaped;
 }

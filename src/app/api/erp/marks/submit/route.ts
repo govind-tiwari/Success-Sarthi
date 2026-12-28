@@ -63,6 +63,9 @@ export async function POST(request: Request) {
       { status: 400 }
     );
   }
+  if (entries.length > 200) {
+    return NextResponse.json({ error: 'Cannot submit more than 200 entries in a single request.' }, { status: 400 });
+  }
 
   const dbStart = Date.now();
   const { data: rows, error } = await supabase
@@ -85,7 +88,8 @@ export async function POST(request: Request) {
     if (r.collection === 'classes') classes.push(r.data as SchoolClass);
   }
 
-  // Enforce subject/class assignment check for teachers if their staff profile defines assignments
+  // Enforce subject/class assignment check for teachers (fail closed if staff profile missing)
+  let teacherAssignedClasses: string[] = [];
   if (role === 'teacher') {
     const emailLower = (authCheck.user.email || '').trim().toLowerCase();
     const displayLower = (authCheck.user.displayName || '').trim().toLowerCase();
@@ -94,27 +98,31 @@ export async function POST(request: Request) {
         (emailLower && (st.email || '').trim().toLowerCase() === emailLower) ||
         (displayLower && st.name.trim().toLowerCase() === displayLower)
     );
-    if (matchedStaff) {
-      const assignedSubjects = (matchedStaff.assignedSubjects ?? []).map((x) => x.trim().toLowerCase());
-      if (assignedSubjects.length > 0 && !assignedSubjects.includes(subject.toLowerCase())) {
-        return NextResponse.json(
-          { error: `You are not assigned to submit marks for "${subject}". Assigned: ${matchedStaff.assignedSubjects!.join(', ')}.` },
-          { status: 403 }
-        );
-      }
-      const classTag = `${className}-${section}`.toLowerCase();
-      const assignedClasses = (matchedStaff.assignedClasses ?? []).map((x) => x.trim().toLowerCase());
-      if (
-        className &&
-        assignedClasses.length > 0 &&
-        !assignedClasses.includes(classTag) &&
-        !assignedClasses.includes(className.toLowerCase())
-      ) {
-        return NextResponse.json(
-          { error: `You are not assigned to class ${className}-${section}. Assigned: ${matchedStaff.assignedClasses.join(', ')}.` },
-          { status: 403 }
-        );
-      }
+    if (!matchedStaff) {
+      return NextResponse.json(
+        { error: 'No staff profile is linked to your teacher account. Contact the school Owner.' },
+        { status: 403 }
+      );
+    }
+    const assignedSubjects = (matchedStaff.assignedSubjects ?? []).map((x) => x.trim().toLowerCase());
+    if (assignedSubjects.length > 0 && !assignedSubjects.includes(subject.toLowerCase())) {
+      return NextResponse.json(
+        { error: `You are not assigned to submit marks for "${subject}". Assigned: ${matchedStaff.assignedSubjects!.join(', ')}.` },
+        { status: 403 }
+      );
+    }
+    teacherAssignedClasses = (matchedStaff.assignedClasses ?? []).map((x) => x.trim().toLowerCase());
+    const classTag = `${className}-${section}`.toLowerCase();
+    if (
+      className &&
+      teacherAssignedClasses.length > 0 &&
+      !teacherAssignedClasses.includes(classTag) &&
+      !teacherAssignedClasses.includes(className.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { error: `You are not assigned to class ${className}-${section}. Assigned: ${matchedStaff.assignedClasses.join(', ')}.` },
+        { status: 403 }
+      );
     }
   }
 
@@ -135,8 +143,26 @@ export async function POST(request: Request) {
   for (const entry of entries) {
     const target = students.find((s) => s.id === entry.studentId);
     if (!target) continue;
-    const maxScore = Math.max(1, Math.min(1000, Number(entry.maxScore) || 100));
-    const score = Math.max(0, Math.min(maxScore, Number(entry.score) || 0));
+    if (role === 'teacher' && teacherAssignedClasses.length > 0) {
+      const targetClass = (target.className || '').trim().toLowerCase();
+      const targetTag = `${targetClass}-${(target.section || '').trim().toLowerCase()}`;
+      if (!teacherAssignedClasses.includes(targetTag) && !teacherAssignedClasses.includes(targetClass)) {
+        return NextResponse.json(
+          { error: `You are not assigned to student ${target.name} (${target.className}-${target.section}).` },
+          { status: 403 }
+        );
+      }
+    }
+    const rawMax = Number(entry.maxScore ?? 100);
+    const rawScore = Number(entry.score);
+    if (!Number.isFinite(rawMax) || rawMax <= 0 || rawMax > 1000) {
+      return NextResponse.json({ error: `Invalid maxScore for student ${target.name}. Must be between 1 and 1000.` }, { status: 400 });
+    }
+    if (!Number.isFinite(rawScore) || rawScore < 0 || rawScore > rawMax) {
+      return NextResponse.json({ error: `Invalid score for student ${target.name}. Must be between 0 and ${rawMax}.` }, { status: 400 });
+    }
+    const maxScore = rawMax;
+    const score = rawScore;
     const grade = calculateGrade(score, maxScore);
 
     const nextMark: StudentMark = {

@@ -125,6 +125,17 @@ export async function PATCH(request: Request) {
       { status: 400 }
     );
   }
+  if (
+    body?.role !== undefined &&
+    isOwnerRole(body.role) &&
+    !authCheck.user.isProtectedAdmin &&
+    !isOwnerRole(authCheck.user.role)
+  ) {
+    return NextResponse.json(
+      { error: 'Only an Owner can assign the owner/admin role.' },
+      { status: 403 }
+    );
+  }
   if (body?.approvalStatus !== undefined && !VALID_APPROVAL_STATUSES.has(body.approvalStatus)) {
     return NextResponse.json({ error: 'Invalid approvalStatus.' }, { status: 400 });
   }
@@ -177,6 +188,30 @@ export async function PATCH(request: Request) {
 
   if (updErr) {
     return NextResponse.json({ error: updErr.message }, { status: 500 });
+  }
+
+  // Keep denormalized erp_records users snapshot in sync
+  const { error: erpUserErr } = await supabase.from('erp_records').upsert(
+    {
+      school_id: schoolId,
+      collection: 'users',
+      id: targetUserId,
+      data: {
+        id: targetUserId,
+        schoolId,
+        email: (updated.email as string | null) ?? null,
+        displayName: String(updated.display_name || updated.email || 'User'),
+        emailVerified: Boolean(updated.email_verified),
+        role: nextRole,
+        approvalStatus: nextStatus,
+        isProtectedAdmin: Boolean(updated.is_protected_admin),
+      },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'school_id,collection,id' }
+  );
+  if (erpUserErr) {
+    return NextResponse.json({ error: erpUserErr.message }, { status: 500 });
   }
 
   if (nextRole !== target.role) {

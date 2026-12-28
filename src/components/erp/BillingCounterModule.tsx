@@ -157,23 +157,31 @@ export const BillingCounterModule: React.FC<Props> = ({
       setFeedback({ tone: 'err', text: 'Issue a Razorpay/Cashfree paid bill first to test duplicate webhook protection.' });
       return;
     }
-    const res = await fetch('/api/payments/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        gateway: 'razorpay',
-        eventId: sampleBill.gatewayEventId,
-        billNumber: sampleBill.billNumber,
-        amount: sampleBill.total,
-      }),
-    });
-    const data = await res.json();
-    setFeedback({
-      tone: 'ok',
-      text: data.duplicate
-        ? `Idempotency verified: ${data.message}`
-        : 'Recorded initial webhook event. Click again to verify duplicate rejection.',
-    });
+    try {
+      const res = await fetch('/api/payments/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          gateway: 'razorpay',
+          eventId: sampleBill.gatewayEventId,
+          billNumber: sampleBill.billNumber,
+          amount: sampleBill.total,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { duplicate?: boolean; message?: string; error?: string };
+      if (!res.ok) {
+        setFeedback({ tone: 'err', text: data.error || `Webhook verification failed (HTTP ${res.status}).` });
+        return;
+      }
+      setFeedback({
+        tone: 'ok',
+        text: data.duplicate
+          ? `Idempotency verified: ${data.message}`
+          : 'Recorded initial webhook event. Click again to verify duplicate rejection.',
+      });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to reach webhook endpoint.' });
+    }
   };
 
   const handleExportCsv = () => {
