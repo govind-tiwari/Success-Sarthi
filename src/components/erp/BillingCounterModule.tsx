@@ -6,6 +6,7 @@ import { formatClassLabel } from '../../lib/erpHelpers';
 import type { FeeBill, InventoryItem, StudentRecord } from '../../types/erp';
 
 interface Props {
+  schoolId: string;
   students: StudentRecord[];
   inventory: InventoryItem[];
   bills: FeeBill[];
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export const BillingCounterModule: React.FC<Props> = ({
+  schoolId,
   students,
   inventory,
   bills,
@@ -35,6 +37,9 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [lateFee, setLateFee] = useState(0);
   const [paymentMode, setPaymentMode] = useState<FeeBill['paymentMode']>('razorpay');
   const [billStatus, setBillStatus] = useState<'paid' | 'pending'>('paid');
+  const [gatewayOrderId, setGatewayOrderId] = useState('');
+  const [gatewayPaymentId, setGatewayPaymentId] = useState('');
+  const [gatewaySignature, setGatewaySignature] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [isIssuing, setIsIssuing] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<FeeBill | null>(null);
@@ -106,28 +111,45 @@ export const BillingCounterModule: React.FC<Props> = ({
       let gatewayEventId: string | undefined;
 
       if (billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')) {
-        const eventId = `evt_${paymentMode}_${billNumber}`;
-        const res = await fetch('/api/payments/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            gateway: paymentMode,
-            eventId,
-            billNumber,
-            amount: total,
-          }),
-        });
-        const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
-        if (!res.ok || !verify?.verified) {
-          setFeedback({ tone: 'err', text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}` });
-          return;
+        const orderId = gatewayOrderId.trim();
+        const paymentId = gatewayPaymentId.trim();
+        const signature = gatewaySignature.trim();
+        const hasAnyGatewayField = Boolean(orderId || paymentId || signature);
+        if (hasAnyGatewayField) {
+          if (!orderId || !paymentId || !signature) {
+            setFeedback({
+              tone: 'err',
+              text: 'To cryptographically verify an online payment, enter Order ID, Payment ID, and Signature together (or leave all three blank to record as a manual counter reference).',
+            });
+            return;
+          }
+          const res = await fetch('/api/payments/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              gateway: paymentMode,
+              orderId,
+              paymentId,
+              signature,
+              billNumber,
+              amount: total,
+            }),
+          });
+          const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
+          if (!res.ok || !verify?.verified) {
+            setFeedback({ tone: 'err', text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}` });
+            return;
+          }
+          gatewayEventId = paymentId;
+        } else {
+          // Manual counter entry without online gateway signature
+          gatewayEventId = `manual_ref_${paymentMode}_${billNumber}`;
         }
-        gatewayEventId = eventId;
       }
 
       const bill: FeeBill = {
         id: `bil-${Date.now()}`,
-        schoolId: 'success-sarthi',
+        schoolId,
         billNumber,
         studentId: matchedStudent.id,
         studentName: matchedStudent.name,
@@ -153,7 +175,14 @@ export const BillingCounterModule: React.FC<Props> = ({
       setSelectedSkus([]);
       setDiscount(0);
       setLateFee(0);
-      setFeedback({ tone: 'ok', text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()}).` });
+      setGatewayOrderId('');
+      setGatewayPaymentId('');
+      setGatewaySignature('');
+      const refNote =
+        gatewayEventId && gatewayEventId.startsWith('manual_ref_')
+          ? ' (recorded as manual payment reference — unverified online)'
+          : '';
+      setFeedback({ tone: 'ok', text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.` });
     } catch (err) {
       setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to issue receipt.' });
     } finally {
@@ -161,51 +190,25 @@ export const BillingCounterModule: React.FC<Props> = ({
     }
   };
 
-  const handleTestDuplicateWebhook = async () => {
-    const sampleBill = bills.find((b) => b.gatewayEventId);
-    if (!sampleBill?.gatewayEventId) {
-      setFeedback({ tone: 'err', text: 'Issue a Razorpay/Cashfree paid bill first to test duplicate webhook protection.' });
-      return;
-    }
-    try {
-      const res = await fetch('/api/payments/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          gateway: 'razorpay',
-          eventId: sampleBill.gatewayEventId,
-          billNumber: sampleBill.billNumber,
-          amount: sampleBill.total,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { duplicate?: boolean; message?: string; error?: string };
-      if (!res.ok) {
-        setFeedback({ tone: 'err', text: data.error || `Webhook verification failed (HTTP ${res.status}).` });
-        return;
-      }
-      setFeedback({
-        tone: 'ok',
-        text: data.duplicate
-          ? `Idempotency verified: ${data.message}`
-          : 'Recorded initial webhook event. Click again to verify duplicate rejection.',
-      });
-    } catch (err) {
-      setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to reach webhook endpoint.' });
-    }
-  };
-
   const handleExportCsv = () => {
+    const csvSafe = (val: unknown) => {
+      let s = String(val ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const headers = ['Bill Number', 'Date', 'Student', 'Class', 'Subtotal', 'Discount', 'Late Fee', 'Total', 'Mode', 'Status', 'Reason'];
     const rows = bills.map((b) =>
       [b.billNumber, b.dateKey, b.studentName, b.className, b.subtotal, b.discount, b.lateFee, b.total, b.paymentMode, b.status, b.reason || '']
-        .map((val) => `"${String(val).replace(/"/g, '""')}"`)
+        .map(csvSafe)
         .join(',')
     );
     const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `success-sarthi-billing-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `${schoolId}-billing-report-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -356,8 +359,8 @@ export const BillingCounterModule: React.FC<Props> = ({
                 onChange={(e) => setPaymentMode(e.target.value as FeeBill['paymentMode'])}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
               >
-                <option value="razorpay">Razorpay Online</option>
-                <option value="cashfree">Cashfree Online</option>
+                <option value="razorpay">Razorpay (Manual Ref / Verify)</option>
+                <option value="cashfree">Cashfree (Manual Ref / Verify)</option>
                 <option value="upi">Counter UPI</option>
                 <option value="cash">Cash</option>
                 <option value="cheque">Cheque</option>
@@ -376,6 +379,43 @@ export const BillingCounterModule: React.FC<Props> = ({
               </select>
             </div>
           </div>
+
+          {billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree') && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+              <p className="font-medium text-slate-700">
+                Optional {paymentMode === 'razorpay' ? 'Razorpay' : 'Cashfree'} Verification Fields
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Leave blank to record this receipt as a manual counter payment reference. Fill all three to verify the cryptographic signature via <span className="font-mono">/api/payments/verify</span>.
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  aria-label="Gateway Order ID"
+                  value={gatewayOrderId}
+                  onChange={(e) => setGatewayOrderId(e.target.value)}
+                  placeholder="order_..."
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                />
+                <input
+                  type="text"
+                  aria-label="Gateway Payment ID"
+                  value={gatewayPaymentId}
+                  onChange={(e) => setGatewayPaymentId(e.target.value)}
+                  placeholder="pay_..."
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                />
+                <input
+                  type="text"
+                  aria-label="Gateway Signature"
+                  value={gatewaySignature}
+                  onChange={(e) => setGatewaySignature(e.target.value)}
+                  placeholder="Signature hash"
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px]"
+                />
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-between border-t border-slate-200 pt-4">
             <div>
@@ -624,19 +664,14 @@ export const BillingCounterModule: React.FC<Props> = ({
 
       <details className="rounded-lg border border-slate-200 bg-white px-5 py-3 text-xs no-print">
         <summary className="cursor-pointer font-semibold text-slate-700 select-none">
-          System Diagnostics (Payment Gateway Idempotency)
+          System Diagnostics (Payment Gateway Verification)
         </summary>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
           <p className="text-slate-600">
-            Verify duplicate Razorpay/Cashfree webhook replay protection against an existing online receipt.
+            Cryptographic payment verification on <span className="font-mono">/api/payments/verify</span> requires a valid{' '}
+            <span className="font-mono">orderId</span>, <span className="font-mono">paymentId</span>, and{' '}
+            <span className="font-mono">signature</span> from Razorpay/Cashfree Checkout. Synthetic webhook replay from the counter is disabled.
           </p>
-          <button
-            type="button"
-            onClick={() => void handleTestDuplicateWebhook()}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            Test Duplicate Webhook
-          </button>
         </div>
       </details>
     </div>

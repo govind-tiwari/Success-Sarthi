@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileSpreadsheet, Printer, User } from 'lucide-react';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import { normalizeRole } from '../../lib/auth/permissions';
@@ -94,6 +94,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   currentUserName,
   currentUserEmail,
 }) => {
+  const idPrefix = useId();
   const todayKey = useMemo(() => toIstDateKey(Date.now()), []);
   const isTeacherOnly = normalizeRole(currentUserRole) === 'teacher';
 
@@ -259,7 +260,9 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
       String(s || '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const rowsHtml = rows
       .map(
         (r, i) => `
@@ -329,10 +332,11 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label htmlFor={`${idPrefix}-scope`} className="block text-xs font-medium text-slate-700">
                 {isTeacherOnly ? 'Assigned Class' : 'Class / Scope'}
               </label>
               <select
+                id={`${idPrefix}-scope`}
                 value={effectiveScope}
                 onChange={(e) => setSelectedScope(e.target.value)}
                 className="mt-1 min-w-[200px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -348,7 +352,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700">Attendance Date</label>
+              <label htmlFor={`${idPrefix}-date`} className="block text-xs font-medium text-slate-700">Attendance Date</label>
               <div className="mt-1 flex items-center gap-1">
                 <button
                   type="button"
@@ -359,6 +363,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                   <ChevronLeft className="h-4 w-4" />
                 </button>
                 <input
+                  id={`${idPrefix}-date`}
                   type="date"
                   value={selectedDateKey}
                   max={todayKey}

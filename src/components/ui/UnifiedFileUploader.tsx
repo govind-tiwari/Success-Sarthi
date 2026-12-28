@@ -246,7 +246,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   folder,
   schoolId = 'success-sarthi',
   accept = DEFAULT_ACCEPT,
-  maxSizeMb = 15,
+  maxSizeMb,
   cropPreset,
   enableCrop = true,
   multiple = false,
@@ -264,6 +264,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   disabled = false,
   className = '',
 }) => {
+  const effectiveMaxSizeMb = maxSizeMb ?? (allowUnauthenticated ? 5 : 15);
   const inputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -515,7 +516,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           continue;
         }
 
-        const validation = await validateFileForUpload(file, maxSizeMb, accept);
+        const validation = await validateFileForUpload(file, effectiveMaxSizeMb, accept);
         if ('error' in validation) {
           errors.push(validation.error);
           continue;
@@ -541,7 +542,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         void startUpload(item.file, item.contentType, item.signature);
       }
     },
-    [accept, cropQueue, disabled, enableCrop, maxSizeMb, multiple, startUpload, tasks]
+    [accept, cropQueue, disabled, effectiveMaxSizeMb, enableCrop, multiple, startUpload, tasks]
   );
 
   const activeCropItem = cropQueue[0] ?? null;
@@ -754,7 +755,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
               Drag and drop {multiple ? 'files' : 'a file'} here, or browse from your device
             </p>
             <p className="text-xs text-slate-500">
-              {hint || `JPEG, PNG, WebP, SVG, or PDF up to ${maxSizeMb} MB`}
+              {hint || `JPEG, PNG, WebP, SVG, or PDF up to ${effectiveMaxSizeMb} MB`}
             </p>
           </div>
 

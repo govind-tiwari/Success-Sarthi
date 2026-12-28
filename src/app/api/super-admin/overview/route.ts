@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getPublicEnvironment } from '@/lib/config/environment';
 import { getServerSupabaseForUat, requireSuperAdmin } from '@/lib/server/auth';
+import { isFcmConfigured } from '@/lib/server/fcmClient';
 import type { ImpersonationAuditRecord, ImpersonationSessionRecord } from '@/types/erp';
 
 function mapSessionRow(row: Record<string, unknown>): ImpersonationSessionRecord {
@@ -246,10 +247,7 @@ export async function GET(request: Request) {
       resendConfigured: Boolean(
         process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM_EMAIL?.trim()
       ),
-      fcmConfigured: Boolean(
-        process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
-          process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
-      ),
+      fcmConfigured: isFcmConfigured(),
       whatsappConfigured: Boolean(
         process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() &&
           process.env.WHATSAPP_ACCESS_TOKEN?.trim()

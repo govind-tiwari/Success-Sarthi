@@ -3,13 +3,15 @@ import path from 'path';
 import { NextResponse } from 'next/server';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { resolveAppEnvironment } from '@/lib/config/environment';
-import { verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
 
 const ALLOWED_FOLDERS = new Set([
   'banners',
   'gallery',
   'catalog',
+  'logo',
   'admissions',
   'students',
   'receipts',
@@ -17,6 +19,10 @@ const ALLOWED_FOLDERS = new Set([
   'svg-studio',
   'homework',
 ]);
+
+const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo', 'svg-studio']);
+const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions']);
+const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'receipts', 'certificates']);
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -116,7 +122,7 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => null);
     const {
       schoolId = configuredSchool,
-      folder = 'gallery',
+      folder,
       fileName,
       contentType,
       fileSize,
@@ -126,6 +132,15 @@ export async function POST(req: Request) {
     } = body ?? {};
 
     const requestedFolder = typeof folder === 'string' ? folder.trim() : '';
+    if (!requestedFolder || !ALLOWED_FOLDERS.has(requestedFolder)) {
+      return NextResponse.json(
+        { error: `Invalid or missing upload folder: "${requestedFolder || ''}".` },
+        { status: 400 }
+      );
+    }
+
+    let safeSchool = sanitizeSegment(configuredSchool, 'success-sarthi', 40);
+    let isOwnerOrSuper = false;
 
     if (!identity) {
       if (requestedFolder !== 'admissions') {
@@ -140,6 +155,52 @@ export async function POST(req: Request) {
             headers: { 'Retry-After': String(rateCheck.retryAfterSec ?? 60) },
           }
         );
+      }
+    } else {
+      const { supabase, errorResponse } = getServerSupabaseForUat();
+      if (errorResponse || !supabase) return errorResponse!;
+
+      const targetSchool = sanitizeSegment(String(schoolId || configuredSchool), configuredSchool, 40);
+      const authCheck = await requireStaffOrAdmin(supabase, req, targetSchool);
+      if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+      const user = authCheck.user;
+      const isSuper = isSuperAdminRole(user.role);
+      const normRole = normalizeRole(user.role);
+      isOwnerOrSuper = isSuper || normRole === 'owner';
+
+      if (!isSuper && user.impersonation?.schoolId && user.impersonation.schoolId !== targetSchool) {
+        return NextResponse.json({ error: 'Upload schoolId does not match your session scope.' }, { status: 403 });
+      }
+      safeSchool = sanitizeSegment(
+        isSuper ? targetSchool : user.impersonation?.schoolId || targetSchool,
+        configuredSchool,
+        40
+      );
+
+      if (OWNER_ONLY_FOLDERS.has(requestedFolder)) {
+        if (!isOwnerOrSuper) {
+          return NextResponse.json(
+            { error: `Only Owner or Super Admin can upload to "${requestedFolder}".` },
+            { status: 403 }
+          );
+        }
+      } else if (STAFF_FOLDERS.has(requestedFolder)) {
+        if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff') {
+          return NextResponse.json(
+            { error: `Your role (${user.role}) cannot upload to "${requestedFolder}".` },
+            { status: 403 }
+          );
+        }
+      } else if (requestedFolder === 'homework') {
+        if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff' && normRole !== 'teacher') {
+          return NextResponse.json(
+            { error: `Your role (${user.role}) cannot upload to "homework".` },
+            { status: 403 }
+          );
+        }
+      } else {
+        return NextResponse.json({ error: 'Upload folder is not permitted.' }, { status: 403 });
       }
     }
 
@@ -160,6 +221,11 @@ export async function POST(req: Request) {
         { error: `Unsupported file type: ${contentType}. Allowed: JPEG, PNG, WebP, SVG, PDF.` },
         { status: 400 }
       );
+    } else if (normalizedMime === 'image/svg+xml' && !isOwnerOrSuper) {
+      return NextResponse.json(
+        { error: 'Only Owner or Super Admin can upload SVG files.' },
+        { status: 403 }
+      );
     }
 
     const maxBytes = identity ? MAX_UPLOAD_BYTES : MAX_PUBLIC_ADMISSION_BYTES;
@@ -168,6 +234,10 @@ export async function POST(req: Request) {
         { error: `fileSize must be between 1 byte and ${identity ? '15 MB' : '5 MB'}.` },
         { status: 400 }
       );
+    }
+    const exactFileSize = Math.floor(fileSize);
+    if (exactFileSize <= 0) {
+      return NextResponse.json({ error: 'fileSize must be at least 1 byte.' }, { status: 400 });
     }
 
     if (magicHeaderHex !== undefined) {
@@ -186,10 +256,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Image height must be between 1 and 16000 pixels.' }, { status: 400 });
     }
 
-    const safeSchool = sanitizeSegment(String(schoolId), configuredSchool, 40);
-    const safeFolder = ALLOWED_FOLDERS.has(requestedFolder) ? requestedFolder : 'gallery';
+    const safeFolder = requestedFolder;
     const safeFile = sanitizeSegment(path.basename(fileName), 'asset', 80);
     const key = `${safeSchool}/${safeFolder}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
+    const cacheControl = PRIVATE_CACHE_FOLDERS.has(safeFolder)
+      ? 'private, max-age=0, no-store'
+      : 'public, max-age=31536000, immutable';
 
     // Prefer Cloudflare R2 if configured
     const accountId = process.env.R2_ACCOUNT_ID?.trim();
@@ -208,10 +280,14 @@ export async function POST(req: Request) {
         Bucket: r2Bucket,
         Key: key,
         ContentType: normalizedMime,
-        CacheControl: 'public, max-age=31536000, immutable',
+        ContentLength: exactFileSize,
+        CacheControl: cacheControl,
       });
       const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
-      const publicUrl = publicBaseUrl ? `${publicBaseUrl.replace(/\/$/, '')}/${key}` : null;
+      const publicUrl =
+        !PRIVATE_CACHE_FOLDERS.has(safeFolder) && publicBaseUrl
+          ? `${publicBaseUrl.replace(/\/$/, '')}/${key}`
+          : null;
       return NextResponse.json({
         configured: true,
         mode: 'cloudflare-r2',
@@ -232,7 +308,8 @@ export async function POST(req: Request) {
         Bucket: s3Bucket,
         Key: key,
         ContentType: normalizedMime,
-        CacheControl: 'public, max-age=31536000, immutable',
+        ContentLength: exactFileSize,
+        CacheControl: cacheControl,
       });
       const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
       return NextResponse.json({

@@ -176,21 +176,7 @@ export async function resolveActiveImpersonation(
     .maybeSingle();
 
   if (error) {
-    if (isMissingTableError(error)) {
-      return {
-        sessionId: verified.sessionId,
-        superAdminUid: verified.superAdminUid,
-        superAdminEmail: verified.superAdminEmail || null,
-        targetUserId: verified.targetUserId,
-        targetUserEmail: verified.targetUserEmail ?? null,
-        targetUserName: verified.targetUserName,
-        targetUserRole: verified.targetUserRole,
-        targetUserType: verified.targetUserType,
-        schoolId: verified.schoolId,
-        reason: verified.reason,
-        expiresAt: new Date(verified.exp).toISOString(),
-      };
-    }
+    // Fail closed on missing table or DB lookup errors so impersonation can never bypass revocation checks
     return null;
   }
 

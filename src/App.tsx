@@ -136,12 +136,32 @@ export default function App() {
   } | null>(null);
 
   const syncedUserRef = useRef<string | null>(null);
+  const pendingPortalAfterSignInRef = useRef(false);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flashStatus = (msg: string) => {
     setSaveStatus(msg);
     if (statusTimer.current) clearTimeout(statusTimer.current);
     statusTimer.current = setTimeout(() => setSaveStatus(null), 3000);
   };
+
+  useEffect(() => {
+    return () => {
+      if (statusTimer.current) clearTimeout(statusTimer.current);
+    };
+  }, []);
+
+  const syncAdapterSchoolId = useCallback(
+    (schoolId: string) => {
+      activeSchoolIdRef.current = schoolId;
+      if (
+        'setActiveSchoolId' in adapter &&
+        typeof (adapter as { setActiveSchoolId?: (id: string) => void }).setActiveSchoolId === 'function'
+      ) {
+        (adapter as { setActiveSchoolId: (id: string) => void }).setActiveSchoolId(schoolId);
+      }
+    },
+    [adapter]
+  );
 
   const applyLocalUserProfile = (currentUser: AppUser, targets: string[], isSignIn: boolean) => {
     const nowIso = new Date().toISOString();
@@ -186,9 +206,14 @@ export default function App() {
       applyLocalUserProfile(mergedUser, targets.length ? targets : [adapter.kind], isSignIn);
       if (isSignIn) {
         if (mergedUser.approvalStatus === 'pending_review' || mergedUser.approvalStatus === 'suspended') {
+          pendingPortalAfterSignInRef.current = false;
           setView('website');
           flashStatus('Signed in — waiting for Owner/Admin role assignment');
         } else {
+          if (pendingPortalAfterSignInRef.current) {
+            pendingPortalAfterSignInRef.current = false;
+            setView('portal');
+          }
           flashStatus(`Synced profile to ${label}`);
         }
       }
@@ -323,6 +348,28 @@ export default function App() {
     }
   }, [adapter.kind, envConfig.schoolId]);
 
+  const hydrateTargetSchoolSettings = useCallback(
+    async (targetSchoolId: string) => {
+      if (!targetSchoolId || targetSchoolId === envConfig.schoolId) return;
+      if (adapter.kind !== 'supabase') return;
+      try {
+        const headers = await getFirebaseAuthHeaders();
+        const res = await fetch(
+          `/api/uat/erp?collection=settings&schoolId=${encodeURIComponent(targetSchoolId)}`,
+          { headers, cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as { settings?: SchoolSettings } | null;
+        if (data?.settings) {
+          setSettings((prev) => ({ ...prev, ...data.settings }));
+        }
+      } catch {
+        // keep existing metadata if offline
+      }
+    },
+    [adapter.kind, envConfig.schoolId]
+  );
+
   // Hydrate full ERP state from the active backend adapter on mount and after sign-in
   useEffect(() => {
     let active = true;
@@ -337,10 +384,11 @@ export default function App() {
         setUser(currentUser);
         if (!currentUser) {
           syncedUserRef.current = null;
+          pendingPortalAfterSignInRef.current = false;
           setStoredImpersonationToken(null);
           setImpersonationSession(null);
           setImpersonatedStudentMode(false);
-          activeSchoolIdRef.current = envConfig.schoolId;
+          syncAdapterSchoolId(envConfig.schoolId);
           return;
         }
         if (syncedUserRef.current !== currentUser.id) {
@@ -370,9 +418,10 @@ export default function App() {
                     return;
                   }
                   setImpersonationSession(activeSess);
-                  activeSchoolIdRef.current = activeSess.schoolId;
+                  syncAdapterSchoolId(activeSess.schoolId);
                   if (activeSess.targetUserType === 'student') {
                     setImpersonatedStudentMode(true);
+                    void hydrateTargetSchoolSettings(activeSess.schoolId);
                     void loadRemoteStudentPortalData(
                       activeSess.targetUserId,
                       activeSess.targetUserId
@@ -381,7 +430,9 @@ export default function App() {
                     });
                   } else {
                     setImpersonatedStudentMode(false);
-                    void hydrateSnapshot(activeSess.schoolId);
+                    void hydrateSnapshot(activeSess.schoolId).then(() => {
+                      if (active) setView('portal');
+                    });
                   }
                 }
               )
@@ -402,11 +453,12 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [adapter, hydrateSnapshot, refreshPublicOverview]);
+  }, [adapter, envConfig.schoolId, hydrateSnapshot, hydrateTargetSchoolSettings, refreshPublicOverview, syncAdapterSchoolId]);
 
   const handleSignIn = async () => {
     setAuthError(null);
     setAuthLoading(true);
+    pendingPortalAfterSignInRef.current = true;
     try {
       const signedIn = await adapter.signIn();
       if (signedIn) {
@@ -417,14 +469,14 @@ export default function App() {
           syncedUserRef.current = signedIn.id;
           syncSignedInUser(signedIn, true);
         }
-        // New/pending users strictly remain on the public school home page
-        if (signedIn.approvalStatus === 'pending_review' || signedIn.approvalStatus === 'suspended') {
-          setView('website');
-        } else {
+        // Only jump to portal immediately if already approved; otherwise wait for /api/sync/user-event resolution
+        if (signedIn.approvalStatus === 'approved') {
+          pendingPortalAfterSignInRef.current = false;
           setView('portal');
         }
       }
     } catch (err) {
+      pendingPortalAfterSignInRef.current = false;
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
       console.error('Sign-In failed:', err);
       setAuthError(msg);
@@ -622,11 +674,12 @@ export default function App() {
 
     setStoredImpersonationToken(data.impersonationToken);
     setImpersonationSession(data.session);
-    activeSchoolIdRef.current = target.schoolId;
+    syncAdapterSchoolId(target.schoolId);
 
     if (target.targetUserType === 'student') {
       setImpersonatedStudentMode(true);
       setShowStudentPasswordChange(false);
+      await hydrateTargetSchoolSettings(target.schoolId);
       if (adapter.kind === 'supabase') {
         const loaded = await loadRemoteStudentPortalData(target.targetUserId, target.targetUserId);
         if (!loaded) {
@@ -675,7 +728,7 @@ export default function App() {
       setImpersonatedStudentMode(false);
       setStudentSession(null);
       setShowStudentPasswordChange(false);
-      activeSchoolIdRef.current = envConfig.schoolId;
+      syncAdapterSchoolId(envConfig.schoolId);
       await hydrateSnapshot(envConfig.schoolId);
       setView(user ? 'portal' : 'website');
       flashStatus('Exited impersonation session');
@@ -683,7 +736,7 @@ export default function App() {
   };
 
   const handleSwitchSchool = (nextSchoolId: string) => {
-    activeSchoolIdRef.current = nextSchoolId;
+    syncAdapterSchoolId(nextSchoolId);
     void hydrateSnapshot(nextSchoolId);
     flashStatus(`Switched active school to ${nextSchoolId}`);
   };
@@ -691,11 +744,15 @@ export default function App() {
   const handleResetStudentPassword = async (stu: StudentRecord) => {
     if (adapter.kind === 'supabase') {
       const headers = await getFirebaseAuthHeaders();
-      await fetch('/api/admin/students/reset-password', {
+      const res = await fetch('/api/admin/students/reset-password', {
         method: 'POST',
         headers,
         body: JSON.stringify({ schoolId: settings.schoolId, studentId: stu.id, loginId: stu.loginId }),
       });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(data?.error || `Failed to reset student password (HTTP ${res.status}).`);
+      }
     } else {
       await resetLocalStudentPassword(stu.id, stu.loginId);
     }
@@ -746,7 +803,7 @@ export default function App() {
       setStoredImpersonationToken(null);
       setImpersonationSession(null);
       setImpersonatedStudentMode(false);
-      activeSchoolIdRef.current = envConfig.schoolId;
+      syncAdapterSchoolId(envConfig.schoolId);
       await adapter.signOut();
       syncedUserRef.current = null;
       setUser(null);
@@ -1019,12 +1076,19 @@ export default function App() {
     }
 
     if (bill.status === 'paid') {
-      setStudents((prev) => {
-        const next = prev.map((s) => (s.id === bill.studentId ? { ...s, feeDue: 0 } : s));
-        const updatedStu = next.find((s) => s.id === bill.studentId);
-        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
-        return next;
-      });
+      const tuitionTotal = bill.items
+        .filter((i) => !i.sku)
+        .reduce((sum, i) => sum + i.price * i.qty, 0);
+      if (tuitionTotal > 0) {
+        setStudents((prev) => {
+          const next = prev.map((s) =>
+            s.id === bill.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - tuitionTotal) } : s
+          );
+          const updatedStu = next.find((s) => s.id === bill.studentId);
+          if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
+          return next;
+        });
+      }
     }
   };
 
@@ -1035,14 +1099,19 @@ export default function App() {
     setBills((prev) => prev.map((b) => (b.id === billId ? updated : b)));
     persistOne('bills', updated, updated.billNumber);
 
-    setStudents((prev) => {
-      const next = prev.map((s) =>
-        s.id === target.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - target.total) } : s
-      );
-      const updatedStu = next.find((s) => s.id === target.studentId);
-      if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
-      return next;
-    });
+    const tuitionTotal = target.items
+      .filter((i) => !i.sku)
+      .reduce((sum, i) => sum + i.price * i.qty, 0);
+    if (tuitionTotal > 0) {
+      setStudents((prev) => {
+        const next = prev.map((s) =>
+          s.id === target.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - tuitionTotal) } : s
+        );
+        const updatedStu = next.find((s) => s.id === target.studentId);
+        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
+        return next;
+      });
+    }
   };
 
   const handleReturnBill = (billId: string, reason: string) => {

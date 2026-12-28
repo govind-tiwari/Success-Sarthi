@@ -199,6 +199,7 @@ export function attachUsbKeyboardWedgeListener(options: {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target as HTMLElement | null;
     const ignore = shouldIgnoreKeyboardWedgeTarget({

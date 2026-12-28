@@ -278,6 +278,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     secondaryLabel?: string;
   } | null>(null);
   const [impersonateReason, setImpersonateReason] = useState('');
+  const [impersonateError, setImpersonateError] = useState<string | null>(null);
   const [impersonating, setImpersonating] = useState(false);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
 
@@ -524,10 +525,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     if (!impersonateTarget || impersonating) return;
     const trimmedReason = impersonateReason.trim();
     if (trimmedReason.length < 5) {
-      setErrorMsg('Impersonation reason must be at least 5 characters.');
+      setImpersonateError('Impersonation reason must be at least 5 characters.');
       return;
     }
     setImpersonating(true);
+    setImpersonateError(null);
     setErrorMsg(null);
     try {
       await onStartImpersonation(
@@ -542,8 +544,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       );
       setImpersonateTarget(null);
       setImpersonateReason('');
+      setImpersonateError(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to start impersonation session.');
+      const msg = err instanceof Error ? err.message : 'Failed to start impersonation session.';
+      setImpersonateError(msg);
+      setErrorMsg(msg);
     } finally {
       setImpersonating(false);
     }
@@ -1838,6 +1843,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     secondaryLabel: s.loginId,
                   });
                   setImpersonateReason('');
+                  setImpersonateError(null);
                 }}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
               >
@@ -1853,7 +1859,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       <ModalDialog
         open={Boolean(impersonateTarget)}
         onClose={() => {
-          if (!impersonating) setImpersonateTarget(null);
+          if (!impersonating) {
+            setImpersonateTarget(null);
+            setImpersonateError(null);
+          }
         }}
         title="Start Audited Impersonation Session"
         showCloseButton={!impersonating}
@@ -1893,17 +1902,35 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 required
                 minLength={5}
                 value={impersonateReason}
-                onChange={(e) => setImpersonateReason(e.target.value)}
+                onChange={(e) => {
+                  setImpersonateReason(e.target.value);
+                  if (impersonateError && e.target.value.trim().length >= 5) {
+                    setImpersonateError(null);
+                  }
+                }}
                 placeholder="e.g., Investigating fee receipt or timetable visibility issue reported by school admin"
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
               />
             </div>
 
+            {impersonateError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-rose-900"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" aria-hidden="true" />
+                <span>{impersonateError}</span>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={impersonating}
-                onClick={() => setImpersonateTarget(null)}
+                onClick={() => {
+                  setImpersonateTarget(null);
+                  setImpersonateError(null);
+                }}
                 className="min-h-[36px] rounded-md border border-slate-300 bg-white px-3.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Cancel

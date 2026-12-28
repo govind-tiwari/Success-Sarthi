@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServerSupabaseForUat } from '@/lib/server/auth';
+import { getServerSupabaseForUat, recordAccountAudit } from '@/lib/server/auth';
 import { requireNotificationActor } from '@/lib/server/notificationAuth';
 
 /**
@@ -36,6 +36,18 @@ export async function POST(request: Request) {
   const deviceId = body?.deviceId ? String(body.deviceId).trim().slice(0, 128) : null;
   const appVersion = body?.appVersion ? String(body.appVersion).trim().slice(0, 48) : null;
   const nowIso = new Date().toISOString();
+
+  // Check for cross-owner or cross-school token rebinding so shared-device switches are audited
+  const { data: existingTokenRow } = await supabase
+    .from('fcm_tokens')
+    .select('school_id, owner_type, owner_id')
+    .eq('token', token)
+    .maybeSingle();
+
+  const isRebind =
+    Boolean(existingTokenRow) &&
+    (String(existingTokenRow?.owner_id || '') !== actor.ownerId ||
+      String(existingTokenRow?.school_id || '') !== actor.schoolId);
 
   // Bind token cleanly to the current authenticated owner (supports account switching on shared devices)
   const { error } = await supabase.from('fcm_tokens').upsert(
@@ -75,6 +87,34 @@ export async function POST(request: Request) {
       }
     }
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  if (isRebind && existingTokenRow) {
+    console.warn('[fcm-token] Cross-owner/school token rebind', {
+      previousSchoolId: String(existingTokenRow.school_id || ''),
+      previousOwnerType: String(existingTokenRow.owner_type || ''),
+      previousOwnerId: String(existingTokenRow.owner_id || ''),
+      nextSchoolId: actor.schoolId,
+      nextOwnerType: actor.ownerType,
+      nextOwnerId: actor.ownerId,
+    });
+    await recordAccountAudit(supabase, {
+      schoolId: actor.schoolId,
+      actorUid: actor.ownerId,
+      targetUid: actor.ownerId,
+      action: 'admin_action',
+      previousValue: {
+        schoolId: String(existingTokenRow.school_id || ''),
+        ownerType: String(existingTokenRow.owner_type || ''),
+        ownerId: String(existingTokenRow.owner_id || ''),
+      },
+      newValue: {
+        event: 'fcm_token_rebound',
+        schoolId: actor.schoolId,
+        ownerType: actor.ownerType,
+        ownerId: actor.ownerId,
+      },
+    });
   }
 
   return NextResponse.json({

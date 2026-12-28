@@ -8,6 +8,43 @@ import {
 } from '@/lib/server/studentAuth';
 import type { StudentRecord } from '@/types/erp';
 
+const LOGIN_RATE_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_RATE_MAX = 10;
+const loginAttemptsByKey = new Map<string, number[]>();
+
+function getClientIp(request: Request): string {
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return request.headers.get('x-real-ip')?.trim() || 'unknown';
+}
+
+function checkLoginRateLimit(key: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const cutoff = now - LOGIN_RATE_WINDOW_MS;
+  if (loginAttemptsByKey.size > 1000) {
+    for (const [k, ts] of loginAttemptsByKey.entries()) {
+      const active = ts.filter((t) => t > cutoff);
+      if (active.length === 0) loginAttemptsByKey.delete(k);
+      else loginAttemptsByKey.set(k, active);
+    }
+  }
+  const recent = (loginAttemptsByKey.get(key) ?? []).filter((t) => t > cutoff);
+  if (recent.length >= LOGIN_RATE_MAX) {
+    const oldest = recent[0] ?? now;
+    loginAttemptsByKey.set(key, recent);
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((oldest + LOGIN_RATE_WINDOW_MS - now) / 1000)),
+    };
+  }
+  recent.push(now);
+  loginAttemptsByKey.set(key, recent);
+  return { allowed: true };
+}
+
 export async function POST(request: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
@@ -19,11 +56,27 @@ export async function POST(request: Request) {
   } | null;
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
-  const loginId = String(body?.loginId || '').trim();
+  const loginId = String(body?.loginId || '').trim().toUpperCase();
   const password = String(body?.password || '');
 
   if (!loginId || !password) {
     return NextResponse.json({ error: 'Student ID and password are required.' }, { status: 400 });
+  }
+
+  const clientIp = getClientIp(request);
+  const rateCheck = checkLoginRateLimit(`${clientIp}:${schoolId}:${loginId}`);
+  if (!rateCheck.allowed) {
+    return NextResponse.json(
+      { error: 'Too many login attempts. Please wait a few minutes and try again.' },
+      { status: 429, headers: { 'Retry-After': String(rateCheck.retryAfterSec ?? 60) } }
+    );
+  }
+  const ipRateCheck = checkLoginRateLimit(`ip:${clientIp}`);
+  if (!ipRateCheck.allowed) {
+    return NextResponse.json(
+      { error: 'Too many login attempts from this network. Please wait and try again.' },
+      { status: 429, headers: { 'Retry-After': String(ipRateCheck.retryAfterSec ?? 60) } }
+    );
   }
 
   const escapedLoginId = loginId.replace(/[\\%_]/g, '\\$&');
@@ -37,6 +90,12 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   if (credError) {
+    if (credError.code === 'PGRST116') {
+      return NextResponse.json(
+        { error: 'Duplicate Student ID records detected. Please contact the school administrator.' },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
   }
 
@@ -61,12 +120,17 @@ export async function POST(request: Request) {
       .eq('school_id', schoolId)
       .eq('collection', 'students')
       .ilike('data->>loginId', escapedLoginId)
-      .limit(1)
-      .maybeSingle();
+      .limit(2);
     if (stuRes.error) {
       return NextResponse.json({ error: 'Unable to verify credentials right now. Please retry.' }, { status: 500 });
     }
-    matchedRow = stuRes.data;
+    if ((stuRes.data?.length ?? 0) > 1) {
+      return NextResponse.json(
+        { error: 'Duplicate Student ID records detected. Please contact the school administrator.' },
+        { status: 409 }
+      );
+    }
+    matchedRow = stuRes.data?.[0] ?? null;
   }
 
   if (!matchedRow) {
@@ -115,11 +179,17 @@ export async function POST(request: Request) {
     newValue: { authMethod: 'student_id', mustChangePassword },
   });
 
+  const tokenVersion =
+    typeof cred.token_version === 'number' && Number.isFinite(cred.token_version) && cred.token_version > 0
+      ? Math.floor(cred.token_version)
+      : 1;
+
   const token = signStudentSessionToken({
     schoolId,
     studentId,
     loginId: student.loginId,
     mustChangePassword,
+    tokenVersion,
   });
 
   const res = NextResponse.json({

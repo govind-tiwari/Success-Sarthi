@@ -19,14 +19,11 @@ export async function POST(req: Request) {
       { status: 503 }
     );
   }
-  const body = await req.json().catch(() => ({}));
   return NextResponse.json(
     {
-      id: `adm_aws_${Date.now()}`,
-      status: 'pending',
-      received: Boolean(body?.applicantName),
-      message: 'Wire AppSync GraphQL mutation once amplify_outputs.json is generated.',
+      ok: false,
+      error: 'AWS Amplify Data admission mutation is not implemented yet.',
     },
-    { status: 202 }
+    { status: 501 }
   );
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
-import { verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { getServerSupabaseForUat, requireAdmin } from '@/lib/server/auth';
 
 function getImageBetaAi() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -15,15 +15,31 @@ function getImageBetaAi() {
   });
 }
 
+function sanitizeSvgOutput(rawSvg: string): string {
+  return rawSvg
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*\/?>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<foreignObject\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(\b(?:xlink:)?href\s*=\s*["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^"']*(["'])/gi, '$1#$2')
+    .replace(/(\b(?:src)\s*=\s*["'])\s*(?:javascript|vbscript|data\s*:\s*text\/html):[^"']*(["'])/gi, '$1#$2');
+}
+
 export async function POST(req: Request) {
   try {
-    const identity = await verifyFirebaseBearerToken(req);
-    if (!identity) {
-      return NextResponse.json({ error: 'Authentication required to generate SVGs.' }, { status: 401 });
-    }
-
     const body = await req.json().catch(() => null);
-    const { prompt, aspectRatio = '1:1' } = body ?? {};
+    const { prompt, aspectRatio = '1:1', schoolId: rawSchoolId } = body ?? {};
+    const schoolId = String(rawSchoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi')
+      .trim()
+      .slice(0, 64);
+
+    const { supabase, errorResponse } = getServerSupabaseForUat();
+    if (errorResponse || !supabase) return errorResponse!;
+
+    const authCheck = await requireAdmin(supabase, req, schoolId);
+    if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
     if (typeof prompt !== 'string' || prompt.trim().length < 5 || prompt.trim().length > 800) {
       return NextResponse.json({ error: 'Please enter a prompt between 5 and 800 characters.' }, { status: 400 });
     }
@@ -72,7 +88,8 @@ export async function POST(req: Request) {
     if (!svgContent) {
       return NextResponse.json({ error: 'The model did not return an image/svg+xml block.' }, { status: 502 });
     }
-    return NextResponse.json({ svg: svgContent, previewDataUrl, model: 'gemini-nano-banana-3' });
+    const sanitizedSvg = sanitizeSvgOutput(svgContent);
+    return NextResponse.json({ svg: sanitizedSvg, previewDataUrl, model: 'gemini-nano-banana-3' });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
     if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {

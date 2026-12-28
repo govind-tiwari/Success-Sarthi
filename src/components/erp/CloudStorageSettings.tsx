@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock, RotateCcw, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
+import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import {
@@ -56,12 +57,17 @@ export const CloudStorageSettings: React.FC<Props> = ({
       setInfra(null);
       return;
     }
-    fetch('/api/infra/status')
+    let active = true;
+    void getFirebaseAuthHeaders()
+      .then((headers) => fetch('/api/infra/status', { headers, cache: 'no-store' }))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setInfra(data as InfraStatus);
+        if (active && data) setInfra(data as InfraStatus);
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [canViewPlatformInfra]);
 
   const sectionsEnabled = areSectionsEnabled(settings);
@@ -295,13 +301,50 @@ export const CloudStorageSettings: React.FC<Props> = ({
               }
               onUploaded={(asset) => {
                 const single = Array.isArray(asset) ? asset[0] : asset;
-                if (single) {
-                  onUpdateSettings({ ...settings, schoolLogoUrl: single.url });
-                  setSavedNotice({
-                    tone: 'ok',
-                    text: 'Logo uploaded. Click "Save Branding & Settings" to persist.',
-                  });
+                if (!single) return;
+                if (single.url.startsWith('blob:')) {
+                  void fetch(single.url)
+                    .then((res) => res.blob())
+                    .then((blob) => {
+                      const MAX_INLINE_LOGO_BYTES = 40 * 1024;
+                      if (blob.size > MAX_INLINE_LOGO_BYTES) {
+                        setSavedNotice({
+                          tone: 'err',
+                          text: `R2 public URL is not configured and this logo (${Math.ceil(blob.size / 1024)} KB) exceeds the 40 KB inline limit. Configure R2_PUBLIC_BASE_URL or upload a smaller cropped logo (<= 40 KB).`,
+                        });
+                        return;
+                      }
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          onUpdateSettings({ ...settings, schoolLogoUrl: reader.result });
+                          setSavedNotice({
+                            tone: 'ok',
+                            text: 'Logo encoded inline (<= 40 KB). Click "Save Branding & Settings" to persist.',
+                          });
+                        }
+                      };
+                      reader.onerror = () => {
+                        setSavedNotice({
+                          tone: 'err',
+                          text: 'Could not read logo file. Configure R2_PUBLIC_BASE_URL or try a smaller PNG/WebP logo.',
+                        });
+                      };
+                      reader.readAsDataURL(blob);
+                    })
+                    .catch(() => {
+                      setSavedNotice({
+                        tone: 'err',
+                        text: 'Could not persist temporary logo preview. Configure R2_PUBLIC_BASE_URL or upload a logo <= 40 KB.',
+                      });
+                    });
+                  return;
                 }
+                onUpdateSettings({ ...settings, schoolLogoUrl: single.url });
+                setSavedNotice({
+                  tone: 'ok',
+                  text: 'Logo uploaded. Click "Save Branding & Settings" to persist.',
+                });
               }}
               onRemove={() => {
                 onUpdateSettings({ ...settings, schoolLogoUrl: undefined });

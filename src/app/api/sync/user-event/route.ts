@@ -76,6 +76,23 @@ export async function POST(request: Request) {
   }
 
   const authorized = await resolveAuthorizedUser(supabase, verified, schoolId);
+  const defaultSchoolId = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
+  if (schoolId !== defaultSchoolId) {
+    const { data: schoolRow, error: schoolErr } = await supabase
+      .from('school_settings')
+      .select('school_id')
+      .eq('school_id', schoolId)
+      .maybeSingle();
+    if (schoolErr) {
+      return NextResponse.json({ ok: false, error: schoolErr.message }, { status: 500 });
+    }
+    if (!schoolRow) {
+      return NextResponse.json(
+        { ok: false, syncedTo: [], error: `Unknown schoolId "${schoolId}".` },
+        { status: 400 }
+      );
+    }
+  }
   const now = new Date().toISOString();
 
   try {
@@ -103,6 +120,13 @@ export async function POST(request: Request) {
         p_auth_provider: authorized.provider,
         p_is_sign_in: isSignIn,
       });
+
+      if (rpcRes.error) {
+        return NextResponse.json(
+          { ok: false, syncedTo: [], error: rpcRes.error.message },
+          { status: 500 }
+        );
+      }
 
       // Mirror verified identity into multi-provider linking table (prevents duplicate accounts)
       await supabase
@@ -156,9 +180,9 @@ export async function POST(request: Request) {
         { onConflict: 'school_id,collection,id' }
       );
 
-      if (rpcRes.error && erpRes.error) {
+      if (erpRes.error) {
         return NextResponse.json(
-          { ok: false, syncedTo: [], error: rpcRes.error.message },
+          { ok: false, syncedTo: [], error: erpRes.error.message },
           { status: 500 }
         );
       }
@@ -214,6 +238,13 @@ export async function POST(request: Request) {
     }
 
     // Activity / click / audit event sync — actor derived strictly from verified token
+    if (authorized.approvalStatus !== 'approved') {
+      return NextResponse.json(
+        { ok: false, syncedTo: [], error: 'Approved account status is required to record activity.' },
+        { status: 403 }
+      );
+    }
+
     const act = body.activity;
     if (!act?.action) {
       return NextResponse.json({ error: 'Missing activity action.' }, { status: 400 });
@@ -235,23 +266,6 @@ export async function POST(request: Request) {
       entity_id: String(act.entityId || '').slice(0, 80),
       reason: String(act.reason || '').slice(0, 300),
     });
-
-    if (act.eventType !== 'navigation') {
-      await supabase
-        .from('audit_logs')
-        .insert({
-          id: `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-          school_id: schoolId,
-          actor_uid: authorized.internalUserId,
-          actor_name: (verified.displayName || verified.email || 'User').slice(0, 120),
-          actor_role: authorized.role,
-          action: String(act.action).slice(0, 80),
-          entity_type: String(act.entityType || 'app').slice(0, 60),
-          entity_id: String(act.entityId || '').slice(0, 80),
-          reason: String(act.reason || '').slice(0, 300),
-        })
-        .then(() => {});
-    }
 
     if (actErr) {
       return NextResponse.json(

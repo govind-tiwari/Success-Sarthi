@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { computeToppers, formatCoachingId, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
-import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
+import { canAccessModule, canReadAdminConsole, canWriteCollection, normalizeRole } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
   requireAdmin,
@@ -44,6 +44,70 @@ import type {
   WebsiteSectionId,
   WebsiteSnapshotVersion,
 } from '@/types/erp';
+
+const PUBLIC_ADMISSION_RATE_WINDOW_MS = 10 * 60 * 1000;
+const PUBLIC_ADMISSION_RATE_MAX = 10;
+const admissionSubmitHits = new Map<string, number[]>();
+
+function getClientIp(request: Request): string {
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return request.headers.get('x-real-ip')?.trim() || 'unknown';
+}
+
+function checkAdmissionRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const cutoff = now - PUBLIC_ADMISSION_RATE_WINDOW_MS;
+  if (admissionSubmitHits.size > 500) {
+    for (const [k, ts] of admissionSubmitHits.entries()) {
+      const active = ts.filter((t) => t > cutoff);
+      if (active.length === 0) admissionSubmitHits.delete(k);
+      else admissionSubmitHits.set(k, active);
+    }
+  }
+  const recent = (admissionSubmitHits.get(ip) ?? []).filter((t) => t > cutoff);
+  if (recent.length >= PUBLIC_ADMISSION_RATE_MAX) {
+    const oldest = recent[0] ?? now;
+    admissionSubmitHits.set(ip, recent);
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((oldest + PUBLIC_ADMISSION_RATE_WINDOW_MS - now) / 1000)),
+    };
+  }
+  recent.push(now);
+  admissionSubmitHits.set(ip, recent);
+  return { allowed: true };
+}
+
+function stripPrivateSettings(settings: SchoolSettings): Record<string, unknown> {
+  return {
+    schoolId: settings.schoolId,
+    schoolName: settings.schoolName,
+    schoolTagline: settings.schoolTagline,
+    academicSession: settings.academicSession,
+    heroBadgeText: settings.heroBadgeText,
+    schoolAddress: settings.schoolAddress,
+    schoolLogoUrl: settings.schoolLogoUrl,
+    showTopperBanner: settings.showTopperBanner,
+    featuredTopperStudentId: settings.featuredTopperStudentId,
+    libraryCountDisplay: settings.libraryCountDisplay,
+    sectionsEnabled: settings.sectionsEnabled,
+    hasCoaching: settings.hasCoaching,
+    websiteConfig: settings.websiteConfig,
+  };
+}
+
+function maskTopperForPublic<T extends { studentId?: string; consentVerified?: boolean } | null>(
+  topper: T
+): T {
+  if (!topper) return topper;
+  if (topper.consentVerified) return topper;
+  const { studentId: _omitted, ...safe } = topper;
+  return safe as T;
+}
 
 const ALLOWED_COLLECTIONS = new Set<string>([
   'settings',
@@ -233,8 +297,8 @@ async function publishWebsiteSnapshot(params: {
   };
   delete nextBranding.websiteDraft;
 
-  const auditId = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-  const [{ error: saveError }] = await Promise.all([
+  const auditId = `aud_${Date.now()}_${crypto.randomInt(100, 1000)}`;
+  const [{ error: saveError }, { error: auditTableError }, { error: auditErpError }] = await Promise.all([
     params.supabase.from('erp_records').upsert(
       {
         school_id: params.schoolId,
@@ -277,8 +341,12 @@ async function publishWebsiteSnapshot(params: {
     ),
   ]);
 
+  const combinedError = [saveError?.message, auditTableError?.message, auditErpError?.message]
+    .filter(Boolean)
+    .join('; ');
+
   return {
-    error: saveError?.message,
+    error: combinedError || undefined,
     publishedConfig,
     nextHistory,
   };
@@ -380,7 +448,14 @@ export async function GET(request: Request) {
   );
 
   if (collection === 'settings') {
-    return NextResponse.json({ settings });
+    const verified = await verifyFirebaseBearerToken(request);
+    const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
+    const isApprovedStaff =
+      Boolean(authorized) &&
+      authorized?.approvalStatus === 'approved' &&
+      normalizeRole(authorized?.role) !== null &&
+      normalizeRole(authorized?.role) !== 'parent';
+    return NextResponse.json({ settings: isApprovedStaff ? settings : stripPrivateSettings(settings) });
   }
 
   if (collection === 'public_overview') {
@@ -428,14 +503,18 @@ export async function GET(request: Request) {
       section: String(c.section || ''),
     }));
     const rawStudents = ((studentRows ?? []).map((r) => r.data) as StudentRecord[]);
-    const toppers = settings.showTopperBanner === false
+    const rawToppers = settings.showTopperBanner === false
       ? { overall: null, byClass: [] }
       : computeToppers(rawStudents.length > 0 ? rawStudents : INITIAL_STUDENTS, {
           featuredTopperStudentId: settings.featuredTopperStudentId,
           publicOnly: true,
           sectionsEnabled: settings.sectionsEnabled !== false,
         });
-    const { websiteDraft: _draft, websiteHistory: _history, ...publicSettings } = settings;
+    const toppers = {
+      overall: maskTopperForPublic(rawToppers.overall),
+      byClass: rawToppers.byClass.map((t) => maskTopperForPublic(t)),
+    };
+    const publicSettings = stripPrivateSettings(settings);
     return NextResponse.json({
       settings: publicSettings,
       items: publicItems,
@@ -447,24 +526,46 @@ export async function GET(request: Request) {
     });
   }
 
-  const verified = await verifyFirebaseBearerToken(request);
-  const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
-  const isApproved =
-    Boolean(authorized) &&
-    authorized?.approvalStatus !== 'pending_review' &&
-    authorized?.approvalStatus !== 'suspended';
-  const canSeeAdminConsole = Boolean(
-    authorized && canReadAdminConsole(authorized.role, authorized.approvalStatus)
-  );
+  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+  const authorized = authCheck.user;
+  const userRole = authorized.role;
+  const userStatus = authorized.approvalStatus;
+  const canSeeAdminConsole = canReadAdminConsole(userRole, userStatus);
+  const canAccessPeople = canAccessModule(userRole, userStatus, 'people');
+  const canAccessAttendance = canAccessModule(userRole, userStatus, 'attendance');
+  const canAccessAcademics = canAccessModule(userRole, userStatus, 'academics');
+  const canAccessBilling = canAccessModule(userRole, userStatus, 'billing');
+  const canAccessOperations = canAccessModule(userRole, userStatus, 'operations');
+  const canAccessNotices = canAccessModule(userRole, userStatus, 'notices');
 
-  let recordsQuery = supabase
+  const allowedCollections = new Set<string>(['content', 'holidays']);
+  if (canAccessPeople || canAccessAttendance || canAccessAcademics) {
+    allowedCollections.add('classes');
+    allowedCollections.add('students');
+  }
+  if (canAccessPeople || canAccessAttendance) {
+    allowedCollections.add('staff');
+  }
+  if (canAccessPeople) {
+    allowedCollections.add('admissions');
+    allowedCollections.add('readers');
+  }
+  if (canAccessAttendance) allowedCollections.add('attendance');
+  if (canAccessOperations) allowedCollections.add('inventory');
+  if (canAccessBilling) allowedCollections.add('bills');
+  if (canAccessNotices) allowedCollections.add('notices');
+  if (canAccessAcademics) allowedCollections.add('academics');
+  if (canSeeAdminConsole) {
+    allowedCollections.add('audit_logs');
+    allowedCollections.add('users');
+  }
+
+  const { data: rows, error } = await supabase
     .from('erp_records')
     .select('collection, id, data')
-    .eq('school_id', schoolId);
-  if (!isApproved) {
-    recordsQuery = recordsQuery.eq('collection', 'content');
-  }
-  const { data: rows, error } = await recordsQuery;
+    .eq('school_id', schoolId)
+    .in('collection', Array.from(allowedCollections));
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
@@ -473,36 +574,36 @@ export async function GET(request: Request) {
   const grouped: Record<string, unknown[]> = {};
   for (const r of rows ?? []) {
     const key = String(r.collection);
-    if (!isApproved && key !== 'content') continue;
-    if (key === 'users' && !canSeeAdminConsole) continue;
+    if (!allowedCollections.has(key)) continue;
     if (!grouped[key]) grouped[key] = [];
     grouped[key].push(r.data);
   }
 
-  const pick = <T>(key: ErpCollectionKey, fallback: T[]): T[] => {
+  const pickAllowed = <T>(key: ErpCollectionKey, fallback: T[]): T[] => {
+    if (!allowedCollections.has(key)) return [];
     const list = grouped[key];
     return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
   };
 
   return NextResponse.json({
-    authenticated: Boolean(authorized),
-    role: authorized?.role ?? 'visitor',
-    approvalStatus: authorized?.approvalStatus ?? 'pending_review',
-    settings,
-    content: pick('content', INITIAL_CONTENT),
-    classes: isApproved ? pick('classes', INITIAL_CLASSES) : INITIAL_CLASSES,
-    students: isApproved ? pick('students', INITIAL_STUDENTS) : INITIAL_STUDENTS,
-    staff: isApproved ? pick('staff', INITIAL_STAFF) : INITIAL_STAFF,
-    admissions: isApproved ? pick('admissions', INITIAL_ADMISSIONS) : INITIAL_ADMISSIONS,
-    readers: isApproved ? pick('readers', INITIAL_READERS) : INITIAL_READERS,
-    attendance: isApproved ? pick('attendance', INITIAL_ATTENDANCE) : INITIAL_ATTENDANCE,
-    inventory: isApproved ? pick('inventory', INITIAL_INVENTORY) : INITIAL_INVENTORY,
-    bills: isApproved ? pick('bills', INITIAL_BILLS) : INITIAL_BILLS,
-    notices: isApproved ? pick('notices', INITIAL_NOTICES) : INITIAL_NOTICES,
-    academics: isApproved ? pick('academics', INITIAL_ACADEMICS) : INITIAL_ACADEMICS,
-    holidays: isApproved ? pick('holidays', INITIAL_HOLIDAYS) : INITIAL_HOLIDAYS,
-    audit_logs: canSeeAdminConsole ? pick('audit_logs', INITIAL_AUDIT) : [],
-    users: canSeeAdminConsole ? pick('users', []) : [],
+    authenticated: true,
+    role: authorized.role,
+    approvalStatus: authorized.approvalStatus,
+    settings: canSeeAdminConsole || normalizeRole(userRole) !== 'parent' ? settings : stripPrivateSettings(settings),
+    content: pickAllowed('content', INITIAL_CONTENT),
+    classes: pickAllowed('classes', INITIAL_CLASSES),
+    students: pickAllowed('students', INITIAL_STUDENTS),
+    staff: pickAllowed('staff', INITIAL_STAFF),
+    admissions: pickAllowed('admissions', INITIAL_ADMISSIONS),
+    readers: pickAllowed('readers', INITIAL_READERS),
+    attendance: pickAllowed('attendance', INITIAL_ATTENDANCE),
+    inventory: pickAllowed('inventory', INITIAL_INVENTORY),
+    bills: pickAllowed('bills', INITIAL_BILLS),
+    notices: pickAllowed('notices', INITIAL_NOTICES),
+    academics: pickAllowed('academics', INITIAL_ACADEMICS),
+    holidays: pickAllowed('holidays', INITIAL_HOLIDAYS),
+    audit_logs: canSeeAdminConsole ? pickAllowed('audit_logs', INITIAL_AUDIT) : [],
+    users: canSeeAdminConsole ? pickAllowed('users', []) : [],
   });
 }
 
@@ -533,6 +634,20 @@ export async function PUT(request: Request) {
     if (authCheck.errorResponse) return authCheck.errorResponse;
 
     const s = body.settings;
+    const rawCutoffTime = String(s.cutoffTime || '08:30').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(rawCutoffTime)) {
+      return NextResponse.json(
+        { error: 'Invalid cutoffTime. Expected 24-hour HH:MM format (e.g. 08:30).' },
+        { status: 400 }
+      );
+    }
+    const rawR2PublicBaseUrl = String(s.r2PublicBaseUrl || '').trim();
+    if (rawR2PublicBaseUrl && !rawR2PublicBaseUrl.startsWith('https://')) {
+      return NextResponse.json(
+        { error: 'Invalid r2PublicBaseUrl. Must start with https:// when provided.' },
+        { status: 400 }
+      );
+    }
     const rawLogoUrl = String(s.schoolLogoUrl || '').trim();
     if (rawLogoUrl) {
       const isAllowedLogoUrl =
@@ -609,8 +724,8 @@ export async function PUT(request: Request) {
         school_name: String(s.schoolName || 'Success Sarthi').trim().slice(0, 120),
         db_provider: s.dbProvider || 'postgres-rest',
         storage_bucket: String(s.r2BucketName || 'success-sarthi-media').trim().slice(0, 80),
-        storage_public_base_url: String(s.r2PublicBaseUrl || '').trim().slice(0, 240),
-        cutoff_time: String(s.cutoffTime || '08:30').trim().slice(0, 16),
+        storage_public_base_url: rawR2PublicBaseUrl.slice(0, 240),
+        cutoff_time: rawCutoffTime,
         school_gstin: String(s.schoolGstin || '').trim().slice(0, 30),
         student_id_prefix: String(s.studentIdPrefix || 'SS-2026-').trim().slice(0, 24),
         student_id_next_seq: Math.max(1, Math.floor(Number(s.studentIdNextSeq) || 1)),
@@ -672,12 +787,22 @@ export async function PUT(request: Request) {
     return NextResponse.json({ ok: true, count: 0 });
   }
 
+  for (const rec of body.records) {
+    if (!rec || typeof rec !== 'object' || typeof rec.id !== 'string' || rec.id.trim().length === 0) {
+      return NextResponse.json(
+        { error: 'Every record must be an object with a non-empty string id.' },
+        { status: 400 }
+      );
+    }
+  }
+
   const dbStart = Date.now();
   const now = new Date().toISOString();
-  const normalizedRecords =
+  const callerNormRole = normalizeRole(authCheck.user.role);
+  let normalizedRecords: ({ id: string } & Record<string, unknown>)[] =
     body.collection === 'students' || body.collection === 'staff'
       ? body.records.map((rec) => {
-          const next = { ...rec };
+          const next: { id: string } & Record<string, unknown> = { ...rec, id: String(rec.id).trim() };
           if (typeof next.cardUid === 'string') {
             next.cardUid = normalizeNfcUid(next.cardUid) || undefined;
           }
@@ -701,7 +826,14 @@ export async function PUT(request: Request) {
           }
           return next;
         })
-      : body.records;
+      : body.records.map((rec) => {
+          const next: { id: string } & Record<string, unknown> = { ...rec, id: String(rec.id).trim() };
+          if (body.collection === 'notices' && callerNormRole === 'teacher') {
+            next.senderName = authCheck.user!.displayName || authCheck.user!.email || 'Teacher';
+            next.senderRole = authCheck.user!.role;
+          }
+          return next;
+        });
 
   // Enforce case-insensitive uniqueness of Student ID (loginId) across all students
   if (body.collection === 'students') {
@@ -744,8 +876,71 @@ export async function PUT(request: Request) {
     }
   }
 
-  // Snapshot existing rows for accurate create/update/status-change notifications
-  const recordIds = normalizedRecords.map((r) => String(r.id)).slice(0, 50);
+  // Enforce cardUid and cardCode uniqueness across both students and staff in this school
+  if (body.collection === 'students' || body.collection === 'staff') {
+    const incomingUids = new Map<string, string>();
+    const incomingCodes = new Map<string, string>();
+    for (const r of normalizedRecords) {
+      const recId = String(r.id);
+      const uid = typeof r.cardUid === 'string' ? normalizeNfcUid(r.cardUid) : '';
+      const code = typeof r.cardCode === 'string' ? r.cardCode.trim().toUpperCase() : '';
+      if (uid) {
+        const prev = incomingUids.get(uid);
+        if (prev && prev !== `${body.collection}:${recId}`) {
+          return NextResponse.json(
+            { error: `Duplicate NFC card UID "${uid}" in batch.` },
+            { status: 409 }
+          );
+        }
+        incomingUids.set(uid, `${body.collection}:${recId}`);
+      }
+      if (code) {
+        const prev = incomingCodes.get(code);
+        if (prev && prev !== `${body.collection}:${recId}`) {
+          return NextResponse.json(
+            { error: `Duplicate card code "${code}" in batch.` },
+            { status: 409 }
+          );
+        }
+        incomingCodes.set(code, `${body.collection}:${recId}`);
+      }
+    }
+
+    if (incomingUids.size > 0 || incomingCodes.size > 0) {
+      const { data: allPeople } = await supabase
+        .from('erp_records')
+        .select('collection, id, data')
+        .eq('school_id', schoolId)
+        .in('collection', ['students', 'staff']);
+      for (const row of allPeople ?? []) {
+        const rowKey = `${String(row.collection)}:${String(row.id)}`;
+        const rowData = (row.data as Record<string, unknown> | null) ?? {};
+        const existingUid = typeof rowData.cardUid === 'string' ? normalizeNfcUid(rowData.cardUid) : '';
+        const existingCode = typeof rowData.cardCode === 'string' ? rowData.cardCode.trim().toUpperCase() : '';
+        if (existingUid) {
+          const match = incomingUids.get(existingUid);
+          if (match && match !== rowKey) {
+            return NextResponse.json(
+              { error: `NFC card UID "${existingUid}" is already assigned to another ${row.collection} record.` },
+              { status: 409 }
+            );
+          }
+        }
+        if (existingCode) {
+          const match = incomingCodes.get(existingCode);
+          if (match && match !== rowKey) {
+            return NextResponse.json(
+              { error: `Card code "${existingCode}" is already assigned to another ${row.collection} record.` },
+              { status: 409 }
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // Snapshot existing rows for accurate create/update/status-change notifications and field preservation
+  const recordIds = normalizedRecords.map((r) => String(r.id)).slice(0, 200);
   const previousById = new Map<string, Record<string, unknown>>();
   if (recordIds.length > 0 && ['students', 'admissions', 'staff', 'classes', 'attendance', 'bills', 'notices', 'academics', 'inventory', 'holidays'].includes(body.collection)) {
     const prevRes = await supabase
@@ -757,6 +952,30 @@ export async function PUT(request: Request) {
     for (const row of prevRes.data ?? []) {
       previousById.set(String(row.id), (row.data as Record<string, unknown>) ?? {});
     }
+  }
+
+  // For staff/executive modifying students, preserve protected fields from DB row so /api/erp/marks/submit cannot be bypassed
+  if (body.collection === 'students' && (callerNormRole === 'staff' || callerNormRole === 'executive')) {
+    normalizedRecords = normalizedRecords.map((rec) => {
+      const prev = previousById.get(String(rec.id));
+      const next = { ...rec };
+      if (prev) {
+        if ('marks' in prev) next.marks = prev.marks;
+        else delete next.marks;
+        if ('cardStatus' in prev) next.cardStatus = prev.cardStatus;
+        else delete next.cardStatus;
+        if ('virtualCardToken' in prev) next.virtualCardToken = prev.virtualCardToken;
+        else delete next.virtualCardToken;
+        if ('parentalConsent' in prev) next.parentalConsent = prev.parentalConsent;
+        else delete next.parentalConsent;
+      } else {
+        delete next.marks;
+        delete next.virtualCardToken;
+        next.parentalConsent = false;
+        if (next.cardStatus === 'revoked') next.cardStatus = 'active';
+      }
+      return next;
+    });
   }
 
   const payloadRows = normalizedRecords.map((rec) => ({
@@ -862,27 +1081,75 @@ export async function POST(request: Request) {
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
   if (body?.action === 'submitAdmission' && body.enquiry) {
+    const rateCheck = checkAdmissionRateLimit(getClientIp(request));
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        { error: 'Too many admission requests from this IP. Please try again later.' },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(rateCheck.retryAfterSec ?? 60) },
+        }
+      );
+    }
+
     const e = body.enquiry;
     const applicantName = String(e.applicantName || '').trim().slice(0, 120);
     const phone = String(e.phone || '').trim().slice(0, 20);
+    const targetClass = String(e.targetClass || '').trim().slice(0, 40);
+    const guardianName = String(e.guardianName || '').trim().slice(0, 120);
+    const email = String(e.email || '').trim().slice(0, 160);
+    const notes = String(e.notes || '').trim().slice(0, 600);
     if (!applicantName || !phone) {
       return NextResponse.json(
         { error: 'Applicant name and phone number are required.' },
         { status: 400 }
       );
     }
+
+    let documentKey: string | null = null;
+    if (e.documentKey !== undefined && e.documentKey !== null && String(e.documentKey).trim() !== '') {
+      const candidateKey = String(e.documentKey).trim();
+      if (
+        candidateKey.length > 240 ||
+        candidateKey.includes('..') ||
+        candidateKey.includes('\\') ||
+        candidateKey.includes('\0') ||
+        !candidateKey.startsWith(`${schoolId}/admissions/`)
+      ) {
+        return NextResponse.json(
+          { error: 'Invalid admission documentKey.' },
+          { status: 400 }
+        );
+      }
+      documentKey = candidateKey;
+    }
+
     const id = `adm_${crypto.randomUUID()}`;
     const createdAt = new Date().toISOString().slice(0, 10);
+    const allowlistedAdmission = {
+      id,
+      schoolId,
+      applicantName,
+      targetClass,
+      guardianName,
+      phone,
+      email,
+      notes,
+      ...(documentKey ? { documentKey } : {}),
+      status: 'pending' as const,
+      createdAt,
+    };
+
     const { error } = await supabase.from('admission_enquiries').insert({
       id,
       school_id: schoolId,
       applicant_name: applicantName,
-      target_class: String(e.targetClass || '').trim().slice(0, 40),
-      guardian_name: String(e.guardianName || '').trim().slice(0, 120),
+      target_class: targetClass,
+      guardian_name: guardianName,
       phone,
-      email: String(e.email || '').trim().slice(0, 160),
-      notes: String(e.notes || '').trim().slice(0, 600),
-      document_key: e.documentKey ? String(e.documentKey).slice(0, 240) : null,
+      email,
+      notes,
+      document_key: documentKey,
       status: 'pending',
     });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -892,7 +1159,7 @@ export async function POST(request: Request) {
         school_id: schoolId,
         collection: 'admissions',
         id,
-        data: { ...e, applicantName, phone, id, schoolId, status: 'pending', createdAt },
+        data: allowlistedAdmission,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'school_id,collection,id' }
@@ -902,9 +1169,9 @@ export async function POST(request: Request) {
     void notifyAdmissionSubmitted(supabase, {
       schoolId,
       admissionId: id,
-      applicantName: String(e.applicantName || '').trim(),
-      targetClass: String(e.targetClass || '').trim(),
-      guardianName: String(e.guardianName || '').trim(),
+      applicantName,
+      targetClass,
+      guardianName,
     });
 
     return NextResponse.json({ ok: true, id, storedIn: 'Supabase PostgreSQL (UAT)' });
@@ -1002,9 +1269,9 @@ export async function POST(request: Request) {
 
   if (body?.action === 'appendAudit' && body.audit) {
     const a = body.audit;
-    const id = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const id = `aud_${Date.now()}_${crypto.randomInt(100, 1000)}`;
     const now = new Date().toISOString();
-    const [{ error }] = await Promise.all([
+    const [{ error }, { error: erpAuditError }] = await Promise.all([
       supabase.from('audit_logs').insert({
         id,
         school_id: schoolId,
@@ -1036,13 +1303,37 @@ export async function POST(request: Request) {
         { onConflict: 'school_id,collection,id' }
       ),
     ]);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error || erpAuditError) {
+      return NextResponse.json(
+        { error: [error?.message, erpAuditError?.message].filter(Boolean).join('; ') },
+        { status: 500 }
+      );
+    }
     return NextResponse.json({ ok: true, id });
   }
 
   if (body?.action === 'allocateStudentId') {
     const enrollmentType = normalizeEnrollmentType(body.enrollmentType);
     if (enrollmentType === 'coaching') {
+      const rpc = await supabase.rpc('next_coaching_id', { p_school_id: schoolId });
+      if (!rpc.error && typeof rpc.data === 'string' && rpc.data.trim()) {
+        const { data: brandingAfter } = await supabase
+          .from('erp_records')
+          .select('data')
+          .eq('school_id', schoolId)
+          .eq('collection', 'settings')
+          .eq('id', 'branding')
+          .maybeSingle();
+        const nextSeq = Number(
+          (brandingAfter?.data as Partial<SchoolSettings> | null)?.coachingIdNextSeq ?? 1
+        );
+        return NextResponse.json({ studentId: rpc.data, nextSeq, enrollmentType: 'coaching' });
+      }
+      if (rpc.error && rpc.error.code !== '42883' && rpc.error.code !== 'PGRST202') {
+        return NextResponse.json({ error: rpc.error.message }, { status: 503 });
+      }
+      console.warn('[allocateStudentId] next_coaching_id RPC not found; falling back to branding record update.');
+
       const { data: brandingRow } = await supabase
         .from('erp_records')
         .select('data')
@@ -1165,8 +1456,25 @@ export async function DELETE(request: Request) {
     const { error: syncError } = await supabase.from('admission_enquiries').delete().eq('school_id', schoolId).eq('id', id);
     if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
   } else if (collection === 'students') {
-    const { error: syncError } = await supabase.from('student_credentials').delete().eq('school_id', schoolId).eq('student_id', id);
-    if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
+    const nowIso = new Date().toISOString();
+    const [credDel, fcmUpd, notifDel] = await Promise.all([
+      supabase.from('student_credentials').delete().eq('school_id', schoolId).eq('student_id', id),
+      supabase
+        .from('fcm_tokens')
+        .update({ enabled: false, invalidated_at: nowIso })
+        .eq('school_id', schoolId)
+        .eq('owner_type', 'student')
+        .eq('owner_id', id),
+      supabase
+        .from('in_app_notifications')
+        .delete()
+        .eq('school_id', schoolId)
+        .eq('recipient_type', 'student')
+        .eq('recipient_id', id),
+    ]);
+    if (credDel.error) return NextResponse.json({ error: credDel.error.message }, { status: 500 });
+    if (fcmUpd.error) return NextResponse.json({ error: fcmUpd.error.message }, { status: 500 });
+    if (notifDel.error) return NextResponse.json({ error: notifDel.error.message }, { status: 500 });
   }
 
   return NextResponse.json({ ok: true, id });

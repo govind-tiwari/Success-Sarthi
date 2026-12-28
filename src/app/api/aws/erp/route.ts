@@ -55,8 +55,8 @@ export async function PUT(request: Request) {
     return NextResponse.json({ error: 'Invalid ERP upsert payload.' }, { status: 400 });
   }
   return NextResponse.json(
-    { ok: true, message: 'Pending Amplify Data mutation wiring.', count: body.records.length },
-    { status: 202 }
+    { ok: false, error: 'AWS Amplify Data mutation is not implemented yet.' },
+    { status: 501 }
   );
 }
 
@@ -83,7 +83,7 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: 'Missing or invalid collection/id.' }, { status: 400 });
   }
   return NextResponse.json(
-    { ok: true, message: 'Pending Amplify Data delete mutation wiring.', id },
-    { status: 202 }
+    { ok: false, error: 'AWS Amplify Data delete mutation is not implemented yet.' },
+    { status: 501 }
   );
 }

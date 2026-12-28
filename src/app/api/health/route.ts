@@ -17,10 +17,14 @@ export async function GET() {
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : 'Environment isolation check failed.';
+    const safeError = rawMsg
+      .replace(/forbidden Supabase variables:\s*[^.]+/i, 'forbidden cross-environment configuration detected')
+      .replace(/AWS production credentials:\s*[^.]+/i, 'unexpected cross-environment credentials detected');
     return NextResponse.json(
       {
         ok: false,
-        error: error instanceof Error ? error.message : 'Environment isolation check failed.',
+        error: safeError,
       },
       { status: 500 }
     );

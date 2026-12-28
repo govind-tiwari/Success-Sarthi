@@ -24,22 +24,76 @@ export async function POST(request: Request) {
   }
 
   const studentId = String(body?.studentId || '').trim();
-  const loginId = String(body?.loginId || '').trim();
-  if (!studentId || !loginId) {
-    return NextResponse.json({ error: 'studentId and loginId are required.' }, { status: 400 });
+  if (!studentId) {
+    return NextResponse.json({ error: 'studentId is required.' }, { status: 400 });
   }
 
-  const { error } = await supabase.from('student_credentials').upsert(
-    {
-      school_id: schoolId,
-      student_id: studentId,
-      login_id: loginId,
-      password_hash: hashStudentPassword(DEFAULT_STUDENT_PASSWORD),
-      must_change_password: true,
-      password_changed_at: null,
-    },
-    { onConflict: 'school_id,student_id' }
+  // Verify student exists in erp_records for this school and derive loginId from stored record
+  const { data: studentRow, error: studentFetchErr } = await supabase
+    .from('erp_records')
+    .select('id, data')
+    .eq('school_id', schoolId)
+    .eq('collection', 'students')
+    .eq('id', studentId)
+    .maybeSingle();
+
+  if (studentFetchErr) {
+    return NextResponse.json({ error: studentFetchErr.message }, { status: 500 });
+  }
+  if (!studentRow) {
+    return NextResponse.json({ error: 'Student record not found for this school.' }, { status: 404 });
+  }
+
+  const storedStudent = (studentRow.data as { loginId?: string } | null) ?? {};
+  const loginId = String(storedStudent.loginId || studentRow.id || '').trim();
+  if (!loginId) {
+    return NextResponse.json({ error: 'Student record is missing a valid loginId.' }, { status: 400 });
+  }
+
+  // Look up existing token_version so we can invalidate active sessions
+  let nextTokenVersion = 2;
+  const existingCredRes = await supabase
+    .from('student_credentials')
+    .select('token_version')
+    .eq('school_id', schoolId)
+    .eq('student_id', studentId)
+    .maybeSingle();
+
+  const hasTokenVersionColumn = !(
+    existingCredRes.error && /column .*token_version.* does not exist/i.test(existingCredRes.error.message || '')
   );
+  if (hasTokenVersionColumn && typeof existingCredRes.data?.token_version === 'number') {
+    nextTokenVersion = existingCredRes.data.token_version + 1;
+  }
+
+  const baseCredPayload = {
+    school_id: schoolId,
+    student_id: studentId,
+    login_id: loginId,
+    password_hash: hashStudentPassword(DEFAULT_STUDENT_PASSWORD),
+    must_change_password: true,
+    password_changed_at: null,
+  };
+
+  let error: { message: string } | null = null;
+  if (hasTokenVersionColumn) {
+    const versionedRes = await supabase
+      .from('student_credentials')
+      .upsert({ ...baseCredPayload, token_version: nextTokenVersion }, { onConflict: 'school_id,student_id' });
+    if (versionedRes.error && /column .*token_version.* does not exist/i.test(versionedRes.error.message || '')) {
+      const fallbackRes = await supabase
+        .from('student_credentials')
+        .upsert(baseCredPayload, { onConflict: 'school_id,student_id' });
+      error = fallbackRes.error;
+    } else {
+      error = versionedRes.error;
+    }
+  } else {
+    const fallbackRes = await supabase
+      .from('student_credentials')
+      .upsert(baseCredPayload, { onConflict: 'school_id,student_id' });
+    error = fallbackRes.error;
+  }
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

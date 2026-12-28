@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -91,6 +91,7 @@ export const CmsManagerModule: React.FC<Props> = ({
   onRollbackWebsite,
   onAddAudit,
 }) => {
+  const idPrefix = useId();
   const canUseBuilder = isOwnerRole(userRole) || normalizeRole(userRole) === 'executive';
   const [cmsView, setCmsView] = useState<'builder' | 'items'>(canUseBuilder ? 'builder' : 'items');
 
@@ -614,16 +615,18 @@ export const CmsManagerModule: React.FC<Props> = ({
                     {isExpanded && (
                       <div className="grid grid-cols-1 gap-3 border-t border-slate-200 bg-white p-4 sm:grid-cols-2 text-xs">
                         <div>
-                          <label className="block font-medium text-slate-600">Heading</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-heading`} className="block font-medium text-slate-600">Heading</label>
                           <input
+                            id={`${idPrefix}-${sec.id}-heading`}
                             value={sec.heading || ''}
                             onChange={(e) => updateSectionField(sec.id, { heading: e.target.value })}
                             className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
                           />
                         </div>
                         <div>
-                          <label className="block font-medium text-slate-600">Badge Text</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-badge`} className="block font-medium text-slate-600">Badge Text</label>
                           <input
+                            id={`${idPrefix}-${sec.id}-badge`}
                             value={sec.badgeText || ''}
                             onChange={(e) => updateSectionField(sec.id, { badgeText: e.target.value })}
                             placeholder="Optional top badge"
@@ -631,8 +634,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                           />
                         </div>
                         <div className="sm:col-span-2">
-                          <label className="block font-medium text-slate-600">Subheading / Description</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-subheading`} className="block font-medium text-slate-600">Subheading / Description</label>
                           <textarea
+                            id={`${idPrefix}-${sec.id}-subheading`}
                             rows={2}
                             value={sec.subheading || ''}
                             onChange={(e) => updateSectionField(sec.id, { subheading: e.target.value })}
@@ -640,8 +644,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                           />
                         </div>
                         <div>
-                          <label className="block font-medium text-slate-600">Primary CTA Label</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-cta1`} className="block font-medium text-slate-600">Primary CTA Label</label>
                           <input
+                            id={`${idPrefix}-${sec.id}-cta1`}
                             value={sec.primaryCtaLabel || ''}
                             onChange={(e) => updateSectionField(sec.id, { primaryCtaLabel: e.target.value })}
                             placeholder="e.g., Apply for Admission"
@@ -649,8 +654,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                           />
                         </div>
                         <div>
-                          <label className="block font-medium text-slate-600">Secondary CTA Label</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-cta2`} className="block font-medium text-slate-600">Secondary CTA Label</label>
                           <input
+                            id={`${idPrefix}-${sec.id}-cta2`}
                             value={sec.secondaryCtaLabel || ''}
                             onChange={(e) => updateSectionField(sec.id, { secondaryCtaLabel: e.target.value })}
                             placeholder="e.g., Open ERP Portal"
@@ -658,8 +664,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                           />
                         </div>
                         <div>
-                          <label className="block font-medium text-slate-600">Background Tone</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-bg`} className="block font-medium text-slate-600">Background Tone</label>
                           <select
+                            id={`${idPrefix}-${sec.id}-bg`}
                             value={sec.backgroundTone || 'light'}
                             onChange={(e) =>
                               updateSectionField(sec.id, {
@@ -675,15 +682,18 @@ export const CmsManagerModule: React.FC<Props> = ({
                           </select>
                         </div>
                         <div>
-                          <label className="block font-medium text-slate-600">Section Accent Color</label>
+                          <label htmlFor={`${idPrefix}-${sec.id}-accent-hex`} className="block font-medium text-slate-600">Section Accent Color</label>
                           <div className="mt-1 flex items-center gap-2">
                             <input
                               type="color"
+                              aria-label={`${sec.label} accent color picker`}
                               value={sec.accentColor || '#C99A32'}
                               onChange={(e) => updateSectionField(sec.id, { accentColor: e.target.value })}
                               className="h-8 w-12 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
                             />
                             <input
+                              id={`${idPrefix}-${sec.id}-accent-hex`}
+                              aria-label={`${sec.label} accent hex color`}
                               value={sec.accentColor || ''}
                               onChange={(e) => updateSectionField(sec.id, { accentColor: e.target.value })}
                               placeholder="#C99A32"

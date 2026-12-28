@@ -1,8 +1,10 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { requireStaffOrAdmin, resolveAuthorizedUser, verifyFirebaseBearerToken } from './auth';
-import { readStudentSessionFromRequest } from './studentAuth';
+import { isSuperAdminRole } from '@/lib/auth/permissions';
+import { resolveAuthorizedUser, verifyFirebaseBearerToken } from './auth';
+import { readImpersonationTokenFromRequest, resolveActiveImpersonation } from './impersonation';
+import { readStudentSessionFromRequest, verifyLiveStudentTokenVersion } from './studentAuth';
 import type { RecipientType } from '@/lib/notifications/eventMatrix';
 
 export interface NotificationActor {
@@ -16,7 +18,9 @@ export interface NotificationActor {
 /**
  * Resolves either an authenticated staff/admin/teacher/parent Firebase session
  * OR an authenticated Student/Parent portal session (cookie or Bearer token).
- * Rejects unauthenticated, pending_review, and suspended accounts strictly.
+ * Rejects unauthenticated, revoked, password-change-pending, pending_review,
+ * and suspended accounts strictly. During Super Admin impersonation, blocks
+ * mutations (e.g. fcm-token registration/removal) and scopes reads to target.
  */
 export async function requireNotificationActor(
   supabase: SupabaseClient,
@@ -26,6 +30,23 @@ export async function requireNotificationActor(
   // 1. Check Student session first (cookie or signed student Bearer token)
   const studentSession = readStudentSessionFromRequest(request);
   if (studentSession) {
+    const live = await verifyLiveStudentTokenVersion(supabase, studentSession);
+    if (!live.valid) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: live.error || 'Student session has been revoked. Please sign in again.' },
+          { status: 401 }
+        ),
+      };
+    }
+    if (studentSession.mustChangePassword || live.mustChangePassword) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: 'Please change your default password before accessing notifications.' },
+          { status: 403 }
+        ),
+      };
+    }
     return {
       actor: {
         ownerType: 'student',
@@ -70,8 +91,36 @@ export async function requireNotificationActor(
     };
   }
 
-  // Keep lint/unused check clean while reusing shared policy
-  void requireStaffOrAdmin;
+  // 3. Super Admin impersonation: fail closed on invalid/cross-school tokens,
+  //    disallow mutating notifications or FCM push tokens, and scope reads to target.
+  if (isSuperAdminRole(authorized.role) && readImpersonationTokenFromRequest(request)) {
+    const active = await resolveActiveImpersonation(supabase, request, authorized);
+    if (!active || active.schoolId !== schoolId) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: 'Impersonation session is invalid, expired, revoked, or targets a different school.' },
+          { status: 403 }
+        ),
+      };
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return {
+        errorResponse: NextResponse.json(
+          { error: 'Cannot modify notifications or push tokens during an impersonation session.' },
+          { status: 403 }
+        ),
+      };
+    }
+    return {
+      actor: {
+        ownerType: active.targetUserType,
+        ownerId: active.targetUserId,
+        role: active.targetUserRole,
+        displayName: active.targetUserName || active.targetUserEmail || 'User',
+        schoolId: active.schoolId,
+      },
+    };
+  }
 
   return {
     actor: {

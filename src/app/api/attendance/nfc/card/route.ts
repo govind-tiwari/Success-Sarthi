@@ -3,8 +3,7 @@ import { resolveAppEnvironment } from '@/lib/config/environment';
 import { formatClassLabel } from '@/lib/erpHelpers';
 import {
   getServerSupabaseForUat,
-  resolveAuthorizedUser,
-  verifyFirebaseBearerToken,
+  requireStaffOrAdmin,
 } from '@/lib/server/auth';
 import { readStudentSessionFromRequest } from '@/lib/server/studentAuth';
 import {
@@ -39,7 +38,7 @@ export async function GET(request: Request) {
       const student = state.students.find(
         (s) =>
           s.id === studentSession.studentId ||
-          s.loginId.toUpperCase() === studentSession.loginId.toUpperCase()
+          (s.loginId || '').toUpperCase() === studentSession.loginId.toUpperCase()
       );
       if (!student) {
         return NextResponse.json({ error: 'Student profile not found.' }, { status: 404 });
@@ -74,15 +73,8 @@ export async function GET(request: Request) {
   }
 
   // 2. Authenticated staff/admin session in non-production for phone-to-phone HCE testing
-  const verifiedStaff = await verifyFirebaseBearerToken(request);
-  if (verifiedStaff) {
-    const authUser = await resolveAuthorizedUser(supabase, verifiedStaff, requestedSchoolId);
-    if (
-      !authUser.isProtectedAdmin &&
-      (authUser.approvalStatus === 'pending_review' || authUser.approvalStatus === 'suspended')
-    ) {
-      return NextResponse.json({ error: 'Account is not approved for virtual card testing.' }, { status: 403 });
-    }
+  const staffCheck = await requireStaffOrAdmin(supabase, request, requestedSchoolId);
+  if (staffCheck.user) {
     if (isProd) {
       return NextResponse.json(
         { error: 'Staff HCE test card emulation is disabled in Production.' },
@@ -106,5 +98,5 @@ export async function GET(request: Request) {
     });
   }
 
-  return NextResponse.json({ error: 'Authentication required to retrieve virtual card.' }, { status: 401 });
+  return staffCheck.errorResponse ?? NextResponse.json({ error: 'Authentication required to retrieve virtual card.' }, { status: 401 });
 }

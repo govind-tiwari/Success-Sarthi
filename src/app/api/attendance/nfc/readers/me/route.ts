@@ -23,7 +23,7 @@ export async function GET(request: Request) {
 
   try {
     const state = await loadSchoolErpCollectionsForNfc(supabase, schoolId, { recentLimit: 30 });
-    const sessions = buildAttendanceSessions(state.classes, state.cutoffTime);
+    const sessions = buildAttendanceSessions(state.classes, state.cutoffTime, state.sectionsEnabled);
     const defaultReader =
       state.readers.find((r) => r.kind === 'android-phone' && r.approved) ??
       state.readers.find((r) => r.approved) ??

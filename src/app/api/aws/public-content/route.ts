@@ -19,7 +19,6 @@ export async function GET() {
   return NextResponse.json({
     items: [],
     configured: true,
-    endpoint,
     region: process.env.AWS_REGION || 'ap-south-1',
   });
 }

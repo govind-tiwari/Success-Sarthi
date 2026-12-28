@@ -1,6 +1,7 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { calculateGrade, formatClassLabel } from '@/lib/erpHelpers';
-import { normalizeRole } from '@/lib/auth/permissions';
+import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
 import { notifyMarksPublished } from '@/lib/server/notificationTriggers';
 import type { AuditEntry, NoticeRecord, SchoolClass, StaffRecord, StudentMark, StudentRecord } from '@/types/erp';
@@ -88,35 +89,54 @@ export async function POST(request: Request) {
     if (r.collection === 'classes') classes.push(r.data as SchoolClass);
   }
 
-  // Enforce subject/class assignment check for teachers (fail closed if staff profile missing)
+  // Enforce subject/class assignment check for teachers strictly by verified email (fail closed if missing or unassigned)
   let teacherAssignedClasses: string[] = [];
   const requestedClassLabel = formatClassLabel(className, section, Boolean(section));
-  if (role === 'teacher') {
+  const isOwnerOrSuper = isSuperAdminRole(authCheck.user.role) || role === 'owner';
+  if (role === 'teacher' && !isOwnerOrSuper) {
     const emailLower = (authCheck.user.email || '').trim().toLowerCase();
-    const displayLower = (authCheck.user.displayName || '').trim().toLowerCase();
-    const matchedStaff = staff.find(
-      (st) =>
-        (emailLower && (st.email || '').trim().toLowerCase() === emailLower) ||
-        (displayLower && st.name.trim().toLowerCase() === displayLower)
-    );
-    if (!matchedStaff) {
+    if (!emailLower) {
       return NextResponse.json(
-        { error: 'No staff profile is linked to your teacher account. Contact the school Owner.' },
+        { error: 'A verified email address is required to link your teacher staff profile.' },
         { status: 403 }
       );
     }
-    const assignedSubjects = (matchedStaff.assignedSubjects ?? []).map((x) => x.trim().toLowerCase());
-    if (assignedSubjects.length > 0 && !assignedSubjects.includes(subject.toLowerCase())) {
+    const matchedStaff = staff.find(
+      (st) => (st.email || '').trim().toLowerCase() === emailLower
+    );
+    if (!matchedStaff) {
+      return NextResponse.json(
+        { error: 'No staff profile is linked to your teacher email. Contact the school Owner.' },
+        { status: 403 }
+      );
+    }
+    const assignedSubjects = (matchedStaff.assignedSubjects ?? [])
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean);
+    if (assignedSubjects.length === 0) {
+      return NextResponse.json(
+        { error: 'No subjects are assigned to your teacher profile. Contact the school Owner.' },
+        { status: 403 }
+      );
+    }
+    if (!assignedSubjects.includes(subject.toLowerCase())) {
       return NextResponse.json(
         { error: `You are not assigned to submit marks for "${subject}". Assigned: ${matchedStaff.assignedSubjects!.join(', ')}.` },
         { status: 403 }
       );
     }
-    teacherAssignedClasses = (matchedStaff.assignedClasses ?? []).map((x) => x.trim().toLowerCase());
+    teacherAssignedClasses = (matchedStaff.assignedClasses ?? [])
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean);
+    if (teacherAssignedClasses.length === 0) {
+      return NextResponse.json(
+        { error: 'No classes are assigned to your teacher profile. Contact the school Owner.' },
+        { status: 403 }
+      );
+    }
     const classTag = requestedClassLabel.toLowerCase();
     if (
       className &&
-      teacherAssignedClasses.length > 0 &&
       !teacherAssignedClasses.includes(classTag) &&
       !teacherAssignedClasses.includes(className.toLowerCase())
     ) {
@@ -199,7 +219,7 @@ export async function POST(request: Request) {
 
     if (sendToStudent) {
       createdNotices.push({
-        id: `ntc_mrk_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        id: `ntc_mrk_${crypto.randomUUID()}`,
         schoolId,
         title: `${examName} Marks Published: ${subject}`,
         body: `Your score in ${subject} for ${examName} is ${score}/${maxScore} (Grade ${grade}). Shared by ${teacherActor}.${sendToClassTeacher ? ` Copy sent to ${classTeacherLabel}.` : ''}`,
@@ -239,7 +259,7 @@ export async function POST(request: Request) {
   ];
 
   const auditEntry: AuditEntry = {
-    id: `aud_mrk_${Date.now()}`,
+    id: `aud_mrk_${crypto.randomUUID()}`,
     actorName: teacherActor,
     actorRole: authCheck.user.role,
     action: 'SUBMIT_EXAM_MARKS',

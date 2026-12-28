@@ -218,7 +218,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: updErr.message }, { status: 500 });
   }
 
-  await supabase.from('erp_records').upsert(
+  const { error: erpUserErr } = await supabase.from('erp_records').upsert(
     {
       school_id: schoolId,
       collection: 'users',
@@ -237,6 +237,9 @@ export async function PATCH(request: Request) {
     },
     { onConflict: 'school_id,collection,id' }
   );
+  if (erpUserErr) {
+    return NextResponse.json({ error: erpUserErr.message }, { status: 500 });
+  }
 
   if (nextRole !== target.role) {
     await recordAccountAudit(supabase, {

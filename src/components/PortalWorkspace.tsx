@@ -732,6 +732,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
           {currentModule === 'billing' && (
             <BillingCounterModule
+              schoolId={props.settings.schoolId}
               students={props.students}
               inventory={props.inventory}
               bills={props.bills}

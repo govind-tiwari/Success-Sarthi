@@ -154,14 +154,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   );
   const [cardInput, setCardInput] = useState('');
   const [simulateOffline, setSimulateOffline] = useState(false);
-  const [offlineQueue, setOfflineQueue] = useState<QueuedTapRecord[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      return JSON.parse(localStorage.getItem('sarthi_offline_taps') || '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [offlineQueue, setOfflineQueue] = useState<QueuedTapRecord[]>([]);
   const [lastFeedback, setLastFeedback] = useState<TapResultBanner | null>(null);
   const [isProcessingTap, setIsProcessingTap] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -219,6 +212,17 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       setManualStudentId(students[0].id);
     }
   }, [students, manualStudentId]);
+
+  useEffect(() => {
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem('sarthi_offline_taps') || '[]');
+      if (Array.isArray(parsed)) {
+        setOfflineQueue(parsed as QueuedTapRecord[]);
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -294,11 +298,14 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     );
   };
 
-  const persistOffline = (next: QueuedTapRecord[]) => {
-    setOfflineQueue(next);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('sarthi_offline_taps', JSON.stringify(next));
-    }
+  const appendOfflineTap = (record: QueuedTapRecord) => {
+    setOfflineQueue((prev) => {
+      const next = [record, ...prev];
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('sarthi_offline_taps', JSON.stringify(next));
+      }
+      return next;
+    });
   };
 
   const resetReaderForm = () => {
@@ -422,7 +429,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         technology: options?.technology || inferredType,
         clientEventId,
       };
-      persistOffline([queuedEvt, ...offlineQueue]);
+      appendOfflineTap(queuedEvt);
       setLastFeedback({
         tone: 'warn',
         badge: 'QUEUED OFFLINE',
@@ -812,7 +819,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   processTapRef.current = processTap;
 
   const handleSyncOfflineQueue = async () => {
-    if (offlineQueue.length === 0 || isSyncing) return;
+    const queueSnapshot = [...offlineQueue];
+    if (queueSnapshot.length === 0 || isSyncing) return;
     setIsSyncing(true);
     try {
       if (backendKind === 'supabase') {
@@ -822,7 +830,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           headers,
           body: JSON.stringify({
             schoolId,
-            events: offlineQueue.map((q) => ({
+            events: queueSnapshot.map((q) => ({
               readerId: q.readerId,
               credentialType: q.queueCredentialType || q.credentialType || 'NDEF',
               credential: q.rawCredential || q.cardCode,
@@ -849,14 +857,16 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           });
           return;
         }
-        const remaining: QueuedTapRecord[] = [];
+        const syncedIds = new Set<string>();
         let markedCount = 0;
-        offlineQueue.forEach((q, idx) => {
+        let failedCount = 0;
+        queueSnapshot.forEach((q, idx) => {
           const outcome = data.results?.[idx];
           if (!outcome || outcome.status === 'SERVER_ERROR') {
-            remaining.push(q);
+            failedCount += 1;
             return;
           }
+          syncedIds.add(q.clientEventId || q.id);
           if (outcome.status === 'MARKED' && outcome.attendance) {
             markedCount += 1;
             emitServerConfirmedEvent({
@@ -876,30 +886,43 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             });
           }
         });
-        persistOffline(remaining);
+        setOfflineQueue((prev) => {
+          const next = prev.filter((t) => !syncedIds.has(t.clientEventId || t.id));
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('sarthi_offline_taps', JSON.stringify(next));
+          }
+          return next;
+        });
         setLastFeedback({
-          tone: remaining.length > 0 ? 'warn' : 'ok',
-          badge: remaining.length > 0 ? 'PARTIAL SYNC' : 'SYNC COMPLETE',
+          tone: failedCount > 0 ? 'warn' : 'ok',
+          badge: failedCount > 0 ? 'PARTIAL SYNC' : 'SYNC COMPLETE',
           title: `Synced ${markedCount} Record(s)`,
           message:
-            remaining.length > 0
-              ? `${remaining.length} event(s) kept in queue due to transient errors.`
+            failedCount > 0
+              ? `${failedCount} event(s) kept in queue due to transient errors.`
               : `All queued offline events processed by server without duplicates.`,
           serverConfirmed: true,
         });
         return;
       }
 
-      // Local demo sync
+      // Local demo sync (preserve any taps queued while syncing)
+      const sentIds = new Set(queueSnapshot.map((t) => t.clientEventId || t.id));
       let synced = 0;
-      offlineQueue.forEach((evt) => {
+      queueSnapshot.forEach((evt) => {
         const exists = events.some((e) => e.id === evt.id || (evt.clientEventId && e.clientEventId === evt.clientEventId));
         if (!exists) {
           onRecordEvent({ ...evt, offlineSynced: true });
           synced += 1;
         }
       });
-      persistOffline([]);
+      setOfflineQueue((prev) => {
+        const next = prev.filter((t) => !sentIds.has(t.clientEventId || t.id));
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('sarthi_offline_taps', JSON.stringify(next));
+        }
+        return next;
+      });
       setLastFeedback({
         tone: 'ok',
         badge: 'SYNC COMPLETE',

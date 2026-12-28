@@ -1082,27 +1082,31 @@ export const OperationsModule: React.FC<Props> = ({
           </div>
           <button
             type="button"
+            disabled={pendingStudents.length === 0}
             onClick={() => {
-              onAddNotice({
-                id: `nt-${Date.now()}`,
-                schoolId,
-                title: 'One-Click Pending Fee Reminder',
-                body: 'Friendly reminder: please clear pending school tuition dues via the school portal.',
-                audience: 'student',
-                targetValue: `${pendingStudents.length} parents with dues`,
-                channel: 'both',
-                templateName: 'fee_reminder_v2',
-                scheduledAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                status: 'sent',
-                recipientCount: pendingStudents.length,
-                optInCount: pendingStudents.length,
-                senderName: currentUserName || 'Admin',
-                senderRole: String(currentUserRole || 'owner'),
+              const nowIso = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              pendingStudents.forEach((stu, idx) => {
+                onAddNotice({
+                  id: `nt-fee-${Date.now()}-${idx}`,
+                  schoolId,
+                  title: `Pending Fee Reminder (${stu.name})`,
+                  body: `Friendly reminder: ₹${stu.feeDue.toLocaleString('en-IN')} is pending for ${stu.name}. Please clear school tuition dues via the portal.`,
+                  audience: 'student',
+                  targetValue: stu.loginId || stu.id,
+                  channel: 'both',
+                  templateName: 'fee_reminder_v2',
+                  scheduledAt: nowIso,
+                  status: 'sent',
+                  recipientCount: 1,
+                  optInCount: 1,
+                  senderName: currentUserName || 'Admin',
+                  senderRole: String(currentUserRole || 'owner'),
+                });
               });
-              onAddAudit('SEND_FEE_REMINDERS', 'notice', 'fee_reminder_v2', `Sent to ${pendingStudents.length} parents with pending dues`);
-              setFeedback(`Queued approved WhatsApp + portal fee reminders to ${pendingStudents.length} parent(s).`);
+              onAddAudit('SEND_FEE_REMINDERS', 'notice', 'fee_reminder_v2', `Sent direct reminders to ${pendingStudents.length} student(s) with pending dues`);
+              setFeedback(`Queued ${pendingStudents.length} direct WhatsApp + portal fee reminder(s).`);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
           >
             <Bell className="h-3.5 w-3.5" />
             Send Fee Reminders ({pendingStudents.length})
@@ -1138,7 +1142,7 @@ export const OperationsModule: React.FC<Props> = ({
               targetValue: resolvedTarget,
               channel: ntChannel,
               templateName: 'school_notice_v1',
-              scheduledAt: ntStatus === 'sent' ? 'Immediate' : new Date().toISOString().slice(0, 16).replace('T', ' '),
+              scheduledAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
               status: ntStatus,
               recipientCount,
               optInCount: recipientCount,

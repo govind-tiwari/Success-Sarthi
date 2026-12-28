@@ -4,7 +4,6 @@ import { requireNotificationActor } from '@/lib/server/notificationAuth';
 import {
   listInAppNotifications,
   markAllInAppNotificationsRead,
-  markInAppNotificationRead,
 } from '@/lib/server/notifications';
 
 /**
@@ -39,6 +38,13 @@ export async function GET(request: Request) {
     category,
     unreadOnly,
   });
+
+  if ('warning' in result && result.warning) {
+    return NextResponse.json(
+      { error: String(result.warning) },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   return NextResponse.json(result, {
     headers: { 'Cache-Control': 'no-store' },
@@ -84,12 +90,18 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const res = await markInAppNotificationRead(supabase, {
-    schoolId: actor.schoolId,
-    recipientType: actor.ownerType,
-    recipientId: actor.ownerId,
-    notificationId,
-  });
-  if (!res.ok) return NextResponse.json({ error: res.error }, { status: 500 });
+  const { data: updatedRows, error: updateErr } = await supabase
+    .from('in_app_notifications')
+    .update({ is_read: true, read_at: new Date().toISOString() })
+    .eq('school_id', actor.schoolId)
+    .eq('id', notificationId)
+    .eq('recipient_type', actor.ownerType)
+    .eq('recipient_id', actor.ownerId)
+    .select('id');
+
+  if (updateErr) return NextResponse.json({ error: updateErr.message }, { status: 500 });
+  if (!updatedRows || updatedRows.length === 0) {
+    return NextResponse.json({ error: 'Notification not found.' }, { status: 404 });
+  }
   return NextResponse.json({ ok: true, notificationId });
 }

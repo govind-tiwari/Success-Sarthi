@@ -236,6 +236,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stSubjects, setStSubjects] = useState<string[]>([]);
   const [stCustomSubject, setStCustomSubject] = useState('');
   const [stModules, setStModules] = useState<string[]>(['attendance', 'academics', 'notices']);
+  const [staffFormError, setStaffFormError] = useState<string | null>(null);
   const [payslipStaff, setPayslipStaff] = useState<StaffRecord | null>(null);
   const [leaveDate, setLeaveDate] = useState('');
   const [leaveReason, setLeaveReason] = useState('');
@@ -272,7 +273,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
       ])
     );
 
-  const findDuplicateCardOwner = (codeOrUid: string, excludeStudentId?: string): string | null => {
+  const findDuplicateCardOwner = (
+    codeOrUid: string,
+    excludeStudentId?: string,
+    excludeStaffId?: string
+  ): string | null => {
     const cleanUpper = codeOrUid.trim().toUpperCase();
     const cleanUid = normalizeNfcUid(codeOrUid);
     if (!cleanUpper && !cleanUid) return null;
@@ -286,9 +291,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
     if (stuHit) return `${stuHit.name} (${stuHit.loginId})`;
     const stfHit = staff.find(
       (st) =>
-        (cleanUpper && st.cardCode?.trim().toUpperCase() === cleanUpper) ||
-        (cleanUid.length >= 4 && normalizeNfcUid(st.cardUid) === cleanUid) ||
-        (cleanUid.length >= 4 && normalizeNfcUid(st.cardCode) === cleanUid)
+        st.id !== excludeStaffId &&
+        ((cleanUpper && st.cardCode?.trim().toUpperCase() === cleanUpper) ||
+          (cleanUid.length >= 4 && normalizeNfcUid(st.cardUid) === cleanUid) ||
+          (cleanUid.length >= 4 && normalizeNfcUid(st.cardCode) === cleanUid))
     );
     if (stfHit) return `${stfHit.name} (Staff ${stfHit.loginId})`;
     return null;
@@ -507,7 +513,21 @@ export const PeopleClassesModule: React.FC<Props> = ({
     if (!file) return;
     const text = await file.text();
     const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const parsed: StudentRecord[] = [];
+    const existingLoginIds = new Set(students.map((s) => s.loginId.trim().toLowerCase()));
+    const seenBatchLoginIds = new Set<string>();
+    const rawRows: Array<{
+      idx: number;
+      name: string;
+      className: string;
+      section: string;
+      guardianName: string;
+      phone: string;
+      cardCode: string;
+      explicitLoginId: string;
+    }> = [];
+    const validationErrors: string[] = [];
+
+    // Pass 1: validate all rows BEFORE allocating any sequence IDs
     for (let idx = 0; idx < lines.length; idx++) {
       const line = lines[idx];
       if (idx === 0 && line.toLowerCase().includes('name')) continue;
@@ -521,19 +541,60 @@ export const PeopleClassesModule: React.FC<Props> = ({
         explicitLoginId = '',
       ] = line.split(',').map((c) => c.trim());
       if (!name) continue;
+      if (explicitLoginId) {
+        const lowerId = explicitLoginId.toLowerCase();
+        if (existingLoginIds.has(lowerId)) {
+          validationErrors.push(`Row ${idx + 1}: Student ID "${explicitLoginId}" already exists.`);
+          continue;
+        }
+        if (seenBatchLoginIds.has(lowerId)) {
+          validationErrors.push(`Row ${idx + 1}: Duplicate Student ID "${explicitLoginId}" within CSV.`);
+          continue;
+        }
+        seenBatchLoginIds.add(lowerId);
+      }
+      rawRows.push({
+        idx,
+        name,
+        className: className || 'Grade 5',
+        section,
+        guardianName: guardianName || 'Parent',
+        phone: phone || '+91 98000 00000',
+        cardCode,
+        explicitLoginId,
+      });
+    }
+
+    if (validationErrors.length > 0) {
+      setStuFeedbackTone('err');
+      setStuFeedback(`CSV import aborted (no IDs consumed): ${validationErrors.slice(0, 3).join(' ')}${validationErrors.length > 3 ? ` (+${validationErrors.length - 3} more)` : ''}`);
+      e.target.value = '';
+      return;
+    }
+
+    if (rawRows.length === 0) {
+      setStuFeedbackTone('err');
+      setStuFeedback('No valid rows found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)');
+      e.target.value = '';
+      return;
+    }
+
+    // Pass 2: allocate IDs only for valid rows
+    const parsed: StudentRecord[] = [];
+    for (const row of rawRows) {
       try {
-        const loginId = explicitLoginId || (await onAllocateStudentId());
+        const loginId = row.explicitLoginId || (await onAllocateStudentId());
         parsed.push({
-          id: `stu-imp-${Date.now()}-${idx}`,
+          id: `stu-imp-${Date.now()}-${row.idx}`,
           schoolId: settings.schoolId,
           loginId,
-          name,
-          className,
-          section: sectionsEnabled ? (section || 'A') : '',
+          name: row.name,
+          className: row.className,
+          section: sectionsEnabled ? (row.section || 'A') : '',
           rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
-          cardCode: cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
-          guardianName,
-          guardianPhone: phone,
+          cardCode: row.cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
+          guardianName: row.guardianName,
+          guardianPhone: row.phone,
           parentalConsent: false,
           status: 'active',
           feeDue: 3000,
@@ -554,9 +615,6 @@ export const PeopleClassesModule: React.FC<Props> = ({
       onAddAudit('BULK_IMPORT_STUDENTS', 'student', 'csv', `Imported ${parsed.length} student records using ID sequence`);
       setStuFeedbackTone('ok');
       setStuFeedback(`Imported ${parsed.length} student(s) from ${file.name}.`);
-    } else {
-      setStuFeedbackTone('err');
-      setStuFeedback('No valid rows found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)');
     }
     e.target.value = '';
   };
@@ -664,6 +722,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStSubjects([]);
     setStCustomSubject('');
     setStModules(['attendance', 'academics', 'notices']);
+    setStaffFormError(null);
   };
 
   const startEditStaff = (st: StaffRecord) => {
@@ -687,6 +746,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stName.trim()) return;
+    setStaffFormError(null);
+    const normalizedUid = normalizeNfcUid(stCardUid);
+    const dupOwner =
+      (normalizedUid ? findDuplicateCardOwner(normalizedUid, undefined, editingStaffId || undefined) : null) ||
+      (stCard.trim() ? findDuplicateCardOwner(stCard, undefined, editingStaffId || undefined) : null);
+    if (dupOwner) {
+      setStaffFormError(`Cannot assign duplicate NFC card: already mapped to ${dupOwner}.`);
+      return;
+    }
     const prefix = stRole === 'teacher' ? 'TCH' : 'OFC';
     const existing = editingStaffId ? staff.find((s) => s.id === editingStaffId) : null;
     const record: StaffRecord = {
@@ -698,7 +766,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       role: stRole,
       department: stDept.trim() || (stRole === 'teacher' ? 'Academics' : 'Administration'),
       cardCode: stCard.trim().toUpperCase() || `NTAG-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`,
-      cardUid: normalizeNfcUid(stCardUid) || undefined,
+      cardUid: normalizedUid || undefined,
       phone: stPhone.trim() || '+91 98220 00000',
       salary: Number(stSalary || 0),
       leaveBalance: Number(stLeaveBal || 0),
@@ -2788,6 +2856,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 })}
               </div>
             </div>
+            {staffFormError && (
+              <p role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800">
+                {staffFormError}
+              </p>
+            )}
             <button type="submit" className="w-full rounded-md bg-[#0F2942] px-4 py-2 font-medium text-white cursor-pointer">
               {editingStaffId ? 'Save Staff Changes' : 'Add Staff Member'}
             </button>

@@ -75,7 +75,7 @@ export async function GET(request: Request) {
   }
 
   const student = ((grouped.students ?? []) as StudentRecord[]).find(
-    (s) => s.id === session.studentId || s.loginId.toUpperCase() === session.loginId.toUpperCase()
+    (s) => s.id === session.studentId || (s.loginId || '').toUpperCase() === session.loginId.toUpperCase()
   );
 
   if (!student) {
@@ -140,7 +140,7 @@ export async function GET(request: Request) {
       const t = (n.targetValue || '').trim().toLowerCase();
       if (n.audience === 'class') return t === studentClass || (sectionsEnabled && t === classTag);
       if (n.audience === 'section') {
-        return sectionsEnabled ? t === classTag || t === studentSection : t === studentClass || t.startsWith(`${studentClass}-`);
+        return sectionsEnabled ? t === classTag : t === studentClass || t.startsWith(`${studentClass}-`);
       }
       if (n.audience === 'student') {
         return t === student.id.toLowerCase() || t === (student.loginId || '').trim().toLowerCase();

@@ -284,6 +284,12 @@ export async function recordAccountAudit(
   }
 }
 
+export function getAuthorizedSchoolId(requestedSchoolId?: string | null): string {
+  const trimmed = String(requestedSchoolId || '').trim();
+  const fallback = String(process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
+  return (trimmed || fallback || 'success-sarthi').slice(0, 64);
+}
+
 /**
  * Strictly requires the real authenticated actor to be an approved Platform Super Admin.
  * NEVER grants Super Admin privileges from an impersonated session.
@@ -349,90 +355,73 @@ export async function requireStaffOrAdmin(
     };
   }
 
-  // If the real actor is an approved Super Admin with an active impersonation session
-  // for this school, enforce the impersonated target's exact role & restrictions.
+  // If the real actor is an approved Super Admin with an impersonation token present,
+  // enforce the impersonated target's exact role & restrictions and fail closed on invalid/cross-school tokens.
   if (isSuperAdminRole(realUser.role) && readImpersonationTokenFromRequest(request)) {
     const active = await resolveActiveImpersonation(supabase, request, realUser);
-    if (active && active.schoolId === schoolId) {
-      if (active.targetUserType === 'staff') {
-        const targetApproval = (active.targetApprovalStatus as ApprovalStatus | undefined) || 'approved';
-        if (targetApproval === 'suspended') {
-          return {
-            errorResponse: NextResponse.json(
-              { error: 'Impersonated account is suspended. Contact the school administrator.' },
-              { status: 403 }
-            ),
-          };
-        }
-        if (targetApproval === 'pending_review') {
-          return {
-            errorResponse: NextResponse.json(
-              { error: 'Impersonated account is awaiting Owner/Admin role assignment.' },
-              { status: 403 }
-            ),
-          };
-        }
-        const targetRole: UserRole = isSuperAdminRole(active.targetUserRole)
-          ? 'owner'
-          : (active.targetUserRole as UserRole);
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          let pathname = '';
-          try {
-            pathname = new URL(request.url).pathname;
-          } catch {
-            pathname = '';
-          }
-          void recordImpersonationAudit(supabase, {
-            sessionId: active.sessionId,
-            superAdminUid: active.superAdminUid,
-            superAdminEmail: active.superAdminEmail || realUser.email || '',
-            targetUserId: active.targetUserId,
-            targetUserRole: targetRole,
-            schoolId,
-            action: `api_mutation:${request.method}`,
-            details: { path: pathname },
-            ipAddress: extractClientIp(request),
-          });
-        }
+    if (!active || active.schoolId !== schoolId) {
+      return {
+        errorResponse: NextResponse.json(
+          { error: 'Impersonation session is invalid, expired, revoked, or targets a different school.' },
+          { status: 403 }
+        ),
+      };
+    }
+    if (active.targetUserType === 'staff') {
+      const targetApproval = (active.targetApprovalStatus as ApprovalStatus | undefined) || 'approved';
+      if (targetApproval === 'suspended') {
         return {
-          user: {
-            ...realUser,
-            internalUserId: active.targetUserId,
-            email: active.targetUserEmail ?? realUser.email,
-            displayName: active.targetUserName || realUser.displayName,
-            role: targetRole,
-            approvalStatus: targetApproval,
-            isProtectedAdmin: false,
-            impersonation: {
-              sessionId: active.sessionId,
-              superAdminUid: active.superAdminUid,
-              superAdminEmail: active.superAdminEmail,
-              reason: active.reason,
-              targetUserType: 'staff',
-              targetUserName: active.targetUserName,
-              schoolId: active.schoolId,
-              expiresAt: active.expiresAt,
-            },
-          },
+          errorResponse: NextResponse.json(
+            { error: 'Impersonated account is suspended. Contact the school administrator.' },
+            { status: 403 }
+          ),
         };
       }
-
-      // Student impersonation on ERP routes is capped at 'parent' restrictions (403 on staff-only routes)
+      if (targetApproval === 'pending_review') {
+        return {
+          errorResponse: NextResponse.json(
+            { error: 'Impersonated account is awaiting Owner/Admin role assignment.' },
+            { status: 403 }
+          ),
+        };
+      }
+      const targetRole: UserRole = isSuperAdminRole(active.targetUserRole)
+        ? 'owner'
+        : (active.targetUserRole as UserRole);
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        let pathname = '';
+        try {
+          pathname = new URL(request.url).pathname;
+        } catch {
+          pathname = '';
+        }
+        void recordImpersonationAudit(supabase, {
+          sessionId: active.sessionId,
+          superAdminUid: active.superAdminUid,
+          superAdminEmail: active.superAdminEmail || realUser.email || '',
+          targetUserId: active.targetUserId,
+          targetUserRole: targetRole,
+          schoolId,
+          action: `api_mutation:${request.method}`,
+          details: { path: pathname },
+          ipAddress: extractClientIp(request),
+        });
+      }
       return {
         user: {
           ...realUser,
           internalUserId: active.targetUserId,
           email: active.targetUserEmail ?? realUser.email,
           displayName: active.targetUserName || realUser.displayName,
-          role: 'parent',
-          approvalStatus: 'approved',
+          role: targetRole,
+          approvalStatus: targetApproval,
           isProtectedAdmin: false,
           impersonation: {
             sessionId: active.sessionId,
             superAdminUid: active.superAdminUid,
             superAdminEmail: active.superAdminEmail,
             reason: active.reason,
-            targetUserType: 'student',
+            targetUserType: 'staff',
             targetUserName: active.targetUserName,
             schoolId: active.schoolId,
             expiresAt: active.expiresAt,
@@ -440,6 +429,29 @@ export async function requireStaffOrAdmin(
         },
       };
     }
+
+    // Student impersonation on ERP routes is capped at 'parent' restrictions (403 on staff-only routes)
+    return {
+      user: {
+        ...realUser,
+        internalUserId: active.targetUserId,
+        email: active.targetUserEmail ?? realUser.email,
+        displayName: active.targetUserName || realUser.displayName,
+        role: 'parent',
+        approvalStatus: 'approved',
+        isProtectedAdmin: false,
+        impersonation: {
+          sessionId: active.sessionId,
+          superAdminUid: active.superAdminUid,
+          superAdminEmail: active.superAdminEmail,
+          reason: active.reason,
+          targetUserType: 'student',
+          targetUserName: active.targetUserName,
+          schoolId: active.schoolId,
+          expiresAt: active.expiresAt,
+        },
+      },
+    };
   }
 
   return { user: realUser };

@@ -1,8 +1,15 @@
 import { NextResponse } from 'next/server';
 import { getPublicEnvironment } from '@/lib/config/environment';
+import { getServerSupabaseForUat, requireOwnerOrExecutive } from '@/lib/server/auth';
 
-export async function GET() {
+export async function GET(request: Request) {
   const pub = getPublicEnvironment();
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const authCheck = await requireOwnerOrExecutive(supabase, request, pub.schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
   const r2Configured = Boolean(
     process.env.R2_ACCOUNT_ID?.trim() &&
       process.env.R2_ACCESS_KEY_ID?.trim() &&

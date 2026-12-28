@@ -43,23 +43,56 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Student credential record not found.' }, { status: 404 });
   }
 
-  // Require current password verification unless user is forced to change default password
-  if (!cred.must_change_password) {
+  const currentVersion =
+    typeof (cred as { token_version?: unknown }).token_version === 'number'
+      ? Number((cred as { token_version: number }).token_version)
+      : 1;
+  const sessionTokenVersion =
+    typeof session.tokenVersion === 'number' && Number.isFinite(session.tokenVersion)
+      ? session.tokenVersion
+      : 1;
+  if (sessionTokenVersion !== currentVersion) {
+    return NextResponse.json(
+      { error: 'Session has been revoked after a password change or reset. Please sign in again.' },
+      { status: 401 }
+    );
+  }
+
+  // Require current password verification when not forced; also verify whenever supplied during forced change.
+  // Note: PortalLoginModal currently omits currentPassword when forced=true.
+  if (!cred.must_change_password || currentPassword.length > 0) {
     if (!currentPassword || !verifyStudentPassword(currentPassword, String(cred.password_hash))) {
       return NextResponse.json({ error: 'Current password is incorrect.' }, { status: 403 });
     }
   }
 
   const now = new Date().toISOString();
-  const { error: updErr } = await supabase
+  const nextTokenVersion = currentVersion + 1;
+  const baseUpdate = {
+    password_hash: hashStudentPassword(newPassword),
+    must_change_password: false,
+    password_changed_at: now,
+  };
+
+  let updErr: { message: string } | null = null;
+  let bumpedVersion: number | undefined;
+  const versionedRes = await supabase
     .from('student_credentials')
-    .update({
-      password_hash: hashStudentPassword(newPassword),
-      must_change_password: false,
-      password_changed_at: now,
-    })
+    .update({ ...baseUpdate, token_version: nextTokenVersion })
     .eq('school_id', session.schoolId)
     .eq('student_id', session.studentId);
+
+  if (versionedRes.error && /column .*token_version.* does not exist/i.test(versionedRes.error.message || '')) {
+    const fallbackRes = await supabase
+      .from('student_credentials')
+      .update(baseUpdate)
+      .eq('school_id', session.schoolId)
+      .eq('student_id', session.studentId);
+    updErr = fallbackRes.error;
+  } else {
+    updErr = versionedRes.error;
+    if (!updErr) bumpedVersion = nextTokenVersion;
+  }
 
   if (updErr) {
     return NextResponse.json({ error: updErr.message }, { status: 500 });
@@ -84,12 +117,14 @@ export async function POST(request: Request) {
     actorName: session.loginId,
   }).catch(() => {});
 
-  const refreshed = signStudentSessionToken({
+  const tokenPayload = {
     schoolId: session.schoolId,
     studentId: session.studentId,
     loginId: session.loginId,
     mustChangePassword: false,
-  });
+    ...(bumpedVersion !== undefined ? { tokenVersion: bumpedVersion } : {}),
+  };
+  const refreshed = signStudentSessionToken(tokenPayload as Parameters<typeof signStudentSessionToken>[0]);
 
   const res = NextResponse.json({
     ok: true,

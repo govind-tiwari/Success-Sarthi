@@ -8,8 +8,6 @@ export async function GET() {
   );
   return NextResponse.json({
     configured,
-    bucket: process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media',
-    publicBaseUrl: process.env.R2_PUBLIC_BASE_URL?.trim() || '',
-    endpointPattern: 'https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com',
+    provider: 'cloudflare-r2',
   });
 }

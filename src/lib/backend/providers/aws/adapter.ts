@@ -3,6 +3,7 @@
 import { getPublicEnvironment } from '@/lib/config/environment';
 import { getAwsPublicConfig } from './config';
 import {
+  getFirebaseAuthHeaders,
   getFirebaseCurrentUser,
   onFirebaseAuthChange,
   signInWithFirebaseGoogle,
@@ -39,7 +40,6 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 
 /**
  * AWS Production adapter targeting the Amplify Gen 2 backend defined in `amplify/`:
@@ -53,8 +53,14 @@ export class AwsBackendAdapter implements BackendAdapter {
   readonly kind = 'aws' as const;
   readonly displayName = 'AWS Amplify Data (AppSync/DynamoDB + Firebase Auth — Production)';
 
+  private activeSchoolId?: string;
+
+  setActiveSchoolId(schoolId: string): void {
+    this.activeSchoolId = schoolId.trim() || undefined;
+  }
+
   private get schoolId() {
-    return getPublicEnvironment().schoolId;
+    return this.activeSchoolId || getPublicEnvironment().schoolId;
   }
 
   private get useFirebaseAuth() {
@@ -106,7 +112,11 @@ export class AwsBackendAdapter implements BackendAdapter {
     if (!cfg.appSyncEndpoint) {
       return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
     }
-    const res = await fetch('/api/aws/erp?collection=settings', { cache: 'no-store' });
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch(
+      `/api/aws/erp?collection=settings&schoolId=${encodeURIComponent(this.schoolId)}`,
+      { headers, cache: 'no-store' }
+    );
     if (!res.ok) return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
     const data = await res.json();
     return data.settings ? { ...INITIAL_SETTINGS, ...data.settings } : { ...INITIAL_SETTINGS, schoolId: this.schoolId };
@@ -133,9 +143,14 @@ export class AwsBackendAdapter implements BackendAdapter {
         users: [],
       };
     }
-    const res = await fetch('/api/aws/erp', { cache: 'no-store' });
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch(
+      `/api/aws/erp?schoolId=${encodeURIComponent(this.schoolId)}`,
+      { headers, cache: 'no-store' }
+    );
     if (!res.ok) {
-      throw new Error('Failed to load ERP data from AWS backend.');
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || `Failed to load ERP data from AWS backend (HTTP ${res.status}).`);
     }
     return (await res.json()) as ErpSnapshot;
   }
@@ -143,7 +158,11 @@ export class AwsBackendAdapter implements BackendAdapter {
   async loadVisiblePublicContent(): Promise<PublicContentItem[]> {
     const cfg = getAwsPublicConfig();
     if (!cfg.appSyncEndpoint) return [];
-    const res = await fetch('/api/aws/public-content', { cache: 'no-store' });
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch(
+      `/api/aws/public-content?schoolId=${encodeURIComponent(this.schoolId)}`,
+      { headers, cache: 'no-store' }
+    );
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data.items) ? data.items : [];
@@ -152,9 +171,10 @@ export class AwsBackendAdapter implements BackendAdapter {
   async saveAdmissionEnquiry(
     enquiry: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>
   ): Promise<SaveAdmissionResult> {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/admissions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ ...enquiry, schoolId: this.schoolId }),
     });
     const data = await res.json();
@@ -165,9 +185,10 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/settings', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(settings),
     });
     if (!res.ok) {
@@ -177,18 +198,24 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async appendAuditLog(entry: AuditLogInput): Promise<void> {
-    await fetch('/api/aws/audit-logs', {
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch('/api/aws/audit-logs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ ...entry, schoolId: this.schoolId }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error((data as { error?: string }).error || `Failed to append audit log to AWS backend (HTTP ${res.status}).`);
+    }
   }
 
   async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
     try {
+      const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/aws/auth-sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           kind: 'profile',
           schoolId: this.schoolId,
@@ -205,9 +232,10 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async recordActivity(event: UserActivityInput): Promise<string[]> {
     try {
+      const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/aws/auth-sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           kind: 'activity',
           schoolId: this.schoolId,
@@ -233,10 +261,12 @@ export class AwsBackendAdapter implements BackendAdapter {
     collection: ErpCollectionKey,
     records: T[]
   ): Promise<void> {
+    const explicitSchoolId = (records[0] as { schoolId?: string } | undefined)?.schoolId;
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/erp', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schoolId: this.schoolId, collection, records }),
+      headers,
+      body: JSON.stringify({ schoolId: explicitSchoolId || this.schoolId, collection, records }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -245,9 +275,10 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch(
-      `/api/aws/erp?collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
+      `/api/aws/erp?schoolId=${encodeURIComponent(this.schoolId)}&collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
+      { method: 'DELETE', headers }
     );
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -259,20 +290,24 @@ export class AwsBackendAdapter implements BackendAdapter {
     currentSettings?: SchoolSettings,
     enrollmentType: 'school' | 'coaching' = 'school'
   ): Promise<AllocatedStudentId> {
+    const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/erp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'allocateStudentId', schoolId: this.schoolId, enrollmentType }),
+      headers,
+      body: JSON.stringify({
+        action: 'allocateStudentId',
+        schoolId: currentSettings?.schoolId || this.schoolId,
+        enrollmentType,
+      }),
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.studentId) {
-        return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
-      }
+    const data = (await res.json().catch(() => ({}))) as {
+      studentId?: string;
+      nextSeq?: number;
+      error?: string;
+    };
+    if (!res.ok || !data.studentId) {
+      throw new Error(data.error || `Failed to allocate next student ID from AWS backend (HTTP ${res.status}).`);
     }
-    const cfg = currentSettings ?? (await this.loadSchoolSettings());
-    const rawSeq = enrollmentType === 'coaching' ? cfg.coachingIdNextSeq : cfg.studentIdNextSeq;
-    const seq = Math.max(1, Math.floor(Number(rawSeq) || 1));
-    return { studentId: formatEnrollmentStudentId(cfg, enrollmentType, seq), nextSeq: seq + 1 };
+    return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
   }
 }

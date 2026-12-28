@@ -17,7 +17,7 @@ export async function POST(request: Request) {
     );
   }
   return NextResponse.json(
-    { ok: true, syncedTo: ['aws-amplify'], message: 'Pending Amplify Data UserProfile/ActivityLog mutation wiring.' },
-    { status: 202 }
+    { ok: false, error: 'AWS Amplify Data UserProfile/ActivityLog mutation is not implemented yet.' },
+    { status: 501 }
   );
 }

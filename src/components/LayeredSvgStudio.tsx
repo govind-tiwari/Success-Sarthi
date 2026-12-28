@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { ArrowDown, ArrowUp, Download, Eye, EyeOff, Layers, RefreshCw } from 'lucide-react';
 import { SAMPLE_EDITABLE_SVG } from '../lib/seedData';
@@ -47,6 +47,7 @@ function parseSvgStructure(svgString: string): { layers: LayerInfo[]; texts: Tex
 }
 
 export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) => {
+  const idPrefix = useId();
   const [prompt, setPrompt] = useState(
     'Design a refined flat layered SVG school crest banner for Success Sarthi with navy blue (#0F2942) and antique gold (#C99A32) geometric layers, an open book, compass star, and clean typography.'
   );
@@ -200,6 +201,8 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
       <div className="rounded-lg border border-slate-200 bg-white p-4">
         <div className="flex flex-col gap-3 lg:flex-row">
           <input
+            id={`${idPrefix}-prompt`}
+            aria-label="SVG generation prompt"
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -207,6 +210,8 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
             className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none"
           />
           <select
+            id={`${idPrefix}-aspect-ratio`}
+            aria-label="SVG aspect ratio"
             value={aspectRatio}
             onChange={(e) => setAspectRatio(e.target.value)}
             className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -270,6 +275,7 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
                   <div className="flex items-center gap-2 min-w-0">
                     <input
                       type="color"
+                      aria-label={`Primary fill color for ${layer.label}`}
                       value={layer.fill}
                       onChange={(e) => recolorLayer(idx, e.target.value)}
                       title={`Change primary fill for ${layer.label}`}
@@ -319,6 +325,7 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
               {texts.map((t) => (
                 <input
                   key={t.index}
+                  aria-label={`Editable SVG text node ${t.index + 1}`}
                   type="text"
                   value={t.value}
                   onChange={(e) => updateTextCopy(t.index, e.target.value)}

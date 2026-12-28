@@ -66,8 +66,14 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   readonly kind = 'supabase' as const;
   readonly displayName = 'Supabase (PostgreSQL + Auth + Storage — UAT)';
 
+  private activeSchoolId?: string;
+
+  setActiveSchoolId(schoolId: string): void {
+    this.activeSchoolId = schoolId.trim() || undefined;
+  }
+
   private get schoolId() {
-    return getPublicEnvironment().schoolId;
+    return this.activeSchoolId || getPublicEnvironment().schoolId;
   }
 
   private get useFirebaseAuth() {
@@ -229,23 +235,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       if (res.ok) {
         return (await res.json()) as ErpSnapshot;
       }
-      return {
-        settings: { ...INITIAL_SETTINGS, schoolId: this.schoolId },
-        content: INITIAL_CONTENT,
-        classes: INITIAL_CLASSES,
-        students: INITIAL_STUDENTS,
-        staff: INITIAL_STAFF,
-        admissions: INITIAL_ADMISSIONS,
-        readers: INITIAL_READERS,
-        attendance: INITIAL_ATTENDANCE,
-        inventory: INITIAL_INVENTORY,
-        bills: INITIAL_BILLS,
-        notices: INITIAL_NOTICES,
-        academics: INITIAL_ACADEMICS,
-        holidays: INITIAL_HOLIDAYS,
-        audit_logs: INITIAL_AUDIT,
-        users: [],
-      };
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(
+        errBody?.error ||
+          `Failed to load ERP data for "${this.schoolId}" from Supabase (HTTP ${res.status}).`
+      );
     }
 
     const supabase = getSupabaseBrowserClient();
@@ -255,8 +249,14 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       .select('collection, id, data')
       .eq('school_id', this.schoolId);
 
+    if (error) {
+      throw new Error(
+        `Failed to load ERP records for "${this.schoolId}" from Supabase: ${error.message}`
+      );
+    }
+
     const grouped: Record<string, unknown[]> = {};
-    if (!error && Array.isArray(rows)) {
+    if (Array.isArray(rows)) {
       for (const r of rows) {
         const key = String(r.collection);
         if (!grouped[key]) grouped[key] = [];
@@ -385,15 +385,16 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+    const targetSchoolId = settings.schoolId || this.schoolId;
     if (this.useFirebaseAuth) {
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'PUT',
         headers,
         body: JSON.stringify({
-          schoolId: this.schoolId,
+          schoolId: targetSchoolId,
           collection: 'settings',
-          settings,
+          settings: { ...settings, schoolId: targetSchoolId },
         }),
       });
       if (!res.ok) {
@@ -477,25 +478,8 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
-    // Route through server bridge first so Firebase Auth users mirror to Supabase without RLS rejection
-    const serverTargets = await mirrorUserProfileToServer(this.schoolId, user, isSignIn);
-    if (serverTargets.length > 0) return serverTargets;
-
-    if (this.useFirebaseAuth) return [];
-
-    const supabase = getSupabaseBrowserClient();
-    const { error } = await supabase.rpc('upsert_user_profile', {
-      p_school_id: this.schoolId,
-      p_user_id: user.id,
-      p_email: user.email,
-      p_display_name: user.displayName || user.email || 'UAT User',
-      p_email_verified: Boolean(user.emailVerified),
-      p_role: user.role,
-      p_auth_provider: user.provider,
-      p_is_sign_in: isSignIn,
-    });
-    if (!error) return ['supabase'];
-    return [];
+    // Always route through authenticated server bridge (/api/sync/user-event) rather than revoked browser RPC
+    return mirrorUserProfileToServer(this.schoolId, user, isSignIn);
   }
 
   async recordActivity(event: UserActivityInput): Promise<string[]> {
@@ -537,12 +521,14 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     records: T[]
   ): Promise<void> {
     if (!records.length) return;
+    const explicitSchoolId = (records[0] as { schoolId?: string }).schoolId;
+    const targetSchoolId = explicitSchoolId || this.schoolId;
     if (this.useFirebaseAuth) {
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'PUT',
         headers,
-        body: JSON.stringify({ schoolId: this.schoolId, collection, records }),
+        body: JSON.stringify({ schoolId: targetSchoolId, collection, records }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -553,7 +539,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     const supabase = getSupabaseBrowserClient();
     const now = new Date().toISOString();
     const payloadRows = records.map((rec) => ({
-      school_id: this.schoolId,
+      school_id: (rec as { schoolId?: string }).schoolId || targetSchoolId,
       collection,
       id: rec.id,
       data: rec,
@@ -648,33 +634,24 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     currentSettings?: SchoolSettings,
     enrollmentType: 'school' | 'coaching' = 'school'
   ): Promise<AllocatedStudentId> {
-    if (this.useFirebaseAuth) {
-      const headers = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/uat/erp', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: 'allocateStudentId',
-          schoolId: this.schoolId,
-          currentSettings,
-          enrollmentType,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { studentId?: string; nextSeq?: number; error?: string };
-      if (res.ok && data.studentId) {
-        return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
-      }
-      throw new Error(data.error || 'Failed to allocate next student ID from Supabase.');
+    const targetSchoolId = currentSettings?.schoolId || this.schoolId;
+    const headers = await getFirebaseAuthHeaders();
+    const res = await fetch('/api/uat/erp', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'allocateStudentId',
+        schoolId: targetSchoolId,
+        currentSettings,
+        enrollmentType,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { studentId?: string; nextSeq?: number; error?: string };
+    if (res.ok && data.studentId) {
+      return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
     }
-    if (enrollmentType === 'school') {
-      const supabase = getSupabaseBrowserClient();
-      const { data, error } = await supabase.rpc('next_student_id', {
-        p_school_id: this.schoolId,
-      });
-      if (!error && typeof data === 'string' && data.trim()) {
-        const updated = await this.loadSchoolSettings();
-        return { studentId: data, nextSeq: updated.studentIdNextSeq };
-      }
+    if (this.useFirebaseAuth) {
+      throw new Error(data.error || 'Failed to allocate next student ID from Supabase.');
     }
 
     const cfg = currentSettings ?? (await this.loadSchoolSettings());

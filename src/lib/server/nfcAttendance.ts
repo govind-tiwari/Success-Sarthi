@@ -1,19 +1,13 @@
 import 'server-only';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { resolveAppEnvironment } from '@/lib/config/environment';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
-import {
-  INITIAL_CLASSES,
-  INITIAL_READERS,
-  INITIAL_SETTINGS,
-  INITIAL_STAFF,
-  INITIAL_STUDENTS,
-} from '@/lib/seedData';
+import { INITIAL_SETTINGS } from '@/lib/seedData';
 import type {
   AttendanceEvent,
   CardReaderDevice,
   SchoolClass,
-  StaffRecord,
   StudentRecord,
 } from '@/types/erp';
 import { notifyNfcAttendanceEvent } from './notificationTriggers';
@@ -268,33 +262,11 @@ export async function loadSchoolErpCollectionsForNfc(
   const attendanceRaw = (attendanceRes.data ?? []).map((r) => r.data as AttendanceEvent);
 
   return {
-    readers: readersRaw.length > 0 ? readersRaw : INITIAL_READERS,
-    students:
-      studentsProjected.length > 0
-        ? studentsProjected
-        : INITIAL_STUDENTS.map((s) => ({
-            id: s.id,
-            loginId: s.loginId,
-            name: s.name,
-            className: s.className,
-            section: s.section,
-            cardCode: s.cardCode,
-            cardUid: s.cardUid,
-            virtualCardToken: s.virtualCardToken,
-            cardStatus: s.cardStatus,
-          })),
-    staff:
-      staffProjected.length > 0
-        ? staffProjected
-        : INITIAL_STAFF.map((t: StaffRecord) => ({
-            id: t.id,
-            name: t.name,
-            department: t.department,
-            cardCode: t.cardCode,
-            cardUid: t.cardUid,
-          })),
+    readers: readersRaw,
+    students: studentsProjected,
+    staff: staffProjected,
     attendance: attendanceRaw,
-    classes: classesRaw.length > 0 ? classesRaw : INITIAL_CLASSES,
+    classes: classesRaw,
     revocations: revocationsRaw,
     cutoffTime: String(settingsRes.data?.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
     schoolName: String(settingsRes.data?.school_name ?? INITIAL_SETTINGS.schoolName),
@@ -327,6 +299,15 @@ export function buildAttendanceSessions(classes: SchoolClass[], cutoffTime: stri
   ];
 }
 
+export function buildClientAttendanceEventId(clientEventId: string): string {
+  const cleaned = clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (cleaned.length <= 60 && cleaned === clientEventId) {
+    return `att_${cleaned}`;
+  }
+  const hash = createHash('sha256').update(clientEventId).digest('hex').slice(0, 12);
+  return `att_${cleaned.slice(0, 60)}_${hash}`;
+}
+
 async function persistAttendanceEvent(
   supabase: SupabaseClient,
   schoolId: string,
@@ -356,7 +337,7 @@ async function persistAttendanceEvent(
 
   // Non-blocking audit record for rejected/revoked/unauthorized taps
   if (event.eventType === 'rejected_blocked' || event.eventType === 'rejected_unknown') {
-    const auditId = `aud_nfc_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const auditId = `aud_nfc_${randomUUID()}`;
     void supabase
       .from('audit_logs')
       .insert({
@@ -384,7 +365,7 @@ async function findExistingEventByClientId(
   schoolId: string,
   clientEventId: string
 ): Promise<AttendanceEvent | null> {
-  const sanitizedId = `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`;
+  const sanitizedId = buildClientAttendanceEventId(clientEventId);
   const safeFilterValue = clientEventId.replace(/[^a-zA-Z0-9_.:-]/g, '');
   const orClause = safeFilterValue
     ? `id.eq.${sanitizedId},data->>clientEventId.eq.${safeFilterValue}`
@@ -524,7 +505,7 @@ export async function processNfcAttendanceTap(params: {
 
   // Idempotency check (for retries and offline sync queue, including previous-day offline taps)
   if (clientEventId) {
-    const sanitizedEventId = `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`;
+    const sanitizedEventId = buildClientAttendanceEventId(clientEventId);
     const existing =
       state.attendance.find((e) => e.clientEventId === clientEventId || e.id === sanitizedEventId) ??
       (await findExistingEventByClientId(supabase, schoolId, clientEventId));
@@ -580,8 +561,8 @@ export async function processNfcAttendanceTap(params: {
   );
 
   const eventId = clientEventId
-    ? `att_${clientEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)}`
-    : `att_${nowMs}_${Math.floor(Math.random() * 10000)}`;
+    ? buildClientAttendanceEventId(clientEventId)
+    : `att_${randomUUID()}`;
 
   if (!reader || !reader.approved) {
     const blockedEvt: AttendanceEvent = {

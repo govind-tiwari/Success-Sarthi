@@ -49,7 +49,98 @@ export interface StudentSessionPayload {
   studentId: string;
   loginId: string;
   mustChangePassword: boolean;
+  tokenVersion?: number;
   exp: number;
+}
+
+export interface StudentLiveCredentialStatus {
+  valid: boolean;
+  tokenVersion: number;
+  mustChangePassword: boolean;
+  error?: string;
+}
+
+/**
+ * Checks the live DB token_version and must_change_password flag for a student session.
+ * Legacy tokens omitting tokenVersion are treated as version 1.
+ * Gracefully handles pre-0010 schemas where token_version has not been added yet.
+ */
+export async function verifyLiveStudentTokenVersion(
+  supabase: SupabaseClient,
+  session: Pick<StudentSessionPayload, 'schoolId' | 'studentId' | 'tokenVersion'>
+): Promise<StudentLiveCredentialStatus> {
+  const tokenVersion = typeof session.tokenVersion === 'number' && Number.isFinite(session.tokenVersion)
+    ? session.tokenVersion
+    : 1;
+
+  const { data, error } = await supabase
+    .from('student_credentials')
+    .select('token_version, must_change_password')
+    .eq('school_id', session.schoolId)
+    .eq('student_id', session.studentId)
+    .maybeSingle();
+
+  if (error) {
+    // Back-compat only when migration 0010 has not added token_version yet
+    const msg = String(error.message || '');
+    if (error.code === '42703' || /token_version/i.test(msg)) {
+      const legacy = await supabase
+        .from('student_credentials')
+        .select('must_change_password')
+        .eq('school_id', session.schoolId)
+        .eq('student_id', session.studentId)
+        .maybeSingle();
+      if (legacy.error || !legacy.data) {
+        return {
+          valid: false,
+          tokenVersion: 0,
+          mustChangePassword: true,
+          error: legacy.error?.message || 'Student credentials not found.',
+        };
+      }
+      return {
+        valid: tokenVersion === 1,
+        tokenVersion: 1,
+        mustChangePassword: Boolean(legacy.data.must_change_password),
+        error: tokenVersion === 1 ? undefined : 'Session has been revoked. Please sign in again.',
+      };
+    }
+    return {
+      valid: false,
+      tokenVersion: 0,
+      mustChangePassword: true,
+      error: error.message || 'Unable to verify student session.',
+    };
+  }
+
+  if (!data) {
+    return {
+      valid: false,
+      tokenVersion: 0,
+      mustChangePassword: true,
+      error: 'Student credentials not found.',
+    };
+  }
+
+  const liveVersion = typeof data.token_version === 'number' && Number.isFinite(data.token_version)
+    ? data.token_version
+    : 1;
+  const mustChangePassword = Boolean(data.must_change_password);
+
+  if (tokenVersion !== liveVersion) {
+    return {
+      valid: false,
+      tokenVersion: liveVersion,
+      mustChangePassword,
+      error: 'Session has been revoked. Please sign in again.',
+    };
+  }
+
+  return {
+    valid: true,
+    tokenVersion: liveVersion,
+    mustChangePassword,
+  };
 }
 
 export function signStudentSessionToken(payload: Omit<StudentSessionPayload, 'exp'>): string {
@@ -132,12 +223,16 @@ export async function resolveStudentAccessContext(
 ): Promise<StudentAccessContext | null> {
   const session = readStudentSessionFromRequest(request);
   if (session) {
+    const live = await verifyLiveStudentTokenVersion(supabase, session);
+    if (!live.valid) {
+      return null;
+    }
     return {
       mode: 'student',
       schoolId: session.schoolId,
       studentId: session.studentId,
       loginId: session.loginId,
-      mustChangePassword: session.mustChangePassword,
+      mustChangePassword: session.mustChangePassword || live.mustChangePassword,
     };
   }
 

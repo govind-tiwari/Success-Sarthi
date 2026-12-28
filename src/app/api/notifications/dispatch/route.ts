@@ -22,7 +22,12 @@ export async function POST(request: Request) {
   const authCheck = await requireOwnerOrExecutive(supabase, request, schoolId);
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
-  const result = await processPendingFcmOutbox(supabase, schoolId, body?.limit ?? 25);
+  const parsedLimit = Number(body?.limit ?? 25);
+  const safeLimit = Number.isFinite(parsedLimit)
+    ? Math.min(100, Math.max(1, Math.floor(parsedLimit)))
+    : 25;
+
+  const result = await processPendingFcmOutbox(supabase, schoolId, safeLimit);
   return NextResponse.json(result, {
     status: result.skippedUnconfigured ? 200 : 200,
     headers: { 'Cache-Control': 'no-store' },

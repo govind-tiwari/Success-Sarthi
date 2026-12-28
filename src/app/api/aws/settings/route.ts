@@ -9,5 +9,8 @@ export async function PUT() {
   if (!endpoint) {
     return NextResponse.json({ error: 'AWS Production backend is not configured yet.' }, { status: 503 });
   }
-  return NextResponse.json({ ok: true, message: 'Pending Amplify Data mutation wiring.' }, { status: 202 });
+  return NextResponse.json(
+    { ok: false, error: 'AWS Amplify Data settings mutation is not implemented yet.' },
+    { status: 501 }
+  );
 }
