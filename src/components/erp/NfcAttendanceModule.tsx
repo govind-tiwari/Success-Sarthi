@@ -12,11 +12,22 @@ import {
   Smartphone,
   Trash2,
   User,
+  Usb,
+  Volume2,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
+import {
+  attachUsbKeyboardWedgeListener,
+  detectReaderCapabilities,
+  probeAlreadyAuthorizedReaders,
+  requestLaptopUsbReader,
+  type ConnectedReaderInfo,
+} from '../../lib/attendance/webCardReader';
+import { announceAttendanceEvent } from '../../lib/attendance/webVoiceAlert';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import type { AttendanceEvent, CardReaderDevice, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
@@ -155,7 +166,24 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return localStorage.getItem('sarthi_voice_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [connectedReaders, setConnectedReaders] = useState<ConnectedReaderInfo[]>([]);
+  const [readerStatusMsg, setReaderStatusMsg] = useState<string | null>(null);
+  const [lastUsbTapCode, setLastUsbTapCode] = useState<string | null>(null);
   const nfcAbortRef = useRef<AbortController | null>(null);
+  const processTapRef = useRef<
+    (
+      rawCode: string,
+      options?: { credentialType?: 'HCE_TOKEN' | 'NDEF' | 'PHYSICAL_ISO_DEP' | 'RAW_UID'; technology?: string }
+    ) => Promise<void>
+  >(async () => {});
 
   // Manual correction form
   const [manualStudentId, setManualStudentId] = useState(students[0]?.id || '');
@@ -189,6 +217,74 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       nfcAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem('sarthi_voice_enabled', voiceEnabled ? 'true' : 'false');
+    } catch {
+      // ignore storage errors
+    }
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    let active = true;
+    probeAlreadyAuthorizedReaders()
+      .then((found) => {
+        if (active && found.length > 0) setConnectedReaders(found);
+      })
+      .catch(() => {});
+    const detach = attachUsbKeyboardWedgeListener({
+      enabled: true,
+      onCardRead: (code) => {
+        setLastUsbTapCode(code);
+        setReaderStatusMsg(`USB reader captured card ${code}`);
+        void processTapRef.current(code, {
+          credentialType: 'RAW_UID',
+          technology: 'USB_HID_READER',
+        });
+      },
+    });
+    return () => {
+      active = false;
+      detach();
+    };
+  }, []);
+
+  const handleConnectUsbReader = async () => {
+    const caps = detectReaderCapabilities();
+    if (!caps.webUsb && !caps.webHid && !caps.webSerial) {
+      setReaderStatusMsg(
+        'USB HID keyboard-wedge auto-capture is active. Tap any card on your plugged-in laptop reader directly.'
+      );
+      return;
+    }
+    try {
+      const info = await requestLaptopUsbReader();
+      setConnectedReaders((prev) =>
+        prev.some((r) => r.name === info.name && r.transport === info.transport) ? prev : [info, ...prev]
+      );
+      setReaderStatusMsg(`Recognized reader: ${info.name} (${info.transport.toUpperCase()})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Reader selection canceled.';
+      if (!/cancel|no device/i.test(msg)) {
+        setReaderStatusMsg(msg);
+      }
+    }
+  };
+
+  const handleTestVoiceAlert = () => {
+    const sampleName = students[0]?.name || currentUserName || 'Student';
+    announceAttendanceEvent(
+      {
+        status: 'MARKED',
+        attendanceStatus: 'PRESENT',
+        personName: sampleName,
+        timestampMs: Date.now(),
+      },
+      { enabled: true }
+    );
+  };
 
   const persistOffline = (next: QueuedTapRecord[]) => {
     setOfflineQueue(next);
@@ -277,6 +373,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     const rawUpper = trimmed.toUpperCase();
     const compactUid = normalizeNfcUid(trimmed);
     if (compactUid.length < 4) {
+      announceAttendanceEvent({ status: 'INVALID_CARD', timestampMs: Date.now() }, { enabled: voiceEnabled });
       setLastFeedback({
         tone: 'err',
         badge: 'INVALID CARD',
@@ -419,6 +516,15 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             timingMs,
             isIdentityCard: true,
           };
+          announceAttendanceEvent(
+            {
+              status: 'MARKED',
+              attendanceStatus: data.attendance.status,
+              personName: data.student?.name || matchedStu?.name,
+              timestampMs: data.attendance.timestampMs,
+            },
+            { enabled: voiceEnabled }
+          );
           setLastFeedback(feedback);
           setPopupFeedback(feedback);
           return;
@@ -447,6 +553,15 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             timingMs,
             isIdentityCard: true,
           };
+          announceAttendanceEvent(
+            {
+              status: 'ALREADY_MARKED',
+              attendanceStatus: 'DUPLICATE',
+              personName: data.student?.name || matchedStu?.name,
+              timestampMs: data.attendance?.timestampMs || now,
+            },
+            { enabled: voiceEnabled }
+          );
           setLastFeedback(feedback);
           setPopupFeedback(feedback);
           return;
@@ -473,6 +588,15 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           });
         }
 
+        announceAttendanceEvent(
+          {
+            status: data.status,
+            attendanceStatus: 'REJECTED',
+            personName: data.student?.name,
+            timestampMs: now,
+          },
+          { enabled: voiceEnabled }
+        );
         setLastFeedback({
           tone: 'err',
           badge: data.status.replace(/_/g, ' '),
@@ -528,6 +652,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           attendanceStatus: 'REJECTED',
         };
         onRecordEvent(evt);
+        announceAttendanceEvent({ status: 'READER_UNAUTHORIZED', timestampMs: now }, { enabled: voiceEnabled });
         setLastFeedback({
           tone: 'err',
           badge: 'READER UNAUTHORIZED',
@@ -557,6 +682,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           attendanceStatus: 'REJECTED',
         };
         onRecordEvent(evt);
+        announceAttendanceEvent({ status: 'UNKNOWN_CARD', timestampMs: now }, { enabled: voiceEnabled });
         setLastFeedback({
           tone: 'err',
           badge: 'UNKNOWN CARD',
@@ -569,6 +695,10 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       }
 
       if (stu?.cardStatus === 'revoked') {
+        announceAttendanceEvent(
+          { status: 'CARD_REVOKED', personName: stu.name, timestampMs: now },
+          { enabled: voiceEnabled }
+        );
         setLastFeedback({
           tone: 'err',
           badge: 'CARD REVOKED',
@@ -597,18 +727,26 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       );
 
       if (recentSame) {
-        setLastFeedback({
+        announceAttendanceEvent(
+          { status: 'ALREADY_MARKED', personName, timestampMs: now },
+          { enabled: voiceEnabled }
+        );
+        const dupFeedback: TapResultBanner = {
           tone: 'warn',
           badge: 'ALREADY PRESENT TODAY',
           title: 'ALREADY PRESENT TODAY',
           message: `${personName} (${personLoginId}) was already marked ${recentSame.attendanceStatus || 'PRESENT'} at ${formatIstClock(recentSame.timestampMs)}. No duplicate record created.`,
           studentName: personName,
           studentLoginId: personLoginId,
+          studentPhotoUrl: stu?.photoUrl,
           className: personClass,
           dateKey: recentSame.dateKey,
           timestampMs: recentSame.timestampMs,
           serverConfirmed: false,
-        });
+          isIdentityCard: true,
+        };
+        setLastFeedback(dupFeedback);
+        setPopupFeedback(dupFeedback);
         return;
       }
 
@@ -637,22 +775,31 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       };
       onRecordEvent(newEvent);
       setCardInput('');
-      setLastFeedback({
+      announceAttendanceEvent(
+        { status: 'MARKED', attendanceStatus, personName, timestampMs: now },
+        { enabled: voiceEnabled }
+      );
+      const okFeedback: TapResultBanner = {
         tone: 'ok',
         badge: attendanceStatus,
         title: attendanceStatus === 'TAP_OUT' ? 'Tap-Out Recorded (Local Demo)' : 'Attendance Marked: PRESENT (Local Demo)',
         message: `${personName} (${personLoginId}) marked ${attendanceStatus}.`,
         studentName: personName,
         studentLoginId: personLoginId,
+        studentPhotoUrl: stu?.photoUrl,
         className: personClass,
         dateKey: todayIst,
         timestampMs: now,
         serverConfirmed: false,
-      });
+        isIdentityCard: true,
+      };
+      setLastFeedback(okFeedback);
+      setPopupFeedback(okFeedback);
     } finally {
       setIsProcessingTap(false);
     }
   };
+  processTapRef.current = processTap;
 
   const handleSyncOfflineQueue = async () => {
     if (offlineQueue.length === 0 || isSyncing) return;
@@ -930,6 +1077,61 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Laptop USB NFC/RFID Card Reader & Voice Announcement Bar (active on both tabs) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-slate-700">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+            <Usb className="h-3.5 w-3.5" />
+            USB HID Reader Ready
+          </span>
+          {connectedReaders.length > 0 ? (
+            <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-medium text-sky-900">
+              {connectedReaders.map((r) => r.name).join(', ')}
+            </span>
+          ) : (
+            <span className="text-slate-500">
+              Plug in any laptop USB NFC/RFID reader and tap directly
+            </span>
+          )}
+          {lastUsbTapCode && (
+            <span className="font-mono text-[11px] text-slate-500">Last USB: {lastUsbTapCode}</span>
+          )}
+          {readerStatusMsg && (
+            <span className="text-[11px] font-medium text-[#0F2942]">{readerStatusMsg}</span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleConnectUsbReader()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <Usb className="h-3.5 w-3.5" />
+            Connect USB Reader
+          </button>
+          <button
+            type="button"
+            onClick={() => setVoiceEnabled((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-medium cursor-pointer ${
+              voiceEnabled
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                : 'border-slate-300 bg-white text-slate-600'
+            }`}
+          >
+            {voiceEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {voiceEnabled ? 'Voice On' : 'Voice Muted'}
+          </button>
+          <button
+            type="button"
+            onClick={handleTestVoiceAlert}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942]/30 bg-white px-2.5 py-1.5 font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+          >
+            <Volume2 className="h-3.5 w-3.5" />
+            Test Voice
+          </button>
+        </div>
+      </div>
+
       {viewMode === 'report' && (
         <AttendanceReportPanel
           schoolName={schoolName}
@@ -974,6 +1176,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               >
                 <input
                   type="text"
+                  data-rfid-capture="true"
                   value={cardInput}
                   onChange={(e) => setCardInput(e.target.value)}
                   disabled={isProcessingTap}

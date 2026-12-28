@@ -81,6 +81,9 @@ export interface StudentRecord {
   ownerUid?: string;
   mustChangePassword?: boolean;
   passwordChangedAt?: string;
+  enrollmentType?: 'school' | 'coaching';
+  dateOfBirth?: string; // YYYY-MM-DD
+  address?: string;
 }
 
 export interface StaffRecord {
@@ -252,6 +255,12 @@ export interface SchoolSettings {
   showTopperBanner?: boolean;
   featuredTopperStudentId?: string;
   libraryCountDisplay?: string;
+  // Optional Coaching institute mode & separate ID sequence
+  hasCoaching?: boolean;
+  coachingIdPrefix?: string;
+  coachingIdNextSeq?: number;
+  coachingIdPadding?: number;
+  coachingIdSuffix?: string;
 }
 
 export interface PublicTopper {

@@ -31,7 +31,9 @@ import {
   DEFAULT_SUBJECTS,
   calculateGrade,
   compressPassportPhotoToDataUrl,
+  formatEnrollmentStudentId,
   formatStudentId,
+  normalizeEnrollmentType,
   normalizeNfcUid,
 } from '../../lib/erpHelpers';
 
@@ -42,7 +44,7 @@ interface Props {
   staff: StaffRecord[];
   admissions: AdmissionRecord[];
   onSaveSettings: (next: SchoolSettings) => Promise<void> | void;
-  onAllocateStudentId: () => Promise<string>;
+  onAllocateStudentId: (enrollmentType?: 'school' | 'coaching') => Promise<string>;
   onAddClass: (cls: SchoolClass) => void;
   onUpdateClass: (cls: SchoolClass) => void;
   onDeleteClass: (id: string) => void;
@@ -152,8 +154,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuSearch, setStuSearch] = useState('');
   const [stuClassFilter, setStuClassFilter] = useState('all');
   const [stuStatusFilter, setStuStatusFilter] = useState('all');
+  const [stuStreamFilter, setStuStreamFilter] = useState<'all' | 'school' | 'coaching'>('all');
   const [stuName, setStuName] = useState('');
   const [stuLoginOverride, setStuLoginOverride] = useState('');
+  const [stuEnrollmentType, setStuEnrollmentType] = useState<'school' | 'coaching'>('school');
+  const [stuRollNo, setStuRollNo] = useState('');
+  const [stuDob, setStuDob] = useState('');
+  const [stuAddress, setStuAddress] = useState('');
   const [stuClass, setStuClass] = useState(classes[0]?.name || 'Grade 5');
   const [stuSection, setStuSection] = useState(classes[0]?.section || 'A');
   const [stuCard, setStuCard] = useState('');
@@ -171,6 +178,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [editStudentErr, setEditStudentErr] = useState<string | null>(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [resetPasswordFeedback, setResetPasswordFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [newAchievement, setNewAchievement] = useState('');
@@ -362,15 +370,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
       const matchClass =
         stuClassFilter === 'all' || `${s.className}-${s.section}` === stuClassFilter || s.className === stuClassFilter;
       const matchStatus = stuStatusFilter === 'all' || s.status === stuStatusFilter;
+      const stream = normalizeEnrollmentType(s.enrollmentType);
+      const matchStream = !settings.hasCoaching || stuStreamFilter === 'all' || stream === stuStreamFilter;
       const matchQuery =
         !q ||
         s.name.toLowerCase().includes(q) ||
         s.loginId.toLowerCase().includes(q) ||
+        (s.rollNo || '').toLowerCase().includes(q) ||
         s.cardCode.toLowerCase().includes(q) ||
         s.guardianName.toLowerCase().includes(q);
-      return matchClass && matchStatus && matchQuery;
+      return matchClass && matchStatus && matchStream && matchQuery;
     });
-  }, [students, stuSearch, stuClassFilter, stuStatusFilter]);
+  }, [students, stuSearch, stuClassFilter, stuStatusFilter, stuStreamFilter, settings.hasCoaching]);
 
   const filteredAdmissions = useMemo(() => {
     const q = admSearch.trim().toLowerCase();
@@ -397,10 +408,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
       setStuFeedback(`Cannot assign duplicate NFC card: already mapped to ${dupCheck}.`);
       return;
     }
+    const customId = stuLoginOverride.trim();
+    if (customId) {
+      const dupLogin = students.find((s) => s.loginId.trim().toLowerCase() === customId.toLowerCase());
+      if (dupLogin) {
+        setStuFeedbackTone('err');
+        setStuFeedback(`Student ID "${customId}" is already assigned to ${dupLogin.name}. Please choose a unique ID.`);
+        return;
+      }
+    }
     setIsSavingStudent(true);
     setStuFeedback(null);
     try {
-      const loginId = stuLoginOverride.trim() || (await onAllocateStudentId());
+      const resolvedStream: 'school' | 'coaching' = settings.hasCoaching ? stuEnrollmentType : 'school';
+      const loginId = customId || (await onAllocateStudentId(resolvedStream));
       const classCount = students.filter((s) => s.className === stuClass && s.section === stuSection).length;
       const clsMatch = classes.find((c) => c.name === stuClass && c.section === stuSection);
       const resolvedCard =
@@ -415,7 +436,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
         name: stuName.trim(),
         className: stuClass,
         section: stuSection,
-        rollNo: String(classCount + 1).padStart(2, '0'),
+        rollNo: stuRollNo.trim() || String(classCount + 1).padStart(2, '0'),
+        enrollmentType: resolvedStream,
+        dateOfBirth: stuDob.trim() || undefined,
+        address: stuAddress.trim() || undefined,
         cardCode: resolvedCard,
         cardUid: normalizedUid || undefined,
         cardStatus: normalizedUid || stuCard.trim() ? stuCardStatus : 'unassigned',
@@ -439,12 +463,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
         'ADD_STUDENT',
         'student',
         rec.loginId,
-        `Enrolled ${rec.name} in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
+        `Enrolled ${rec.name} (${resolvedStream}) in ${rec.className}-${rec.section}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
       );
       setStuFeedbackTone('ok');
-      setStuFeedback(`Enrolled ${rec.name} · Login ID: ${rec.loginId}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''} · Default Password: password (must change on first login)`);
+      setStuFeedback(`Enrolled ${rec.name} (${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''} · Default Password: password (must change on first login)`);
       setStuName('');
       setStuLoginOverride('');
+      setStuRollNo('');
+      setStuDob('');
+      setStuAddress('');
       setStuCard('');
       setStuCardUid('');
       setStuCardStatus('active');
@@ -898,6 +925,37 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       <option value="unassigned">Card Unassigned</option>
                       <option value="revoked">Card Revoked</option>
                     </select>
+                    {settings.hasCoaching && (
+                      <select
+                        value={stuEnrollmentType}
+                        onChange={(e) => setStuEnrollmentType(e.target.value as 'school' | 'coaching')}
+                        aria-label="Enrollment type"
+                        className="rounded-md border border-indigo-300 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-950"
+                      >
+                        <option value="school">School Student</option>
+                        <option value="coaching">Coaching Student</option>
+                      </select>
+                    )}
+                    <input
+                      value={stuRollNo}
+                      onChange={(e) => setStuRollNo(e.target.value)}
+                      placeholder="Custom Roll No (optional)"
+                      className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                    />
+                    <input
+                      type="date"
+                      value={stuDob}
+                      onChange={(e) => setStuDob(e.target.value)}
+                      aria-label="Date of Birth"
+                      title="Date of Birth"
+                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                    />
+                    <input
+                      value={stuAddress}
+                      onChange={(e) => setStuAddress(e.target.value)}
+                      placeholder="Student Address"
+                      className={`${settings.hasCoaching ? 'col-span-2 sm:col-span-3' : 'col-span-2 sm:col-span-1'} rounded-md border border-slate-300 px-3 py-1.5 text-xs`}
+                    />
                   </div>
                 </div>
 
@@ -954,8 +1012,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <input
                     value={stuLoginOverride}
                     onChange={(e) => setStuLoginOverride(e.target.value)}
-                    placeholder={`Auto ID: ${livePreviewId} (override optional)`}
-                    className="flex-1 min-w-[200px] rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs"
+                    placeholder={`Custom Student ID (blank = auto ${formatEnrollmentStudentId(settings, settings.hasCoaching ? stuEnrollmentType : 'school', (settings.hasCoaching && stuEnrollmentType === 'coaching' ? settings.coachingIdNextSeq : settings.studentIdNextSeq) ?? 1)})`}
+                    className="flex-1 min-w-[220px] rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs"
                   />
                   <button
                     type="submit"
@@ -1006,6 +1064,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <option value="promoted">Promoted</option>
                   <option value="transferred">Transferred</option>
                 </select>
+                {settings.hasCoaching && (
+                  <select
+                    value={stuStreamFilter}
+                    onChange={(e) => setStuStreamFilter(e.target.value as 'all' | 'school' | 'coaching')}
+                    className="rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-xs text-indigo-900"
+                  >
+                    <option value="all">School + Coaching</option>
+                    <option value="school">School Only</option>
+                    <option value="coaching">Coaching Only</option>
+                  </select>
+                )}
               </div>
 
               <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -1035,12 +1104,23 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   )}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="font-semibold text-slate-900 truncate">{s.name}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="font-semibold text-slate-900 truncate">{s.name}</p>
+                                    {s.enrollmentType === 'coaching' && (
+                                      <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 border border-indigo-200">
+                                        Coaching
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="font-mono text-[11px] text-slate-500">
-                                    {s.loginId} · {s.cardCode}
+                                    {s.loginId} · Roll #{s.rollNo} · {s.cardCode}
                                   </p>
-                                  {s.cardUid && (
-                                    <p className="font-mono text-[10px] text-emerald-700">UID: {s.cardUid}</p>
+                                  {(s.cardUid || s.dateOfBirth) && (
+                                    <p className="font-mono text-[10px] text-emerald-700">
+                                      {s.cardUid ? `UID: ${s.cardUid}` : ''}
+                                      {s.cardUid && s.dateOfBirth ? ' · ' : ''}
+                                      {s.dateOfBirth ? `DOB: ${s.dateOfBirth}` : ''}
+                                    </p>
                                   )}
                                 </div>
                               </div>
@@ -1080,7 +1160,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setEditingStudent(structuredClone(s))}
+                                  onClick={() => {
+                                    setEditStudentErr(null);
+                                    setEditingStudent(structuredClone(s));
+                                  }}
                                   className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                                   title="Edit student"
                                 >
@@ -1197,11 +1280,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           )}
                         </div>
                         <div className="space-y-1.5">
-                          <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
+                            {selectedStudent.enrollmentType === 'coaching' && (
+                              <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 border border-indigo-200">
+                                Coaching
+                              </span>
+                            )}
+                          </div>
                           <p>
                             Class: <strong>{selectedStudent.className}-{selectedStudent.section}</strong> · Roll:{' '}
                             {selectedStudent.rollNo}
                           </p>
+                          {(selectedStudent.dateOfBirth || selectedStudent.address) && (
+                            <p className="text-[11px] text-slate-600">
+                              {selectedStudent.dateOfBirth ? `DOB: ${selectedStudent.dateOfBirth}` : ''}
+                              {selectedStudent.dateOfBirth && selectedStudent.address ? ' · ' : ''}
+                              {selectedStudent.address ? `Address: ${selectedStudent.address}` : ''}
+                            </p>
+                          )}
                           <p>
                             Guardian: {selectedStudent.guardianName} ({selectedStudent.guardianPhone})
                           </p>
@@ -1458,6 +1555,42 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
+              {settings.hasCoaching && (
+                <div>
+                  <label className="block font-medium text-slate-600">Enrollment Type</label>
+                  <select
+                    value={normalizeEnrollmentType(editingStudent.enrollmentType)}
+                    onChange={(e) =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        enrollmentType: e.target.value as 'school' | 'coaching',
+                      })
+                    }
+                    className="mt-1 w-full rounded border border-indigo-300 bg-indigo-50/60 px-2.5 py-1.5 text-indigo-950"
+                  >
+                    <option value="school">School Student</option>
+                    <option value="coaching">Coaching Student</option>
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-medium text-slate-600">Date of Birth</label>
+                <input
+                  type="date"
+                  value={editingStudent.dateOfBirth || ''}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, dateOfBirth: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
+              <div className={settings.hasCoaching ? 'sm:col-span-1' : 'sm:col-span-2'}>
+                <label className="block font-medium text-slate-600">Address</label>
+                <input
+                  value={editingStudent.address || ''}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, address: e.target.value })}
+                  placeholder="Student residential address"
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                />
+              </div>
               <div>
                 <label className="block font-medium text-slate-600">Guardian Name</label>
                 <input
@@ -1669,10 +1802,16 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
 
+            {editStudentErr && (
+              <p className="text-xs font-medium text-rose-700">{editStudentErr}</p>
+            )}
             <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
               <button
                 type="button"
-                onClick={() => setEditingStudent(null)}
+                onClick={() => {
+                  setEditStudentErr(null);
+                  setEditingStudent(null);
+                }}
                 className="rounded-md border border-slate-300 px-4 py-2 text-xs text-slate-700 cursor-pointer"
               >
                 Cancel
@@ -1680,8 +1819,28 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => {
+                  const trimmedLogin = editingStudent.loginId.trim();
+                  if (!trimmedLogin) {
+                    setEditStudentErr('Student ID / Login ID cannot be empty.');
+                    return;
+                  }
+                  const dupLogin = students.find(
+                    (s) =>
+                      s.id !== editingStudent.id &&
+                      s.loginId.trim().toLowerCase() === trimmedLogin.toLowerCase()
+                  );
+                  if (dupLogin) {
+                    setEditStudentErr(`Student ID "${trimmedLogin}" is already assigned to ${dupLogin.name}.`);
+                    return;
+                  }
+                  setEditStudentErr(null);
                   const normalizedEdit: StudentRecord = {
                     ...editingStudent,
+                    loginId: trimmedLogin,
+                    rollNo: editingStudent.rollNo.trim(),
+                    enrollmentType: normalizeEnrollmentType(editingStudent.enrollmentType),
+                    dateOfBirth: editingStudent.dateOfBirth?.trim() || undefined,
+                    address: editingStudent.address?.trim() || undefined,
                     cardUid: normalizeNfcUid(editingStudent.cardUid) || undefined,
                     cardCode: editingStudent.cardCode?.trim().toUpperCase() || editingStudent.cardCode,
                   };

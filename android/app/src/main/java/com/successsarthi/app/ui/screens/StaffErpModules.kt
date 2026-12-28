@@ -23,6 +23,8 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -80,10 +82,13 @@ fun NfcAttendanceModule(
     snapshot: ErpSnapshot,
     lastScannedCode: String?,
     isProcessingTap: Boolean = false,
+    voiceAlertsEnabled: Boolean = true,
     currentUserEmail: String? = null,
     currentUserName: String? = null,
     currentUserRole: String? = null,
     onOpenReaderMode: () -> Unit = {},
+    onToggleVoiceAlerts: () -> Unit = {},
+    onTestVoiceAlert: () -> Unit = {},
     onRecordTap: (cardCode: String, eventType: String) -> Unit,
 ) {
     var subTab by remember { mutableIntStateOf(0) }
@@ -109,6 +114,42 @@ fun NfcAttendanceModule(
                     selectedLabelColor = Color.White,
                 ),
             )
+        }
+
+        // Voice Alert Controls (active across Daily Report & NFC Scanner tabs)
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (voiceAlertsEnabled) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
+                    contentDescription = null,
+                    tint = if (voiceAlertsEnabled) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = if (voiceAlertsEnabled) "Voice Alerts On" else "Voice Muted",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.Navy,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = onTestVoiceAlert,
+                    modifier = Modifier.height(48.dp),
+                ) {
+                    Text("Test Voice")
+                }
+                Switch(
+                    checked = voiceAlertsEnabled,
+                    onCheckedChange = { onToggleVoiceAlerts() },
+                )
+            }
         }
 
         if (subTab == 0) {
@@ -885,6 +926,14 @@ fun CloudScopeSettingsModule(
     var featuredTopperId by remember(settings) { mutableStateOf(settings.featuredTopperStudentId.orEmpty()) }
     var cutoffTime by remember(settings) { mutableStateOf(settings.cutoffTime) }
     var prefix by remember(settings) { mutableStateOf(settings.studentIdPrefix) }
+    var nextSeq by remember(settings) { mutableStateOf(settings.studentIdNextSeq.toString()) }
+    var padding by remember(settings) { mutableStateOf(settings.studentIdPadding.toString()) }
+    var suffix by remember(settings) { mutableStateOf(settings.studentIdSuffix) }
+    var hasCoaching by remember(settings) { mutableStateOf(settings.hasCoaching == true) }
+    var coachingPrefix by remember(settings) { mutableStateOf(settings.coachingIdPrefix ?: "SC-2026-") }
+    var coachingNextSeq by remember(settings) { mutableStateOf((settings.coachingIdNextSeq ?: 1).toString()) }
+    var coachingPadding by remember(settings) { mutableStateOf((settings.coachingIdPadding ?: 3).toString()) }
+    var coachingSuffix by remember(settings) { mutableStateOf(settings.coachingIdSuffix ?: "") }
     var bucket by remember(settings) { mutableStateOf(settings.r2BucketName) }
 
     val logoPicker = rememberLauncherForActivityResult(
@@ -969,7 +1018,95 @@ fun CloudScopeSettingsModule(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Attendance, IDs & Storage", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                 OutlinedTextField(value = cutoffTime, onValueChange = { cutoffTime = it }, label = { Text("Late Attendance Cutoff (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Student ID Prefix") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                HorizontalDivider(color = SarthiColors.Border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Have Coaching Also?", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        Text(
+                            "Enables separate School vs Coaching enrollment & ID sequence",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkSubtle,
+                        )
+                    }
+                    Switch(checked = hasCoaching, onCheckedChange = { hasCoaching = it })
+                }
+
+                val previewSchoolId = remember(prefix, nextSeq, padding, suffix) {
+                    val seq = (nextSeq.toIntOrNull() ?: 1).coerceAtLeast(1)
+                    val pad = (padding.toIntOrNull() ?: 3).coerceIn(0, 8)
+                    val numStr = if (pad > 0) seq.toString().padStart(pad, '0') else seq.toString()
+                    "$prefix$numStr$suffix"
+                }
+                Text(
+                    if (hasCoaching) "School Student ID Sequence · Next: $previewSchoolId" else "Student ID Sequence · Next: $previewSchoolId",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.Navy,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = nextSeq,
+                        onValueChange = { nextSeq = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Next #") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.7f),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = padding,
+                        onValueChange = { padding = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Padding") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.7f),
+                    )
+                    OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("Suffix") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+
+                if (hasCoaching) {
+                    val previewCoachingId = remember(coachingPrefix, coachingNextSeq, coachingPadding, coachingSuffix) {
+                        val seq = (coachingNextSeq.toIntOrNull() ?: 1).coerceAtLeast(1)
+                        val pad = (coachingPadding.toIntOrNull() ?: 3).coerceIn(0, 8)
+                        val numStr = if (pad > 0) seq.toString().padStart(pad, '0') else seq.toString()
+                        "$coachingPrefix$numStr$coachingSuffix"
+                    }
+                    HorizontalDivider(color = SarthiColors.Border)
+                    Text(
+                        "Coaching Student ID Sequence · Next: $previewCoachingId",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF3730A3),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = coachingPrefix, onValueChange = { coachingPrefix = it }, label = { Text("Coaching Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = coachingNextSeq,
+                            onValueChange = { coachingNextSeq = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Start #") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.7f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = coachingPadding,
+                            onValueChange = { coachingPadding = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Padding") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.7f),
+                        )
+                        OutlinedTextField(value = coachingSuffix, onValueChange = { coachingSuffix = it }, label = { Text("Suffix") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+
                 OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloudflare R2 Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Button(
                     onClick = {
@@ -988,6 +1125,14 @@ fun CloudScopeSettingsModule(
                                 featuredTopperStudentId = featuredTopperId,
                                 cutoffTime = cutoffTime.trim(),
                                 studentIdPrefix = prefix.trim(),
+                                studentIdNextSeq = (nextSeq.toIntOrNull() ?: 1).coerceAtLeast(1),
+                                studentIdPadding = (padding.toIntOrNull() ?: 3).coerceIn(0, 8),
+                                studentIdSuffix = suffix.trim(),
+                                hasCoaching = hasCoaching,
+                                coachingIdPrefix = coachingPrefix.trim().ifBlank { "SC-2026-" },
+                                coachingIdNextSeq = (coachingNextSeq.toIntOrNull() ?: 1).coerceAtLeast(1),
+                                coachingIdPadding = (coachingPadding.toIntOrNull() ?: 3).coerceIn(0, 8),
+                                coachingIdSuffix = coachingSuffix.trim(),
                                 r2BucketName = bucket.trim(),
                             )
                         ) {}

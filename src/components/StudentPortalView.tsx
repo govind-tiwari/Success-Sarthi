@@ -363,12 +363,24 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-700 border border-emerald-200">
                   {student.status}
                 </span>
+                {student.enrollmentType === 'coaching' && (
+                  <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800 border border-indigo-200">
+                    Coaching
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-xs text-slate-600">
                 Class {student.className}-{student.section} · Roll #{student.rollNo} · Login ID{' '}
                 <span className="font-mono font-medium">{student.loginId}</span> · Guardian: {student.guardianName} (
                 {student.guardianPhone})
               </p>
+              {(student.dateOfBirth || student.address) && (
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {student.dateOfBirth ? `DOB: ${student.dateOfBirth}` : ''}
+                  {student.dateOfBirth && student.address ? ' · ' : ''}
+                  {student.address ? `Address: ${student.address}` : ''}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap gap-1.5 rounded-lg bg-slate-100 p-1 text-xs font-medium">

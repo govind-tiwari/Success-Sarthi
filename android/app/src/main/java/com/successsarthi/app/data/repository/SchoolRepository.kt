@@ -68,6 +68,7 @@ interface SchoolRepository {
     suspend fun allocateNextStudentId(
         idToken: String,
         currentSettings: SchoolSettings?,
+        enrollmentType: String = "school",
     ): AllocatedStudentIdResult
 
     suspend fun appendAuditLog(

@@ -39,7 +39,7 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import { formatStudentId } from '@/lib/erpHelpers';
+import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 
 /**
  * AWS Production adapter targeting the Amplify Gen 2 backend defined in `amplify/`:
@@ -255,11 +255,14 @@ export class AwsBackendAdapter implements BackendAdapter {
     }
   }
 
-  async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+  async allocateNextStudentId(
+    currentSettings?: SchoolSettings,
+    enrollmentType: 'school' | 'coaching' = 'school'
+  ): Promise<AllocatedStudentId> {
     const res = await fetch('/api/aws/erp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'allocateStudentId', schoolId: this.schoolId }),
+      body: JSON.stringify({ action: 'allocateStudentId', schoolId: this.schoolId, enrollmentType }),
     });
     if (res.ok) {
       const data = await res.json();
@@ -268,7 +271,8 @@ export class AwsBackendAdapter implements BackendAdapter {
       }
     }
     const cfg = currentSettings ?? (await this.loadSchoolSettings());
-    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
-    return { studentId: formatStudentId(cfg, seq), nextSeq: seq + 1 };
+    const rawSeq = enrollmentType === 'coaching' ? cfg.coachingIdNextSeq : cfg.studentIdNextSeq;
+    const seq = Math.max(1, Math.floor(Number(rawSeq) || 1));
+    return { studentId: formatEnrollmentStudentId(cfg, enrollmentType, seq), nextSeq: seq + 1 };
   }
 }

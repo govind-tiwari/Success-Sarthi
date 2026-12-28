@@ -81,6 +81,9 @@ export interface BackendAdapter {
   upsertErpRecord<T extends { id: string }>(collection: ErpCollectionKey, record: T): Promise<void>;
   upsertErpRecords<T extends { id: string }>(collection: ErpCollectionKey, records: T[]): Promise<void>;
   deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void>;
-  allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId>;
+  allocateNextStudentId(
+    currentSettings?: SchoolSettings,
+    enrollmentType?: 'school' | 'coaching'
+  ): Promise<AllocatedStudentId>;
   resetErpSnapshot?(): Promise<ErpSnapshot>;
 }

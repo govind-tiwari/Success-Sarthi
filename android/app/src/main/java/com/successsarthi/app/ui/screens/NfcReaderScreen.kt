@@ -37,6 +37,8 @@ import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,6 +105,8 @@ fun NfcReaderScreen(
     onSelectReader: (String) -> Unit,
     onSelectSession: (String) -> Unit,
     onToggleOfflineQueue: (Boolean) -> Unit,
+    onToggleVoiceAlerts: () -> Unit = {},
+    onTestVoiceAlert: () -> Unit = {},
     onCardRead: (CardReadResult) -> Unit,
     onSyncPendingQueue: () -> Unit,
 ) {
@@ -240,6 +244,52 @@ fun NfcReaderScreen(
                         context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
                     },
                 )
+            }
+
+            // Voice Announcement Controls
+            item {
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (state.voiceAlertsEnabled) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
+                            contentDescription = null,
+                            tint = if (state.voiceAlertsEnabled) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.voiceAlertsEnabled) "Voice Announcements On" else "Voice Muted",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SarthiColors.Navy,
+                            )
+                            Text(
+                                text = "Speaks greeting, name, status & denied buzzer",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onTestVoiceAlert,
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Text("Test")
+                        }
+                        Switch(
+                            checked = state.voiceAlertsEnabled,
+                            onCheckedChange = { onToggleVoiceAlerts() },
+                        )
+                    }
+                }
             }
 
             // Latest Attendance Result (PRD Screen 5)

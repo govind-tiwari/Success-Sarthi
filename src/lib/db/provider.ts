@@ -83,8 +83,11 @@ export async function deleteErpRecord(collection: ErpCollectionKey, id: string):
   return getBackendAdapter().deleteErpRecord(collection, id);
 }
 
-export async function allocateNextStudentId(currentSettings?: SchoolSettings) {
-  return getBackendAdapter().allocateNextStudentId(currentSettings);
+export async function allocateNextStudentId(
+  currentSettings?: SchoolSettings,
+  enrollmentType: 'school' | 'coaching' = 'school'
+) {
+  return getBackendAdapter().allocateNextStudentId(currentSettings, enrollmentType);
 }
 
 export async function resetErpSnapshot(): Promise<ErpSnapshot | null> {

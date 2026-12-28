@@ -103,6 +103,7 @@ data class SarthiUiState(
     val isSyncingOffline: Boolean = false,
     val busyKeys: Set<String> = emptySet(),
     val offlineQueueEnabled: Boolean = true,
+    val voiceAlertsEnabled: Boolean = true,
     val pendingOfflineTapsCount: Int = 0,
     val lastAttendanceResult: AttendanceProcessResult? = null,
     val attendancePopupResult: AttendanceProcessResult? = null,
@@ -692,6 +693,19 @@ class SarthiViewModel(
         _uiState.update { it.copy(offlineQueueEnabled = enabled) }
     }
 
+    fun toggleVoiceAlerts() {
+        val next = !_uiState.value.voiceAlertsEnabled
+        container.voiceAnnouncer.setEnabled(next)
+        _uiState.update { it.copy(voiceAlertsEnabled = next) }
+    }
+
+    fun testVoiceAlert() {
+        val sampleName = _uiState.value.erpSnapshot?.students?.firstOrNull()?.name
+            ?: _uiState.value.staffSession?.displayName
+            ?: "Student"
+        container.voiceAnnouncer.testVoice(sampleName)
+    }
+
     private fun setBusy(key: String, busy: Boolean) {
         _uiState.update { current ->
             current.copy(busyKeys = if (busy) current.busyKeys + key else current.busyKeys - key)
@@ -782,6 +796,7 @@ class SarthiViewModel(
                 } else {
                     current.erpSnapshot
                 }
+                container.voiceAnnouncer.announce(enrichedResult)
                 current.copy(
                     nfcProcessingTap = false,
                     lastAttendanceResult = enrichedResult,
@@ -919,6 +934,11 @@ class SarthiViewModel(
         cardStatus: String = "active",
         photoUrl: String? = null,
         parentalConsent: Boolean = false,
+        enrollmentType: String = "school",
+        customStudentId: String = "",
+        customRollNo: String = "",
+        dateOfBirth: String = "",
+        address: String = "",
         onResult: (Boolean) -> Unit = {},
     ) {
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
@@ -928,6 +948,19 @@ class SarthiViewModel(
             _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and phone.") }
             onResult(false)
             return
+        }
+        val cleanedCustomId = customStudentId.trim()
+        if (cleanedCustomId.isNotBlank()) {
+            val dupLogin = snapshot.students.firstOrNull {
+                it.loginId.equals(cleanedCustomId, ignoreCase = true)
+            }
+            if (dupLogin != null) {
+                _uiState.update {
+                    it.copy(errorMessage = "Student ID \"$cleanedCustomId\" is already assigned to ${dupLogin.name}.")
+                }
+                onResult(false)
+                return
+            }
         }
         val normalizedUid = ApduProtocol.normalizeNfcIdentifier(cardUid)
         if (normalizedUid.isNotBlank()) {
@@ -944,12 +977,24 @@ class SarthiViewModel(
                 return
             }
         }
+        val resolvedStream = if (snapshot.settings.hasCoaching == true && enrollmentType.equals("coaching", ignoreCase = true)) {
+            "coaching"
+        } else {
+            "school"
+        }
         viewModelScope.launch {
             setBusy("student_save", true)
             try {
-                val allocated = repo.allocateNextStudentId(session.idToken, snapshot.settings)
-                val studentId = allocated.studentId.ifBlank { "SS-${System.currentTimeMillis() % 10000}" }
+                val allocated = if (cleanedCustomId.isNotBlank()) null else repo.allocateNextStudentId(
+                    idToken = session.idToken,
+                    currentSettings = snapshot.settings,
+                    enrollmentType = resolvedStream,
+                )
+                val studentId = cleanedCustomId.ifBlank {
+                    allocated?.studentId?.ifBlank { null } ?: "SS-${System.currentTimeMillis() % 10000}"
+                }
                 val cleanedCardCode = cardCode.trim().ifBlank { "NFC-${System.currentTimeMillis() % 100000}" }
+                val resolvedRollNo = customRollNo.trim().ifBlank { "${snapshot.students.size + 1}" }
                 val student = StudentRecord(
                     id = "stu_${System.currentTimeMillis()}",
                     schoolId = _uiState.value.envConfig.schoolId,
@@ -957,7 +1002,10 @@ class SarthiViewModel(
                     name = name.trim(),
                     className = className.trim().ifBlank { "Grade 1" },
                     section = section.trim().ifBlank { "A" },
-                    rollNo = "${snapshot.students.size + 1}",
+                    rollNo = resolvedRollNo,
+                    enrollmentType = resolvedStream,
+                    dateOfBirth = dateOfBirth.trim().ifBlank { null },
+                    address = address.trim().ifBlank { null },
                     cardCode = cleanedCardCode,
                     cardUid = normalizedUid.ifBlank { null },
                     cardStatus = cardStatus.ifBlank { "active" },
@@ -972,12 +1020,21 @@ class SarthiViewModel(
                 repo.upsertRecords(session.idToken, "students", listOf(student), StudentRecord.serializer())
                 _uiState.update {
                     val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val nextSettings = if (allocated != null) {
+                        if (resolvedStream == "coaching") {
+                            currentSnapshot.settings.copy(coachingIdNextSeq = allocated.nextSeq)
+                        } else {
+                            currentSnapshot.settings.copy(studentIdNextSeq = allocated.nextSeq)
+                        }
+                    } else {
+                        currentSnapshot.settings
+                    }
                     it.copy(
                         erpSnapshot = currentSnapshot.copy(
                             students = listOf(student) + currentSnapshot.students,
-                            settings = currentSnapshot.settings.copy(studentIdNextSeq = allocated.nextSeq),
+                            settings = nextSettings,
                         ),
-                        statusMessage = "Student added with ID $studentId (default password: password). Tap their RFID/NFC card now to mark attendance.",
+                        statusMessage = "Student added (${if (resolvedStream == "coaching") "Coaching" else "School"}) with ID $studentId · Roll #$resolvedRollNo (default password: password).",
                         errorMessage = null,
                     )
                 }
@@ -996,6 +1053,22 @@ class SarthiViewModel(
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("student_save")) return
+        val trimmedLogin = student.loginId.trim()
+        if (trimmedLogin.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Student ID cannot be empty.") }
+            onResult(false)
+            return
+        }
+        val dupLogin = snapshot.students.firstOrNull {
+            it.id != student.id && it.loginId.equals(trimmedLogin, ignoreCase = true)
+        }
+        if (dupLogin != null) {
+            _uiState.update {
+                it.copy(errorMessage = "Student ID \"$trimmedLogin\" is already assigned to ${dupLogin.name}.")
+            }
+            onResult(false)
+            return
+        }
         val normalizedUid = ApduProtocol.normalizeNfcIdentifier(student.cardUid)
         if (normalizedUid.isNotBlank()) {
             val dupStudent = snapshot.students.firstOrNull {
@@ -1011,7 +1084,14 @@ class SarthiViewModel(
                 return
             }
         }
-        val cleaned = student.copy(cardUid = normalizedUid.ifBlank { null })
+        val cleaned = student.copy(
+            loginId = trimmedLogin,
+            rollNo = student.rollNo.trim(),
+            enrollmentType = if (student.enrollmentType.equals("coaching", ignoreCase = true)) "coaching" else "school",
+            dateOfBirth = student.dateOfBirth?.trim()?.ifBlank { null },
+            address = student.address?.trim()?.ifBlank { null },
+            cardUid = normalizedUid.ifBlank { null },
+        )
         viewModelScope.launch {
             setBusy("student_save", true)
             try {
@@ -1608,6 +1688,11 @@ class SarthiViewModel(
 
     fun consumePendingDeepLink() {
         _uiState.update { it.copy(pendingDeepLinkRoute = null) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        container.voiceAnnouncer.shutdown()
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

@@ -45,6 +45,11 @@ export const INITIAL_SETTINGS: SchoolSettings = {
   showTopperBanner: true,
   featuredTopperStudentId: '',
   libraryCountDisplay: '6,400+',
+  hasCoaching: false,
+  coachingIdPrefix: 'SC-2026-',
+  coachingIdNextSeq: 1,
+  coachingIdPadding: 3,
+  coachingIdSuffix: '',
 };
 
 export const INITIAL_CONTENT: PublicContentItem[] = [

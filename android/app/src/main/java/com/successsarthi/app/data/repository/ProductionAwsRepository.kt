@@ -186,16 +186,19 @@ class ProductionAwsRepository(
     override suspend fun allocateNextStudentId(
         idToken: String,
         currentSettings: SchoolSettings?,
+        enrollmentType: String,
     ): AllocatedStudentIdResult {
         val payload = buildJsonObject {
             put("action", "allocateStudentId")
             put("schoolId", schoolId)
+            put("enrollmentType", enrollmentType)
         }.toString()
         val raw = api.post("/api/aws/erp", payload, bearerToken = idToken)
         val obj = api.json.parseToJsonElement(raw) as JsonObject
         return AllocatedStudentIdResult(
             studentId = obj["studentId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             nextSeq = obj["nextSeq"]?.jsonPrimitive?.intOrNull ?: 1,
+            enrollmentType = obj["enrollmentType"]?.jsonPrimitive?.contentOrNull ?: enrollmentType,
         )
     }
 

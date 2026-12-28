@@ -40,7 +40,7 @@ import {
   signOutFromFirebase,
 } from '../firebase/auth';
 import { isFirebaseConfigured } from '@/lib/firebase';
-import { formatStudentId } from '@/lib/erpHelpers';
+import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
 const STORAGE_KEY = 'success_sarthi_db_v1';
@@ -310,13 +310,20 @@ export class LocalPreviewAdapter implements BackendAdapter {
     writeSnapshotToStorage(snap);
   }
 
-  async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+  async allocateNextStudentId(
+    currentSettings?: SchoolSettings,
+    enrollmentType: 'school' | 'coaching' = 'school'
+  ): Promise<AllocatedStudentId> {
     const snap = readSnapshotFromStorage();
     const cfg = currentSettings ? { ...snap.settings, ...currentSettings } : snap.settings;
-    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
-    const studentId = formatStudentId(cfg, seq);
+    const rawSeq = enrollmentType === 'coaching' ? cfg.coachingIdNextSeq : cfg.studentIdNextSeq;
+    const seq = Math.max(1, Math.floor(Number(rawSeq) || 1));
+    const studentId = formatEnrollmentStudentId(cfg, enrollmentType, seq);
     const nextSeq = seq + 1;
-    snap.settings = { ...cfg, studentIdNextSeq: nextSeq };
+    snap.settings =
+      enrollmentType === 'coaching'
+        ? { ...cfg, coachingIdNextSeq: nextSeq }
+        : { ...cfg, studentIdNextSeq: nextSeq };
     writeSnapshotToStorage(snap);
     return { studentId, nextSeq };
   }

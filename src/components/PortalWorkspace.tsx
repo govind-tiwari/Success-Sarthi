@@ -77,7 +77,7 @@ interface Props {
   settings: SchoolSettings;
   onUpdateSettings: (next: SchoolSettings) => void;
   onSaveSettings: (next: SchoolSettings) => Promise<void>;
-  onAllocateStudentId: () => Promise<string>;
+  onAllocateStudentId: (enrollmentType?: 'school' | 'coaching') => Promise<string>;
   onExportBackup: () => void;
   onResetDemoData?: () => Promise<void>;
   content: PublicContentItem[];

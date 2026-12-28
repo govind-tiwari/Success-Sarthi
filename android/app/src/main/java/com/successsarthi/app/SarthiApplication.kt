@@ -2,6 +2,7 @@ package com.successsarthi.app
 
 import android.app.Application
 import com.successsarthi.app.attendance.AttendanceProcessor
+import com.successsarthi.app.attendance.AttendanceVoiceAnnouncer
 import com.successsarthi.app.config.AppEnvironment
 import com.successsarthi.app.config.AppEnvironmentConfig
 import com.successsarthi.app.data.auth.GoogleFirebaseAuthClient
@@ -34,6 +35,7 @@ class AppContainer(application: Application) {
     )
 
     val notificationRepository: NotificationRepository = NotificationRepository(envConfig, apiClient)
+    val voiceAnnouncer: AttendanceVoiceAnnouncer = AttendanceVoiceAnnouncer(application.applicationContext)
 }
 
 class SarthiApplication : Application() {

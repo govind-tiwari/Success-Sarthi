@@ -587,9 +587,13 @@ export default function App() {
     flashStatus('Saved settings & Student ID sequence');
   };
 
-  const handleAllocateStudentId = async (): Promise<string> => {
-    const res = await allocateNextStudentId(settings);
-    setSettings((prev) => ({ ...prev, studentIdNextSeq: res.nextSeq }));
+  const handleAllocateStudentId = async (enrollmentType: 'school' | 'coaching' = 'school'): Promise<string> => {
+    const res = await allocateNextStudentId(settings, enrollmentType);
+    setSettings((prev) =>
+      enrollmentType === 'coaching'
+        ? { ...prev, coachingIdNextSeq: res.nextSeq }
+        : { ...prev, studentIdNextSeq: res.nextSeq }
+    );
     return res.studentId;
   };
 

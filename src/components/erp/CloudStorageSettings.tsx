@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, RotateCcw, Sparkles, Upload } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
-import { compressPassportPhotoToDataUrl, formatStudentId } from '../../lib/erpHelpers';
+import { compressPassportPhotoToDataUrl, formatCoachingId, formatStudentId } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
 
 interface InfraStatus {
@@ -51,6 +51,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
   }, []);
 
   const previewStudentId = formatStudentId(settings, settings.studentIdNextSeq);
+  const previewCoachingId = formatCoachingId(settings, settings.coachingIdNextSeq ?? 1);
 
   const handleSave = async () => {
     if (saving) return;
@@ -84,14 +85,24 @@ export const CloudStorageSettings: React.FC<Props> = ({
             <Sparkles className="h-4 w-4 text-amber-600" />
             <h3 className="text-sm font-semibold text-[#0F2942]">School Identity, Website Content & Topper Banner</h3>
           </div>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.showTopperBanner !== false}
-              onChange={(e) => onUpdateSettings({ ...settings, showTopperBanner: e.target.checked })}
-            />
-            Show Topper Banner on Public Website
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.showTopperBanner !== false}
+                onChange={(e) => onUpdateSettings({ ...settings, showTopperBanner: e.target.checked })}
+              />
+              Show Topper Banner on Public Website
+            </label>
+            <label className="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.hasCoaching)}
+                onChange={(e) => onUpdateSettings({ ...settings, hasCoaching: e.target.checked })}
+              />
+              Have Coaching Also?
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 text-xs">
@@ -266,14 +277,16 @@ export const CloudStorageSettings: React.FC<Props> = ({
       </div>
 
       {/* Student ID Sequence Editor */}
-      <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
+      <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Hash className="h-4 w-4 text-[#0F2942]" />
-            <h3 className="text-sm font-semibold text-[#0F2942]">Student ID Numbering Sequence</h3>
+            <h3 className="text-sm font-semibold text-[#0F2942]">
+              {settings.hasCoaching ? 'School Student ID Numbering Sequence' : 'Student ID Numbering Sequence'}
+            </h3>
           </div>
           <span className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs text-[#0F2942]">
-            Next Admission ID: <strong>{previewStudentId}</strong>
+            Next School ID: <strong>{previewStudentId}</strong>
           </span>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
@@ -330,8 +343,79 @@ export const CloudStorageSettings: React.FC<Props> = ({
           </div>
         </div>
         <p className="text-xs text-slate-500">
-          Every new student enrolment, admission conversion, and CSV import row without an explicit ID will automatically use this pattern and increment the counter.
+          Every new student enrolment, admission conversion, and CSV import row without an explicit ID will automatically use this pattern and increment the counter. You can also enter a custom Student ID during registration.
         </p>
+
+        {settings.hasCoaching && (
+          <div className="border-t border-indigo-100 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Hash className="h-4 w-4 text-indigo-700" />
+                <h3 className="text-sm font-semibold text-indigo-950">Coaching Student ID Numbering Sequence</h3>
+              </div>
+              <span className="rounded-md border border-indigo-200 bg-indigo-50 px-3 py-1 font-mono text-xs text-indigo-950">
+                Next Coaching ID: <strong>{previewCoachingId}</strong>
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Coaching Prefix</label>
+                <input
+                  type="text"
+                  value={settings.coachingIdPrefix ?? 'SC-2026-'}
+                  onChange={(e) => onUpdateSettings({ ...settings, coachingIdPrefix: e.target.value })}
+                  placeholder="SC-2026-"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Starting / Next Number</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={settings.coachingIdNextSeq ?? 1}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      coachingIdNextSeq: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={8}
+                  value={settings.coachingIdPadding ?? 3}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      ...settings,
+                      coachingIdPadding: Math.min(8, Math.max(0, Math.floor(Number(e.target.value) || 0))),
+                    })
+                  }
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">Optional Suffix</label>
+                <input
+                  type="text"
+                  value={settings.coachingIdSuffix ?? ''}
+                  onChange={(e) => onUpdateSettings({ ...settings, coachingIdSuffix: e.target.value })}
+                  placeholder="-C"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+            </div>
+            <p className="text-xs text-indigo-800/80">
+              Students enrolled under &ldquo;Coaching&rdquo; receive IDs from this separate sequence (e.g.,{' '}
+              <span className="font-mono font-semibold">{previewCoachingId}</span>) unless a custom ID is entered.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Cloudflare R2 & School Settings */}

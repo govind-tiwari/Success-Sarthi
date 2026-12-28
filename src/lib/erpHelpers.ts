@@ -38,6 +38,46 @@ export function formatStudentId(
   return `${settings.studentIdPrefix ?? ''}${numberPart}${settings.studentIdSuffix ?? ''}`;
 }
 
+/**
+ * Formats a coaching student ID using the separate coaching sequence rules.
+ * Example: coachingIdPrefix="SC-2026-", nextSeq=1, padding=3, suffix="" => "SC-2026-001"
+ */
+export function formatCoachingId(
+  settings: Pick<SchoolSettings, 'coachingIdPrefix' | 'coachingIdPadding' | 'coachingIdSuffix'>,
+  sequenceNumber: number
+): string {
+  return formatStudentId(
+    {
+      studentIdPrefix: settings.coachingIdPrefix ?? 'SC-2026-',
+      studentIdPadding: settings.coachingIdPadding ?? 3,
+      studentIdSuffix: settings.coachingIdSuffix ?? '',
+    },
+    sequenceNumber
+  );
+}
+
+export function formatEnrollmentStudentId(
+  settings: Pick<
+    SchoolSettings,
+    | 'studentIdPrefix'
+    | 'studentIdPadding'
+    | 'studentIdSuffix'
+    | 'coachingIdPrefix'
+    | 'coachingIdPadding'
+    | 'coachingIdSuffix'
+  >,
+  enrollmentType: 'school' | 'coaching',
+  sequenceNumber: number
+): string {
+  return enrollmentType === 'coaching'
+    ? formatCoachingId(settings, sequenceNumber)
+    : formatStudentId(settings, sequenceNumber);
+}
+
+export function normalizeEnrollmentType(raw?: string | null): 'school' | 'coaching' {
+  return String(raw || '').trim().toLowerCase() === 'coaching' ? 'coaching' : 'school';
+}
+
 export function calculateGrade(score: number, maxScore: number): string {
   if (!maxScore || maxScore <= 0) return '-';
   const pct = (score / maxScore) * 100;

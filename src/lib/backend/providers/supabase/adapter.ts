@@ -40,7 +40,7 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import { formatStudentId } from '@/lib/erpHelpers';
+import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'Govindtiwari1998@gmail.com';
@@ -644,7 +644,10 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     }
   }
 
-  async allocateNextStudentId(currentSettings?: SchoolSettings): Promise<AllocatedStudentId> {
+  async allocateNextStudentId(
+    currentSettings?: SchoolSettings,
+    enrollmentType: 'school' | 'coaching' = 'school'
+  ): Promise<AllocatedStudentId> {
     if (this.useFirebaseAuth) {
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
@@ -654,6 +657,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
           action: 'allocateStudentId',
           schoolId: this.schoolId,
           currentSettings,
+          enrollmentType,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { studentId?: string; nextSeq?: number; error?: string };
@@ -662,22 +666,27 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       }
       throw new Error(data.error || 'Failed to allocate next student ID from Supabase.');
     }
-    const supabase = getSupabaseBrowserClient();
-    // Try atomic PostgreSQL RPC first
-    const { data, error } = await supabase.rpc('next_student_id', {
-      p_school_id: this.schoolId,
-    });
-    if (!error && typeof data === 'string' && data.trim()) {
-      const updated = await this.loadSchoolSettings();
-      return { studentId: data, nextSeq: updated.studentIdNextSeq };
+    if (enrollmentType === 'school') {
+      const supabase = getSupabaseBrowserClient();
+      const { data, error } = await supabase.rpc('next_student_id', {
+        p_school_id: this.schoolId,
+      });
+      if (!error && typeof data === 'string' && data.trim()) {
+        const updated = await this.loadSchoolSettings();
+        return { studentId: data, nextSeq: updated.studentIdNextSeq };
+      }
     }
 
-    // Fallback to settings increment if migration 0002 RPC isn't applied yet
     const cfg = currentSettings ?? (await this.loadSchoolSettings());
-    const seq = Math.max(1, Math.floor(Number(cfg.studentIdNextSeq) || 1));
-    const studentId = formatStudentId(cfg, seq);
+    const rawSeq = enrollmentType === 'coaching' ? cfg.coachingIdNextSeq : cfg.studentIdNextSeq;
+    const seq = Math.max(1, Math.floor(Number(rawSeq) || 1));
+    const studentId = formatEnrollmentStudentId(cfg, enrollmentType, seq);
     const nextSeq = seq + 1;
-    await this.persistSchoolSettings({ ...cfg, studentIdNextSeq: nextSeq });
+    await this.persistSchoolSettings(
+      enrollmentType === 'coaching'
+        ? { ...cfg, coachingIdNextSeq: nextSeq }
+        : { ...cfg, studentIdNextSeq: nextSeq }
+    );
     return { studentId, nextSeq };
   }
 }

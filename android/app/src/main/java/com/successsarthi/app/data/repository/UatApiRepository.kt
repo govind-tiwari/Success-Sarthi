@@ -199,10 +199,12 @@ class UatApiRepository(
     override suspend fun allocateNextStudentId(
         idToken: String,
         currentSettings: SchoolSettings?,
+        enrollmentType: String,
     ): AllocatedStudentIdResult {
         val payload = buildJsonObject {
             put("action", "allocateStudentId")
             put("schoolId", schoolId)
+            put("enrollmentType", enrollmentType)
             if (currentSettings != null) {
                 put(
                     "currentSettings",
@@ -215,6 +217,7 @@ class UatApiRepository(
         return AllocatedStudentIdResult(
             studentId = obj["studentId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             nextSeq = obj["nextSeq"]?.jsonPrimitive?.intOrNull ?: 1,
+            enrollmentType = obj["enrollmentType"]?.jsonPrimitive?.contentOrNull ?: enrollmentType,
         )
     }
 

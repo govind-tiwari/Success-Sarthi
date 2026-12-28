@@ -310,16 +310,37 @@ fun StudentPortalScreen(
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Guardian: ${student.guardianName}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = SarthiColors.Navy,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Guardian: ${student.guardianName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = SarthiColors.Navy,
+                                        )
+                                        if (student.enrollmentType.equals("coaching", ignoreCase = true)) {
+                                            StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
+                                        }
+                                    }
                                     Text(
                                         text = "${student.guardianPhone} · Photo: ${if (student.parentalConsent) "Granted" else "Private"}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SarthiColors.InkMuted,
                                     )
+                                    val metaParts = listOfNotNull(
+                                        student.dateOfBirth?.takeIf { it.isNotBlank() }?.let { "DOB: $it" },
+                                        student.address?.takeIf { it.isNotBlank() }?.let { "Addr: $it" },
+                                    )
+                                    if (metaParts.isNotEmpty()) {
+                                        Text(
+                                            text = metaParts.joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = SarthiColors.InkSubtle,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 StatusPill(
                                     text = student.status.replaceFirstChar { it.uppercase(Locale.US) },

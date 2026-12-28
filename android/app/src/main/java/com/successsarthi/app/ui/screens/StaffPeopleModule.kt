@@ -103,6 +103,11 @@ fun PeopleAndAdmissionsModule(
         cardStatus: String,
         photoUrl: String?,
         parentalConsent: Boolean,
+        enrollmentType: String,
+        customStudentId: String,
+        customRollNo: String,
+        dateOfBirth: String,
+        address: String,
         onResult: (Boolean) -> Unit,
     ) -> Unit,
     onUpdateStudent: (StudentRecord, onResult: (Boolean) -> Unit) -> Unit,
@@ -265,13 +270,14 @@ private fun StudentsSubSection(
     lastScannedNfcCode: String?,
     readerManager: NfcReaderManager?,
     onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit,
-    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean, (Boolean) -> Unit) -> Unit,
+    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean, String, String, String, String, String, (Boolean) -> Unit) -> Unit,
     onUpdateStudent: (StudentRecord, (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
 ) {
     val isSavingStudent = "student_save" in busyKeys
     val context = LocalContext.current
     var search by remember { mutableStateOf("") }
+    var streamFilter by remember { mutableStateOf("all") }
     var formOpen by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentRecord?>(null) }
 
@@ -280,6 +286,11 @@ private fun StudentsSubSection(
     var section by remember { mutableStateOf("A") }
     var guardian by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var customStudentId by remember { mutableStateOf("") }
+    var customRollNo by remember { mutableStateOf("") }
+    var dateOfBirth by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var enrollmentType by remember { mutableStateOf("school") }
     var cardCode by remember { mutableStateOf("") }
     var cardUid by remember { mutableStateOf("") }
     var cardStatus by remember { mutableStateOf("active") }
@@ -330,6 +341,11 @@ private fun StudentsSubSection(
         section = snapshot.classes.firstOrNull()?.section ?: "A"
         guardian = ""
         phone = ""
+        customStudentId = ""
+        customRollNo = ""
+        dateOfBirth = ""
+        address = ""
+        enrollmentType = "school"
         cardCode = ""
         cardUid = ""
         cardStatus = "active"
@@ -337,13 +353,17 @@ private fun StudentsSubSection(
         parentalConsent = false
     }
 
-    val filteredStudents = remember(snapshot.students, search) {
-        if (search.isBlank()) snapshot.students
-        else snapshot.students.filter {
-            it.name.contains(search, ignoreCase = true) ||
-                it.loginId.contains(search, ignoreCase = true) ||
-                it.className.contains(search, ignoreCase = true) ||
-                it.cardUid?.contains(search, ignoreCase = true) == true
+    val filteredStudents = remember(snapshot.students, search, streamFilter, snapshot.settings.hasCoaching) {
+        snapshot.students.filter { stu ->
+            val stream = if (stu.enrollmentType.equals("coaching", ignoreCase = true)) "coaching" else "school"
+            val matchStream = snapshot.settings.hasCoaching != true || streamFilter == "all" || stream == streamFilter
+            val matchSearch = search.isBlank() ||
+                stu.name.contains(search, ignoreCase = true) ||
+                stu.loginId.contains(search, ignoreCase = true) ||
+                stu.rollNo.contains(search, ignoreCase = true) ||
+                stu.className.contains(search, ignoreCase = true) ||
+                stu.cardUid?.contains(search, ignoreCase = true) == true
+            matchStream && matchSearch
         }
     }
 
@@ -462,6 +482,46 @@ private fun StudentsSubSection(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        if (snapshot.settings.hasCoaching == true) {
+                            SarthiDropdown(
+                                label = "Enrollment Type",
+                                selectedValue = enrollmentType,
+                                options = listOf("school" to "School Student", "coaching" to "Coaching Student"),
+                                onSelect = { enrollmentType = it },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = customStudentId,
+                                onValueChange = { customStudentId = it },
+                                label = { Text(if (editingStudent != null) "Student ID" else "Custom ID (optional)") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = customRollNo,
+                                onValueChange = { customRollNo = it },
+                                label = { Text("Roll No") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                modifier = Modifier.weight(0.75f),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = dateOfBirth,
+                            onValueChange = { dateOfBirth = it },
+                            label = { Text("Date of Birth (YYYY-MM-DD)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = { address = it },
+                            label = { Text("Student Address") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
 
                         HorizontalDivider(color = SarthiColors.Border)
                         Text("NFC Card Registration", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
@@ -517,9 +577,14 @@ private fun StudentsSubSection(
                                 if (editing != null) {
                                     onUpdateStudent(
                                         editing.copy(
+                                            loginId = customStudentId.trim().ifBlank { editing.loginId },
                                             name = name.trim(),
                                             className = className.trim(),
                                             section = section.trim(),
+                                            rollNo = customRollNo.trim().ifBlank { editing.rollNo },
+                                            enrollmentType = if (snapshot.settings.hasCoaching == true) enrollmentType else editing.enrollmentType,
+                                            dateOfBirth = dateOfBirth.trim().ifBlank { null },
+                                            address = address.trim().ifBlank { null },
                                             guardianName = guardian.trim(),
                                             guardianPhone = phone.trim(),
                                             cardCode = cardCode.trim(),
@@ -537,7 +602,8 @@ private fun StudentsSubSection(
                                 } else {
                                     onAddStudent(
                                         name, className, section, guardian, phone,
-                                        cardCode, normUid, cardStatus, photoUrl, parentalConsent
+                                        cardCode, normUid, cardStatus, photoUrl, parentalConsent,
+                                        enrollmentType, customStudentId, customRollNo, dateOfBirth, address
                                     ) { ok ->
                                         if (ok) {
                                             resetForm()
@@ -565,10 +631,25 @@ private fun StudentsSubSection(
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                label = { Text("Search name, ID, class, or NFC UID") },
+                label = { Text("Search name, ID, roll no, class, or NFC UID") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (snapshot.settings.hasCoaching == true) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("all" to "All", "school" to "School", "coaching" to "Coaching").forEach { (key, label) ->
+                        FilterChip(
+                            selected = streamFilter == key,
+                            onClick = { streamFilter = key },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (key == "coaching") Color(0xFF3730A3) else SarthiColors.Navy,
+                                selectedLabelColor = Color.White,
+                            ),
+                        )
+                    }
+                }
+            }
 
             filteredStudents.take(40).forEach { stu ->
                 Row(
@@ -591,9 +672,14 @@ private fun StudentsSubSection(
                         }
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
+                                StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
+                            }
+                        }
                         Text(
-                            "${stu.loginId} · ${stu.className}-${stu.section} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
+                            "${stu.loginId} · Roll #${stu.rollNo} · ${stu.className}-${stu.section} · ${stu.cardUid?.let { "UID:$it" } ?: stu.cardCode}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                             color = SarthiColors.InkSubtle,
                             maxLines = 1,
@@ -609,6 +695,11 @@ private fun StudentsSubSection(
                                 section = stu.section
                                 guardian = stu.guardianName
                                 phone = stu.guardianPhone
+                                customStudentId = stu.loginId
+                                customRollNo = stu.rollNo
+                                dateOfBirth = stu.dateOfBirth.orEmpty()
+                                address = stu.address.orEmpty()
+                                enrollmentType = if (stu.enrollmentType.equals("coaching", ignoreCase = true)) "coaching" else "school"
                                 cardCode = stu.cardCode
                                 cardUid = stu.cardUid.orEmpty()
                                 cardStatus = stu.cardStatus ?: "active"

@@ -71,6 +71,9 @@ data class StudentRecord(
     val ownerUid: String? = null,
     val mustChangePassword: Boolean? = null,
     val passwordChangedAt: String? = null,
+    val enrollmentType: String? = "school",
+    val dateOfBirth: String? = null,
+    val address: String? = null,
 )
 
 @Serializable
@@ -267,6 +270,11 @@ data class SchoolSettings(
     val studentIdNextSeq: Int = 105,
     val studentIdPadding: Int = 3,
     val studentIdSuffix: String = "",
+    val hasCoaching: Boolean? = false,
+    val coachingIdPrefix: String? = "SC-2026-",
+    val coachingIdNextSeq: Int? = 1,
+    val coachingIdPadding: Int? = 3,
+    val coachingIdSuffix: String? = "",
 )
 
 @Serializable
@@ -439,6 +447,7 @@ data class SyncProfileResult(
 data class AllocatedStudentIdResult(
     val studentId: String,
     val nextSeq: Int,
+    val enrollmentType: String? = "school",
 )
 
 @Serializable

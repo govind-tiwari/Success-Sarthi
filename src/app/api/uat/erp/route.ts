@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { computeToppers, normalizeNfcUid } from '@/lib/erpHelpers';
+import { computeToppers, formatCoachingId, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canReadAdminConsole, canWriteCollection } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
@@ -82,6 +82,11 @@ function mapSettingsRow(
     showTopperBanner: brandingData?.showTopperBanner ?? true,
     featuredTopperStudentId: brandingData?.featuredTopperStudentId ?? '',
     libraryCountDisplay: brandingData?.libraryCountDisplay ?? '6,400+',
+    hasCoaching: Boolean(brandingData?.hasCoaching ?? base.hasCoaching ?? false),
+    coachingIdPrefix: String(brandingData?.coachingIdPrefix ?? base.coachingIdPrefix ?? 'SC-2026-'),
+    coachingIdNextSeq: Math.max(1, Math.floor(Number(brandingData?.coachingIdNextSeq ?? base.coachingIdNextSeq ?? 1))),
+    coachingIdPadding: Math.min(8, Math.max(1, Math.floor(Number(brandingData?.coachingIdPadding ?? base.coachingIdPadding ?? 3)))),
+    coachingIdSuffix: String(brandingData?.coachingIdSuffix ?? base.coachingIdSuffix ?? ''),
   };
 }
 
@@ -324,6 +329,11 @@ export async function PUT(request: Request) {
             showTopperBanner: s.showTopperBanner !== false,
             featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
             libraryCountDisplay: String(s.libraryCountDisplay || '6,400+').trim().slice(0, 32),
+            hasCoaching: Boolean(s.hasCoaching),
+            coachingIdPrefix: String(s.coachingIdPrefix || 'SC-2026-').trim().slice(0, 24),
+            coachingIdNextSeq: Math.max(1, Math.floor(Number(s.coachingIdNextSeq) || 1)),
+            coachingIdPadding: Math.min(8, Math.max(1, Math.floor(Number(s.coachingIdPadding) || 3))),
+            coachingIdSuffix: String(s.coachingIdSuffix || '').trim().slice(0, 16),
           },
           updated_at: new Date().toISOString(),
         },
@@ -386,9 +396,65 @@ export async function PUT(request: Request) {
           if (typeof next.cardCode === 'string') {
             next.cardCode = next.cardCode.trim().toUpperCase();
           }
+          if (body.collection === 'students') {
+            next.enrollmentType = normalizeEnrollmentType(next.enrollmentType as string | undefined);
+            if (typeof next.dateOfBirth === 'string') {
+              next.dateOfBirth = next.dateOfBirth.trim().slice(0, 20);
+            }
+            if (typeof next.address === 'string') {
+              next.address = next.address.trim().slice(0, 300);
+            }
+            if (typeof next.rollNo === 'string') {
+              next.rollNo = next.rollNo.trim().slice(0, 32);
+            }
+            if (typeof next.loginId === 'string') {
+              next.loginId = next.loginId.trim().slice(0, 64);
+            }
+          }
           return next;
         })
       : body.records;
+
+  // Enforce case-insensitive uniqueness of Student ID (loginId) across all students
+  if (body.collection === 'students') {
+    const incomingWithLogin = normalizedRecords.filter(
+      (r) => typeof r.loginId === 'string' && r.loginId.trim().length > 0
+    );
+    if (incomingWithLogin.length > 0) {
+      const seenInBatch = new Map<string, string>();
+      for (const r of incomingWithLogin) {
+        const key = String(r.loginId).trim().toLowerCase();
+        const prevBatchId = seenInBatch.get(key);
+        if (prevBatchId && prevBatchId !== String(r.id)) {
+          return NextResponse.json(
+            { error: `Duplicate Student ID "${String(r.loginId).trim()}" in batch.` },
+            { status: 409 }
+          );
+        }
+        seenInBatch.set(key, String(r.id));
+      }
+      const { data: existingStudents } = await supabase
+        .from('erp_records')
+        .select('id, data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'students');
+      for (const row of existingStudents ?? []) {
+        const existingId = String(row.id);
+        const existingLogin = String((row.data as Record<string, unknown> | null)?.loginId || '').trim();
+        if (!existingLogin) continue;
+        const existingKey = existingLogin.toLowerCase();
+        const incomingId = seenInBatch.get(existingKey);
+        if (incomingId && incomingId !== existingId) {
+          return NextResponse.json(
+            {
+              error: `Student ID "${existingLogin}" is already assigned to another student. Please choose a unique ID.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
+  }
 
   // Snapshot existing rows for accurate create/update/status-change notifications
   const recordIds = normalizedRecords.map((r) => String(r.id)).slice(0, 50);
@@ -499,6 +565,7 @@ export async function POST(request: Request) {
       reason?: string;
     };
     currentSettings?: SchoolSettings;
+    enrollmentType?: 'school' | 'coaching';
   } | null;
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
@@ -596,6 +663,61 @@ export async function POST(request: Request) {
   }
 
   if (body?.action === 'allocateStudentId') {
+    const enrollmentType = normalizeEnrollmentType(body.enrollmentType);
+    if (enrollmentType === 'coaching') {
+      const { data: brandingRow } = await supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'settings')
+        .eq('id', 'branding')
+        .maybeSingle();
+      const brandingData = ((brandingRow?.data as Partial<SchoolSettings> | null) ?? {}) as Partial<SchoolSettings>;
+      const seq = Math.max(
+        1,
+        Math.floor(Number(brandingData.coachingIdNextSeq ?? body.currentSettings?.coachingIdNextSeq ?? 1))
+      );
+      const coachingCfg: SchoolSettings = {
+        ...INITIAL_SETTINGS,
+        schoolId,
+        coachingIdPrefix: String(
+          brandingData.coachingIdPrefix ?? body.currentSettings?.coachingIdPrefix ?? 'SC-2026-'
+        ),
+        coachingIdNextSeq: seq,
+        coachingIdPadding: Math.min(
+          8,
+          Math.max(
+            1,
+            Math.floor(Number(brandingData.coachingIdPadding ?? body.currentSettings?.coachingIdPadding ?? 3))
+          )
+        ),
+        coachingIdSuffix: String(
+          brandingData.coachingIdSuffix ?? body.currentSettings?.coachingIdSuffix ?? ''
+        ),
+      };
+      const studentId = formatCoachingId(coachingCfg, seq);
+      const nextSeq = seq + 1;
+      const { error: updateErr } = await supabase.from('erp_records').upsert(
+        {
+          school_id: schoolId,
+          collection: 'settings',
+          id: 'branding',
+          data: {
+            ...brandingData,
+            hasCoaching: brandingData.hasCoaching ?? true,
+            coachingIdPrefix: coachingCfg.coachingIdPrefix,
+            coachingIdNextSeq: nextSeq,
+            coachingIdPadding: coachingCfg.coachingIdPadding,
+            coachingIdSuffix: coachingCfg.coachingIdSuffix,
+          },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'school_id,collection,id' }
+      );
+      if (updateErr) return NextResponse.json({ error: updateErr.message }, { status: 500 });
+      return NextResponse.json({ studentId, nextSeq, enrollmentType: 'coaching' });
+    }
+
     const rpc = await supabase.rpc('next_student_id', { p_school_id: schoolId });
     if (rpc.error || typeof rpc.data !== 'string' || !rpc.data.trim()) {
       return NextResponse.json(
@@ -615,6 +737,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       studentId: rpc.data,
       nextSeq: Number(settingsRow?.student_id_next_seq ?? 1),
+      enrollmentType: 'school',
     });
   }
 

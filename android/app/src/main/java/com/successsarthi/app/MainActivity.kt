@@ -100,6 +100,8 @@ class MainActivity : ComponentActivity() {
                             onSelectReader = viewModel::selectNfcReader,
                             onSelectSession = viewModel::selectNfcSession,
                             onToggleOfflineQueue = viewModel::setOfflineQueueEnabled,
+                            onToggleVoiceAlerts = viewModel::toggleVoiceAlerts,
+                            onTestVoiceAlert = viewModel::testVoiceAlert,
                             onCardRead = viewModel::processNfcCardRead,
                             onSyncPendingQueue = viewModel::syncPendingNfcQueue,
                         )
@@ -126,6 +128,8 @@ class MainActivity : ComponentActivity() {
                             onSignOut = viewModel::signOut,
                             onOpenNfcReaderMode = viewModel::openNfcReaderMode,
                             onGlobalNfcCardRead = viewModel::processNfcCardRead,
+                            onToggleVoiceAlerts = viewModel::toggleVoiceAlerts,
+                            onTestVoiceAlert = viewModel::testVoiceAlert,
                             onDismissAttendancePopup = viewModel::dismissAttendancePopup,
                             onRecordNfcTap = viewModel::recordNfcTap,
                             onUpdateAdmissionStatus = viewModel::updateAdmissionStatus,
