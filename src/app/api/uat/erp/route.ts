@@ -1192,15 +1192,19 @@ export async function POST(request: Request) {
     );
     if (erpError) return NextResponse.json({ error: erpError.message }, { status: 500 });
 
-    void notifyAdmissionSubmitted(supabase, {
+    await notifyAdmissionSubmitted(supabase, {
       schoolId,
       admissionId: id,
       applicantName,
       targetClass,
       guardianName,
-    });
+      phone,
+      email,
+      notes,
+      documentName: e.documentName ? String(e.documentName).trim().slice(0, 140) : undefined,
+    }).catch(() => {});
 
-    return NextResponse.json({ ok: true, id, storedIn: 'Supabase PostgreSQL (UAT)' });
+    return NextResponse.json({ ok: true, id, storedIn: 'School Admissions Desk' });
   }
 
   if (body?.action === 'publishWebsite' || body?.action === 'rollbackWebsite') {

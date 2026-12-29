@@ -387,6 +387,77 @@ export function renderRoleOrStatusAdminAuditEmail(params: {
   return { subject, html, text: textLines.join('\n') };
 }
 
+export function renderAdmissionEnquiryAdminEmail(params: {
+  schoolId: string;
+  admissionId: string;
+  applicantName: string;
+  targetClass: string;
+  guardianName: string;
+  phone?: string;
+  email?: string;
+  notes?: string;
+  documentName?: string;
+  timestampIso: string;
+  adminPortalUrl?: string;
+}): { subject: string; html: string; text: string } {
+  const safeApplicant = escapeHtml(params.applicantName || 'Applicant');
+  const safeClass = escapeHtml(params.targetClass || 'Not specified');
+  const safeGuardian = escapeHtml(params.guardianName || 'Not specified');
+  const safePhone = escapeHtml(params.phone || 'Not provided');
+  const safeEmail = escapeHtml(params.email || 'Not provided');
+  const safeNotes = escapeHtml(params.notes || 'None');
+  const safeDoc = escapeHtml(params.documentName || '');
+  const safeId = escapeHtml(params.admissionId);
+  const safeTs = escapeHtml(params.timestampIso);
+  const rawUrl = (params.adminPortalUrl || '').trim();
+  const safeUrl = /^https?:\/\//i.test(rawUrl) ? escapeHtml(rawUrl) : '';
+
+  const subject = `[Success Sarthi] New Admission Enquiry: ${params.applicantName} (${params.targetClass || 'Admission'})`;
+
+  const textLines = [
+    `New Admission Enquiry — Success Sarthi`,
+    `Enquiry ID: ${params.admissionId}`,
+    `Student Name: ${params.applicantName}`,
+    `Target Class: ${params.targetClass || 'Not specified'}`,
+    `Parent / Guardian: ${params.guardianName || 'Not specified'}`,
+    `Phone: ${params.phone || 'Not provided'}`,
+    `Email: ${params.email || 'Not provided'}`,
+    `Notes: ${params.notes || 'None'}`,
+    ...(params.documentName ? [`Attached Document: ${params.documentName}`] : []),
+    `Submitted At: ${params.timestampIso}`,
+    ...(safeUrl ? [`Review in Dashboard: ${rawUrl}`] : []),
+  ];
+
+  const buttonHtml = safeUrl
+    ? `<p style="margin:20px 0 0"><a href="${safeUrl}" style="display:inline-block;background:#0f2942;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;font-size:13px">Open Admissions Dashboard</a></p>`
+    : '';
+
+  const docRow = safeDoc
+    ? `<tr><td style="padding:6px 0;color:#64748b">Document</td><td style="padding:6px 0">${safeDoc}</td></tr>`
+    : '';
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;color:#0f172a">
+      <h2 style="margin:0 0 8px;color:#0f2942;font-size:18px">New Admission Enquiry</h2>
+      <p style="margin:0 0 16px;font-size:13px;color:#475569">A new enquiry has been submitted on the school website and is now available in your Admissions dashboard.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <tr><td style="padding:6px 0;color:#64748b;width:140px">Enquiry ID</td><td style="padding:6px 0;font-family:monospace">${safeId}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Student Name</td><td style="padding:6px 0;font-weight:600">${safeApplicant}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Target Class</td><td style="padding:6px 0">${safeClass}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Parent / Guardian</td><td style="padding:6px 0">${safeGuardian}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Phone</td><td style="padding:6px 0">${safePhone}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Email</td><td style="padding:6px 0">${safeEmail}</td></tr>
+        <tr><td style="padding:6px 0;color:#64748b">Notes</td><td style="padding:6px 0">${safeNotes}</td></tr>
+        ${docRow}
+        <tr><td style="padding:6px 0;color:#64748b">Submitted At</td><td style="padding:6px 0">${safeTs}</td></tr>
+      </table>
+      ${buttonHtml}
+    </div>
+  `.trim();
+
+  return { subject, html, text: textLines.join('\n') };
+}
+
 export async function dispatchResendEmail(params: {
   to: string;
   subject: string;

@@ -25,6 +25,7 @@ import { dispatchBusinessNotification, loadNotificationDirectory } from './notif
 import {
   dispatchResendEmail,
   getAuthorizedAdminEmail,
+  renderAdmissionEnquiryAdminEmail,
   renderRoleOrStatusAdminAuditEmail,
   renderRoleOrStatusUserEmail,
 } from './policy';
@@ -446,23 +447,78 @@ export async function notifyAdmissionSubmitted(
     applicantName: string;
     targetClass: string;
     guardianName: string;
+    phone?: string;
+    email?: string;
+    notes?: string;
+    documentName?: string;
   }
 ): Promise<void> {
   const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
-  if (!dir) return;
-  await dispatchBusinessNotification(supabase, {
-    schoolId: params.schoolId,
-    eventType: 'admissions.enquiry_submitted',
-    entityId: params.admissionId,
-    title: `New Admission Enquiry: ${params.applicantName}`,
-    body: `${params.applicantName} applied for ${params.targetClass}. Guardian: ${params.guardianName}.`,
-    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
-    actionRoute: 'people',
-    data: {
+  if (dir) {
+    await dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: 'admissions.enquiry_submitted',
+      entityId: params.admissionId,
+      title: `New Admission Enquiry: ${params.applicantName}`,
+      body: `${params.applicantName} applied for ${params.targetClass}. Guardian: ${params.guardianName}.`,
+      recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
+      actionRoute: 'people',
+      data: {
+        admissionId: params.admissionId,
+        targetClass: params.targetClass,
+      },
+    }).catch(() => {});
+  }
+
+  // Send Resend email to primary admin and all active owner emails (deduplicated)
+  const adminEmailSet = new Set<string>();
+  const primaryAdmin = getAuthorizedAdminEmail();
+  if (primaryAdmin && primaryAdmin.includes('@')) adminEmailSet.add(primaryAdmin.toLowerCase());
+  if (dir) {
+    for (const p of dir.profiles) {
+      if (
+        p.approval_status === 'approved' &&
+        (p.role === 'owner' || p.role === 'admin') &&
+        p.email &&
+        p.email.includes('@')
+      ) {
+        adminEmailSet.add(p.email.trim().toLowerCase());
+      }
+    }
+  }
+
+  if (adminEmailSet.size > 0) {
+    const portalBase = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/$/, '');
+    const emailContent = renderAdmissionEnquiryAdminEmail({
+      schoolId: params.schoolId,
       admissionId: params.admissionId,
+      applicantName: params.applicantName,
       targetClass: params.targetClass,
-    },
-  });
+      guardianName: params.guardianName,
+      phone: params.phone,
+      email: params.email,
+      notes: params.notes,
+      documentName: params.documentName,
+      timestampIso: new Date().toISOString(),
+      adminPortalUrl: portalBase || undefined,
+    });
+    await Promise.allSettled(
+      Array.from(adminEmailSet).map((to) =>
+        dispatchResendEmail({
+          to,
+          subject: emailContent.subject,
+          html: emailContent.html,
+          text: emailContent.text,
+        })
+      )
+    );
+  }
 }
 
 export async function notifySettingsUpdated(

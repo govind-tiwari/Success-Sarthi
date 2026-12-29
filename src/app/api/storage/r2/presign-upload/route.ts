@@ -327,7 +327,7 @@ export async function POST(req: Request) {
       mode: 'prototype-local',
       key,
       message:
-        'Object storage credentials are not set in this environment. Configure Cloudflare R2 or AWS_S3_BUCKET (Production) / Supabase Storage (UAT).',
+        'File storage is not configured on this server yet. Please contact the system administrator.',
     });
   } catch (error) {
     return NextResponse.json(
