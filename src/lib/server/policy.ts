@@ -136,6 +136,48 @@ export function buildNotificationDedupeKey(params: {
   return `${params.schoolId}:${params.channel}:${params.eventType}:${params.targetUid}${suffix}`;
 }
 
+function scrubVendorNames(value: string): string {
+  return value.replace(/\b(cloudflare|firebase|amplify|vercel)\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+function formatEmailAuthProvider(provider: string): string {
+  const normalized = provider.trim().toLowerCase();
+  if (!normalized || normalized === 'firebase') return 'Email Sign-In';
+  if (normalized.includes('google')) return 'Google';
+  if (normalized.includes('password') || normalized.includes('email')) return 'Email & Password';
+  if (normalized.includes('phone') || normalized.includes('sms')) return 'Phone OTP';
+  return scrubVendorNames(provider) || 'Portal Sign-In';
+}
+
+function formatRoleLabel(role: string): string {
+  const normalized = role.trim().toLowerCase();
+  if (normalized === 'owner') return 'Owner';
+  if (normalized === 'executive') return 'Executive';
+  if (normalized === 'staff' || normalized === 'office_staff') return 'Staff';
+  if (normalized === 'teacher') return 'Teacher';
+  if (normalized === 'parent' || normalized === 'student_parent') return 'Parent';
+  if (normalized === 'super_admin') return 'Platform Super Admin';
+  if (normalized === 'visitor') return 'Visitor';
+  return scrubVendorNames(role) || role;
+}
+
+function formatStatusLabel(status: string): string {
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'approved') return 'Approved';
+  if (normalized === 'pending_review') return 'Pending Review';
+  if (normalized === 'suspended') return 'Suspended';
+  return scrubVendorNames(status.replaceAll('_', ' ')) || status;
+}
+
+function redactEmailForLog(email: string): string {
+  const trimmed = email.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return '[invalid-email]';
+  const local = trimmed.slice(0, atIdx);
+  const domain = trimmed.slice(atIdx + 1);
+  return `${local[0]}***@${domain}`;
+}
+
 export function renderAdminUserEventEmail(payload: AdminUserEventEmailPayload): {
   subject: string;
   html: string;
@@ -148,27 +190,36 @@ export function renderAdminUserEventEmail(payload: AdminUserEventEmailPayload): 
         ? 'User Role Updated'
         : 'User Sign-In Activity';
 
-  const safeName = escapeHtml(payload.userName || 'Unknown');
-  const safeEmail = escapeHtml(payload.userEmail || 'Unavailable');
-  const safeProvider = escapeHtml(payload.authProvider);
-  const safeRole = escapeHtml(payload.role);
+  const cleanName = scrubVendorNames(payload.userName || 'Unknown') || 'Unknown';
+  const cleanEmail = payload.userEmail || 'Unavailable';
+  const cleanProvider = formatEmailAuthProvider(payload.authProvider);
+  const cleanRole = scrubVendorNames(payload.role || 'Pending') || 'Pending';
+
+  const safeName = escapeHtml(cleanName);
+  const safeEmail = escapeHtml(cleanEmail);
+  const safeProvider = escapeHtml(cleanProvider);
+  const safeRole = escapeHtml(cleanRole);
   const safeTs = escapeHtml(payload.timestampIso);
   const safeUrl = /^https?:\/\//i.test(payload.adminPortalUrl)
     ? escapeHtml(payload.adminPortalUrl)
     : '#';
 
-  const subject = `[Success Sarthi] ${label}: ${payload.userEmail || payload.userName}`;
+  const subject = scrubVendorNames(`[Success Sarthi] ${label}: ${cleanEmail || cleanName}`);
 
-  const text = [
+  const textLines = [
     `${label} — Success Sarthi`,
-    `User Name: ${payload.userName || 'Unknown'}`,
-    `User Email: ${payload.userEmail || 'Unavailable'}`,
-    `Auth Method: ${payload.authProvider}`,
-    `Role: ${payload.role}`,
-    `Event: ${payload.eventType}`,
+    `User Name: ${cleanName}`,
+    `User Email: ${cleanEmail}`,
+    `Auth Method: ${cleanProvider}`,
+    `Role: ${cleanRole}`,
+    `Event: ${scrubVendorNames(payload.eventType)}`,
     `Timestamp: ${payload.timestampIso}`,
-    `Manage Users: ${/^https?:\/\//i.test(payload.adminPortalUrl) ? payload.adminPortalUrl : ''}`,
-  ].join('\n');
+  ];
+  if (safeUrl !== '#') {
+    textLines.push(`Manage Users: ${payload.adminPortalUrl}`);
+  }
+
+  const buttonHtml = `<p style="margin:20px 0 0"><a href="${safeUrl}" style="display:inline-block;background:#0f2942;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;font-size:13px">Open Admin User Management</a></p>`;
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;color:#0f172a">
@@ -181,13 +232,159 @@ export function renderAdminUserEventEmail(payload: AdminUserEventEmailPayload): 
         <tr><td style="padding:6px 0;color:#64748b">Role</td><td style="padding:6px 0">${safeRole}</td></tr>
         <tr><td style="padding:6px 0;color:#64748b">Timestamp</td><td style="padding:6px 0">${safeTs}</td></tr>
       </table>
-      <p style="margin:20px 0 0">
-        <a href="${safeUrl}" style="display:inline-block;background:#0f2942;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;font-size:13px">Open Admin User Management</a>
-      </p>
+      ${buttonHtml}
     </div>
   `.trim();
 
-  return { subject, html, text };
+  return { subject, html, text: textLines.join('\n') };
+}
+
+export function renderRoleOrStatusUserEmail(params: {
+  targetEmail: string;
+  previousRole: string;
+  nextRole: string;
+  previousStatus: string;
+  nextStatus: string;
+  timestampIso: string;
+  portalUrl?: string;
+}): { subject: string; html: string; text: string } {
+  const roleChanged = params.nextRole !== params.previousRole;
+  const statusChanged = params.nextStatus !== params.previousStatus;
+  const nextRoleLabel = formatRoleLabel(params.nextRole);
+  const nextStatusLabel = formatStatusLabel(params.nextStatus);
+  const safeUrl = params.portalUrl && /^https?:\/\//i.test(params.portalUrl)
+    ? escapeHtml(params.portalUrl)
+    : '';
+
+  const headline =
+    statusChanged && params.nextStatus === 'approved'
+      ? 'Your School Portal Access Is Approved'
+      : statusChanged && params.nextStatus === 'suspended'
+        ? 'Your School Portal Access Was Suspended'
+        : roleChanged && statusChanged
+          ? 'Your School Portal Role & Status Were Updated'
+          : roleChanged
+            ? 'Your School Portal Role Was Updated'
+            : 'Your School Portal Account Status Was Updated';
+
+  const subject = scrubVendorNames(`[Success Sarthi] ${headline}`);
+
+  const rows: { label: string; value: string }[] = [];
+  if (roleChanged) {
+    rows.push({ label: 'Updated Role', value: nextRoleLabel });
+  } else {
+    rows.push({ label: 'Role', value: nextRoleLabel });
+  }
+  if (statusChanged) {
+    rows.push({ label: 'Account Status', value: nextStatusLabel });
+  } else {
+    rows.push({ label: 'Account Status', value: nextStatusLabel });
+  }
+  rows.push({ label: 'Updated At', value: params.timestampIso });
+
+  const textLines = [
+    `${headline} — Success Sarthi`,
+    '',
+    'Your account details on the Success Sarthi school portal have been updated:',
+    ...rows.map((r) => `${r.label}: ${r.value}`),
+  ];
+  if (safeUrl) {
+    textLines.push('', `Open School Portal: ${params.portalUrl}`);
+  }
+
+  const rowsHtml = rows
+    .map(
+      (r) =>
+        `<tr><td style="padding:6px 0;color:#64748b">${escapeHtml(r.label)}</td><td style="padding:6px 0;font-weight:600">${escapeHtml(r.value)}</td></tr>`
+    )
+    .join('');
+
+  const buttonHtml = safeUrl
+    ? `<p style="margin:20px 0 0"><a href="${safeUrl}" style="display:inline-block;background:#0f2942;color:#ffffff;padding:10px 18px;border-radius:6px;text-decoration:none;font-size:13px">Open School Portal</a></p>`
+    : '';
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;color:#0f172a">
+      <h2 style="margin:0 0 12px;color:#0f2942;font-size:18px">${escapeHtml(headline)}</h2>
+      <p style="margin:0 0 16px;font-size:13px;color:#475569">Hello, your account access on the Success Sarthi school portal has been updated.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">${rowsHtml}</table>
+      ${buttonHtml}
+      <p style="margin:20px 0 0;font-size:12px;color:#64748b">If you did not expect this change, please contact your school administrator.</p>
+    </div>
+  `.trim();
+
+  return { subject, html, text: textLines.join('\n') };
+}
+
+export function renderRoleOrStatusAdminAuditEmail(params: {
+  targetUserId: string;
+  targetEmail: string | null;
+  actorName: string;
+  previousRole: string;
+  nextRole: string;
+  previousStatus: string;
+  nextStatus: string;
+  timestampIso: string;
+  portalUrl?: string;
+}): { subject: string; html: string; text: string } {
+  const roleChanged = params.nextRole !== params.previousRole;
+  const statusChanged = params.nextStatus !== params.previousStatus;
+  const targetLabel = params.targetEmail || params.targetUserId;
+  const cleanActor = scrubVendorNames(params.actorName || 'Administrator') || 'Administrator';
+  const safeUrl = params.portalUrl && /^https?:\/\//i.test(params.portalUrl)
+    ? escapeHtml(params.portalUrl)
+    : '';
+
+  const summaryParts: string[] = [];
+  if (roleChanged) {
+    summaryParts.push(
+      `Role: ${formatRoleLabel(params.previousRole)} → ${formatRoleLabel(params.nextRole)}`
+    );
+  }
+  if (statusChanged) {
+    summaryParts.push(
+      `Status: ${formatStatusLabel(params.previousStatus)} → ${formatStatusLabel(params.nextStatus)}`
+    );
+  }
+  const changeSummary = summaryParts.join(' | ') || 'Account updated';
+  const subject = scrubVendorNames(`[Success Sarthi] Audit: Access Updated for ${targetLabel}`);
+
+  const rows: { label: string; value: string }[] = [
+    { label: 'Target User', value: targetLabel },
+    { label: 'Change Summary', value: changeSummary },
+    { label: 'Performed By', value: cleanActor },
+    { label: 'Timestamp', value: params.timestampIso },
+  ];
+
+  const textLines = [
+    `School Portal Access Audit — Success Sarthi`,
+    ...rows.map((r) => `${r.label}: ${r.value}`),
+  ];
+  if (safeUrl) {
+    textLines.push(`Open School Portal: ${params.portalUrl}`);
+  }
+
+  const rowsHtml = rows
+    .map(
+      (r) =>
+        `<tr><td style="padding:6px 0;color:#64748b">${escapeHtml(r.label)}</td><td style="padding:6px 0;font-weight:600">${escapeHtml(r.value)}</td></tr>`
+    )
+    .join('');
+
+  const buttonHtml = safeUrl
+    ? `<p style="margin:20px 0 0"><a href="${safeUrl}" style="display:inline-block;background:#0f2942;color:#ffffff;padding:10px 16px;border-radius:6px;text-decoration:none;font-size:13px">Open School Portal</a></p>`
+    : '';
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:10px;color:#0f172a">
+      <h2 style="margin:0 0 12px;color:#0f2942;font-size:18px">User Access Audit Update</h2>
+      <p style="margin:0 0 16px;font-size:13px;color:#475569">An administrator updated user role or account status on the Success Sarthi portal.</p>
+      <table style="width:100%;border-collapse:collapse;font-size:13px">${rowsHtml}</table>
+      ${buttonHtml}
+    </div>
+  `.trim();
+
+  return { subject, html, text: textLines.join('\n') };
 }
 
 export async function dispatchResendEmail(params: {
@@ -215,7 +412,7 @@ export async function dispatchResendEmail(params: {
       body: JSON.stringify({
         from: fromEmail,
         to: [params.to],
-        subject: params.subject,
+        subject: scrubVendorNames(params.subject),
         html: params.html,
         text: params.text,
       }),
@@ -224,16 +421,24 @@ export async function dispatchResendEmail(params: {
 
     const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
     if (!res.ok) {
+      const errorMsg = data?.message || `Resend HTTP ${res.status}`;
+      console.warn(
+        `[resend] Failed to send email to ${redactEmailForLog(params.to)} (HTTP ${res.status}): ${errorMsg.slice(0, 160)}`
+      );
       return {
         status: 'failed',
-        error: data?.message || `Resend HTTP ${res.status}`,
+        error: errorMsg,
       };
     }
     return { status: 'sent', messageId: data?.id };
   } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : 'Resend network error';
+    console.warn(
+      `[resend] Error sending email to ${redactEmailForLog(params.to)}: ${errorMsg.slice(0, 160)}`
+    );
     return {
       status: 'failed',
-      error: err instanceof Error ? err.message : 'Resend network error',
+      error: errorMsg,
     };
   }
 }

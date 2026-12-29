@@ -221,6 +221,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   const [studentSession, setStudentSession] = useState<StudentAuthSession | null>(null);
   const [showStudentPasswordChange, setShowStudentPasswordChange] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
+  const [roleSyncing, setRoleSyncing] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
@@ -348,6 +349,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const syncSignedInUser = (currentUser: AppUser, isSignIn: boolean) => {
+    setRoleSyncing(true);
     const applyResolvedUser = (
       resolvedRole?: string,
       resolvedApproval?: 'pending_review' | 'approved' | 'suspended',
@@ -368,6 +370,17 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           setRestoringPortalView(false);
           setView('website');
           flashStatus('Signed in — waiting for Owner/Admin role assignment');
+        } else if (mergedUser.approvalStatus === 'approved') {
+          if (pendingPortalAfterSignInRef.current) {
+            pendingPortalAfterSignInRef.current = false;
+            writeStoredLastView('portal');
+            setRestoringPortalView(false);
+            setView('portal');
+          } else if (readStoredLastView() === 'portal' && !readStoredImpersonationToken()) {
+            setRestoringPortalView(false);
+            setView('portal');
+          }
+          flashStatus(`Synced profile to ${label}`);
         } else {
           if (pendingPortalAfterSignInRef.current) {
             pendingPortalAfterSignInRef.current = false;
@@ -389,11 +402,13 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           syncUserProfileWithMeta(settings.schoolId, currentUser, isSignIn)
         )
         .then((meta) => applyResolvedUser(meta.role, meta.approvalStatus, meta.syncedTo))
-        .catch((err) => console.warn('User profile sync skipped:', err));
+        .catch((err) => console.warn('User profile sync skipped:', err))
+        .finally(() => setRoleSyncing(false));
     } else {
       syncUserProfile(currentUser, isSignIn)
         .then((targets) => applyResolvedUser(currentUser.role, currentUser.approvalStatus, targets))
-        .catch((err) => console.warn('User profile sync skipped:', err));
+        .catch((err) => console.warn('User profile sync skipped:', err))
+        .finally(() => setRoleSyncing(false));
     }
 
     if (isSignIn) {
@@ -541,8 +556,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     if (authListenerUnsubRef.current) return;
     try {
       authListenerUnsubRef.current = adapter.onAuthChange((currentUser) => {
-        setUser(currentUser);
         if (!currentUser) {
+          setUser(null);
+          setRoleSyncing(false);
           syncedUserRef.current = null;
           pendingPortalAfterSignInRef.current = false;
           setReturningStaffSessionFlag(false);
@@ -558,6 +574,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         setReturningStaffSessionFlag(true);
         const storedLastView = readStoredLastView();
         if (syncedUserRef.current !== currentUser.id) {
+          setRoleSyncing(true);
+          setUser(currentUser);
           syncedUserRef.current = currentUser.id;
           syncSignedInUser(currentUser, true);
           void hydrateSnapshot();
@@ -685,11 +703,14 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         setReturningStaffSessionFlag(true);
         setStudentSession(null);
         setLoginModalOpen(false);
-        setUser(signedIn);
         if (syncedUserRef.current !== signedIn.id) {
+          setRoleSyncing(true);
+          setUser(signedIn);
           syncedUserRef.current = signedIn.id;
           syncSignedInUser(signedIn, true);
           void hydrateSnapshot();
+        } else {
+          setUser(signedIn);
         }
         // Only jump to portal immediately if already approved; otherwise wait for /api/sync/user-event resolution
         if (signedIn.approvalStatus === 'approved') {
@@ -1122,10 +1143,20 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       await adapter.signOut();
       syncedUserRef.current = null;
       setUser(null);
+      setRoleSyncing(false);
+      setShowStudentPasswordChange(false);
+      setLoginModalOpen(false);
+      writeStoredLastView(null);
+      setView('website');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign-Out failed.';
       console.error('Sign-Out failed:', err);
       setAuthError(msg);
+      setRoleSyncing(false);
+      setShowStudentPasswordChange(false);
+      setLoginModalOpen(false);
+      writeStoredLastView(null);
+      setView('website');
     }
   };
 
@@ -1614,6 +1645,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
 
   const pendingWebsiteNotice =
     user &&
+    !roleSyncing &&
     !impersonationSession &&
     (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended')
       ? { email: user.email || user.displayName || 'Your account', status: user.approvalStatus }
@@ -1623,6 +1655,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     <ErrorBoundary>
       {restoringPortalView && view === 'website' ? (
         <ViewLoadingOverlay label="Restoring your portal…" />
+      ) : roleSyncing && !impersonationSession && view !== 'student_portal' ? (
+        <ViewLoadingOverlay label="Verifying your account access…" />
       ) : view === 'student_portal' && studentSession ? (
         studentSession.mustChangePassword || showStudentPasswordChange ? (
           <ForcePasswordResetScreen
@@ -1693,7 +1727,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             }}
           />
         )
-      ) : view === 'website' ? (
+      ) : view === 'website' || (!user && !impersonationSession && !restoringPortalView) ? (
         <PublicWebsite
           content={content}
           settings={settings}

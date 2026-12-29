@@ -31,12 +31,10 @@ function formatFirebaseAuthError(err: unknown): Error {
   const hostname = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
   switch (code) {
-    case 'auth/unauthorized-domain': {
-      const projectId = auth.app.options.projectId || 'trim-scion-34flp';
+    case 'auth/unauthorized-domain':
       return new Error(
-        `Google Sign-In blocked: "${hostname}" is not an authorized domain in Firebase project "${projectId}". Add "${hostname}" at https://console.firebase.google.com/project/${projectId}/authentication/settings (Authorized domains → Add domain), then retry.`
+        `Google Sign-In blocked: "${hostname}" is not an authorized domain. Please contact your administrator to update the domain authorization settings, then retry.`
       );
-    }
     case 'auth/popup-blocked':
       return new Error(
         'Sign-In popup was blocked by your browser. Allow popups for this site and click Sign in with Google again.'
@@ -47,12 +45,14 @@ function formatFirebaseAuthError(err: unknown): Error {
       return new Error('Previous sign-in window was cancelled. Please try again.');
     case 'auth/operation-not-allowed':
       return new Error(
-        'Google Sign-In provider is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.'
+        'Google Sign-In is currently disabled. Please check your Google Sign-In configuration or contact your administrator.'
       );
     case 'auth/network-request-failed':
       return new Error('Network error during Google Sign-In. Check your internet connection and retry.');
     case 'auth/invalid-api-key':
-      return new Error('Firebase API key in firebase-applet-config.json is invalid.');
+      return new Error(
+        'Authentication service configuration is invalid. Please contact your administrator to verify the Google Sign-In configuration.'
+      );
     default:
       return err instanceof Error ? err : new Error('Google Sign-In failed. Please try again.');
   }

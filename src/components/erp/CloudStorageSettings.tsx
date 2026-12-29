@@ -719,15 +719,15 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 <span className="font-mono text-slate-900">{backendDisplayName}</span>
               </div>
               <div className="flex justify-between py-2">
-                <span className="text-slate-600">AWS Amplify Spec</span>
-                <span className="font-mono text-slate-900">amplify.yml + amplify/</span>
+                <span className="text-slate-600">Cloud Backend Spec</span>
+                <span className="font-mono text-slate-900">Managed Cloud Config</span>
               </div>
               <div className="flex justify-between py-2">
                 <span className="text-slate-600">Supabase Schema</span>
                 <span className="font-mono text-slate-900">migrations/0001 + 0002</span>
               </div>
               <div className="flex justify-between py-2">
-                <span className="text-slate-600">Cloudflare R2 Presign</span>
+                <span className="text-slate-600">Cloud Storage Presign</span>
                 <span className={infra?.storage?.configured ? 'text-emerald-700 font-medium' : 'text-amber-700 font-medium'}>
                   {infra?.storage?.configured ? 'Credentials Active' : 'Awaiting Env Vars'}
                 </span>

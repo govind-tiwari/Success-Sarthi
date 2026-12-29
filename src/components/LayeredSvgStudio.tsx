@@ -159,8 +159,8 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
       const result = await uploadAssetToR2(file, 'svg-studio', schoolId);
       setStatusMessage(
         result.mode === 'cloudflare-r2'
-          ? `Uploaded SVG to Cloudflare R2: ${result.key}`
-          : `Prepared R2 key (${result.key}). Add R2 credentials on AWS Amplify to persist remotely.`
+          ? `Uploaded SVG to Cloud Storage: ${result.key}`
+          : `Prepared storage key (${result.key}). Add cloud storage credentials on the Cloud Backend to persist remotely.`
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Upload failed.');
@@ -175,7 +175,7 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
             Editable Brand & ID Card SVG Studio
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            Generate layered vector graphics with <span className="font-mono text-xs">gemini-nano-banana-3</span>, toggle and reorder layers, edit text live, and export clean SVG files to Cloudflare R2.
+            Generate layered vector graphics with <span className="font-mono text-xs">gemini-nano-banana-3</span>, toggle and reorder layers, edit text live, and export clean SVG files to Cloud Storage.
           </p>
         </div>
         <div className="flex items-center gap-2">

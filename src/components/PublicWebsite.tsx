@@ -1135,13 +1135,17 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   {footerSection?.heading || settings.schoolName}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  {(websiteConfig.footerText &&
-                  !websiteConfig.footerText.includes('AWS Amplify') &&
-                  !websiteConfig.footerText.includes('Cloudflare R2')
-                    ? websiteConfig.footerText
-                    : null) ||
-                    footerSection?.subheading ||
-                    `Official School Portal · ${settings.schoolName}`}
+                  {(() => {
+                    const hasLegacyVendor = (text?: string | null) =>
+                      Boolean(text && /cloudflare|cloudfare|firebase|amplify|vercel/i.test(text));
+                    if (websiteConfig.footerText && !hasLegacyVendor(websiteConfig.footerText)) {
+                      return websiteConfig.footerText;
+                    }
+                    if (footerSection?.subheading && !hasLegacyVendor(footerSection.subheading)) {
+                      return footerSection.subheading;
+                    }
+                    return `Official School Portal · ${settings.schoolName}`;
+                  })()}
                 </p>
               </div>
             </div>

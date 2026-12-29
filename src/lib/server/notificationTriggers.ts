@@ -22,6 +22,12 @@ import type {
   StudentRecord,
 } from '@/types/erp';
 import { dispatchBusinessNotification, loadNotificationDirectory } from './notifications';
+import {
+  dispatchResendEmail,
+  getAuthorizedAdminEmail,
+  renderRoleOrStatusAdminAuditEmail,
+  renderRoleOrStatusUserEmail,
+} from './policy';
 
 function formatIstTime(timestampMs: number): string {
   const ist = new Date(timestampMs + 5.5 * 60 * 60 * 1000);
@@ -311,6 +317,86 @@ export async function notifyUserRoleOrStatusChanged(
         nextStatus: params.nextStatus,
       },
     });
+  }
+
+  const roleChanged = params.nextRole !== params.previousRole;
+  const statusChanged = params.nextStatus !== params.previousStatus;
+  if (!roleChanged && !statusChanged) return;
+
+  const timestampIso = new Date().toISOString();
+  const portalUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+
+  const emailTasks: Promise<unknown>[] = [];
+
+  const targetEmail = (params.targetEmail || '').trim().toLowerCase();
+  if (targetEmail && targetEmail.includes('@') && !targetEmail.includes(' ')) {
+    const userEmail = renderRoleOrStatusUserEmail({
+      targetEmail,
+      previousRole: params.previousRole,
+      nextRole: params.nextRole,
+      previousStatus: params.previousStatus,
+      nextStatus: params.nextStatus,
+      timestampIso,
+      portalUrl: portalUrl || undefined,
+    });
+    emailTasks.push(
+      dispatchResendEmail({
+        to: targetEmail,
+        subject: userEmail.subject,
+        html: userEmail.html,
+        text: userEmail.text,
+      })
+    );
+  }
+
+  const adminEmailSet = new Set<string>();
+  const authorizedAdmin = getAuthorizedAdminEmail();
+  if (authorizedAdmin && authorizedAdmin.includes('@') && !authorizedAdmin.includes(' ')) {
+    adminEmailSet.add(authorizedAdmin.toLowerCase());
+  }
+  if (dir) {
+    for (const profile of dir.profiles) {
+      if (profile.role === 'owner' && profile.approvalStatus === 'approved' && profile.email) {
+        const ownerEmail = profile.email.trim().toLowerCase();
+        if (ownerEmail.includes('@') && !ownerEmail.includes(' ')) {
+          adminEmailSet.add(ownerEmail);
+        }
+      }
+    }
+  }
+
+  if (adminEmailSet.size > 0) {
+    const adminEmail = renderRoleOrStatusAdminAuditEmail({
+      targetUserId: params.targetUserId,
+      targetEmail: targetEmail || null,
+      actorName: params.actorName,
+      previousRole: params.previousRole,
+      nextRole: params.nextRole,
+      previousStatus: params.previousStatus,
+      nextStatus: params.nextStatus,
+      timestampIso,
+      portalUrl: portalUrl || undefined,
+    });
+    for (const recipient of adminEmailSet) {
+      emailTasks.push(
+        dispatchResendEmail({
+          to: recipient,
+          subject: adminEmail.subject,
+          html: adminEmail.html,
+          text: adminEmail.text,
+        })
+      );
+    }
+  }
+
+  if (emailTasks.length > 0) {
+    await Promise.allSettled(emailTasks);
   }
 }
 

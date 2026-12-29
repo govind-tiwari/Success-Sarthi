@@ -313,12 +313,12 @@ export interface DeveloperControlPlaneProps {
 
 const INTEGRATIONS: { key: IntegrationKey; label: string }[] = [
   { key: 'supabase', label: 'Supabase' },
-  { key: 'r2', label: 'Cloudflare R2' },
-  { key: 'firebase', label: 'Firebase Auth' },
+  { key: 'r2', label: 'Cloud Storage' },
+  { key: 'firebase', label: 'Google Sign-In' },
   { key: 'fcm', label: 'FCM Push' },
   { key: 'resend', label: 'Resend Email' },
   { key: 'gemini', label: 'Gemini AI' },
-  { key: 'vercel', label: 'Vercel API' },
+  { key: 'vercel', label: 'Hosting Platform' },
 ];
 
 const DEV_TABS: { key: DevTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -3155,7 +3155,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
               <div className="flex items-center gap-2">
                 <GitBranch className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
-                <h3 className="text-sm font-semibold text-[#0F2942]">Vercel Deployment History</h3>
+                <h3 className="text-sm font-semibold text-[#0F2942]">Deployment History</h3>
               </div>
               {envData && (
                 <span
@@ -3182,7 +3182,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
 
             {envData && !envData.vercelConfigured ? (
               <div className="p-6 text-center text-xs text-slate-600">
-                Vercel API token not configured — add a Vercel token in the Config tab to inspect deployment history.
+                Hosting platform token not configured — add a deployment token in the Config tab to inspect deployment history.
               </div>
             ) : (
               <div className="overflow-x-auto">
