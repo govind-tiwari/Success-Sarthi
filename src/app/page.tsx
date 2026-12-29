@@ -1,5 +1,9 @@
 import App from '@/App';
+import { loadServerPublicOverview } from '@/lib/server/publicMedia';
 
-export default function HomePage() {
-  return <App />;
+export const revalidate = 30;
+
+export default async function HomePage() {
+  const initialPublicData = await loadServerPublicOverview();
+  return <App initialPublicData={initialPublicData} />;
 }

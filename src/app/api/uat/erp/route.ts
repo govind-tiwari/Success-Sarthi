@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { revalidatePath } from 'next/cache';
 import { NextResponse } from 'next/server';
 import { computeToppers, formatCoachingId, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canAccessModule, canReadAdminConsole, canWriteCollection, normalizeRole } from '@/lib/auth/permissions';
@@ -9,6 +10,11 @@ import {
   resolveAuthorizedUser,
   verifyFirebaseBearerToken,
 } from '@/lib/server/auth';
+import {
+  invalidatePublicMediaCache,
+  resolvePublicContentItems,
+  sanitizePersistedMediaUrl,
+} from '@/lib/server/publicMedia';
 import { ensureStudentCredentialInSupabase } from '@/lib/server/studentAuth';
 import {
   notifyAdmissionSubmitted,
@@ -411,9 +417,10 @@ export async function GET(request: Request) {
       .eq('school_id', schoolId)
       .eq('visible', true)
       .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
       .limit(30);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    const items = (data ?? []).map((row) => ({
+    const rawItems = (data ?? []).map((row) => ({
       id: String(row.id),
       schoolId: String(row.school_id),
       section: String(row.section).toLowerCase() as PublicContentItem['section'],
@@ -427,7 +434,11 @@ export async function GET(request: Request) {
       consentVerified: Boolean(row.consent_verified ?? false),
       updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
     }));
-    return NextResponse.json({ items });
+    const items = await resolvePublicContentItems(rawItems);
+    return NextResponse.json(
+      { items },
+      { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
+    );
   }
 
   const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
@@ -466,6 +477,7 @@ export async function GET(request: Request) {
         .eq('school_id', schoolId)
         .eq('visible', true)
         .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
         .limit(40),
       supabase
         .from('erp_records')
@@ -492,7 +504,7 @@ export async function GET(request: Request) {
       consentVerified: Boolean(row.consent_verified ?? false),
       updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
     }));
-    const publicItems = items.length > 0 ? items : INITIAL_CONTENT.filter((c) => c.visible);
+    const publicItems = await resolvePublicContentItems(items);
     const gallery = publicItems.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
     const rawClasses = (classRows ?? [])
       .map((r) => ({ id: String(r.id), ...(r.data as Partial<SchoolClass> | null) }))
@@ -515,15 +527,18 @@ export async function GET(request: Request) {
       byClass: rawToppers.byClass.map((t) => maskTopperForPublic(t)),
     };
     const publicSettings = stripPrivateSettings(settings);
-    return NextResponse.json({
-      settings: publicSettings,
-      items: publicItems,
-      gallery,
-      classes: publicClasses,
-      toppers,
-      studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
-      classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
-    });
+    return NextResponse.json(
+      {
+        settings: publicSettings,
+        items: publicItems,
+        gallery,
+        classes: publicClasses,
+        toppers,
+        studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
+        classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
+      },
+      { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
+    );
   }
 
   const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
@@ -585,12 +600,16 @@ export async function GET(request: Request) {
     return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
   };
 
+  const resolvedContent = await resolvePublicContentItems(
+    pickAllowed<PublicContentItem>('content', INITIAL_CONTENT)
+  );
+
   return NextResponse.json({
     authenticated: true,
     role: authorized.role,
     approvalStatus: authorized.approvalStatus,
     settings: canSeeAdminConsole || normalizeRole(userRole) !== 'parent' ? settings : stripPrivateSettings(settings),
-    content: pickAllowed('content', INITIAL_CONTENT),
+    content: resolvedContent,
     classes: pickAllowed('classes', INITIAL_CLASSES),
     students: pickAllowed('students', INITIAL_STUDENTS),
     staff: pickAllowed('staff', INITIAL_STAFF),
@@ -746,6 +765,9 @@ export async function PUT(request: Request) {
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (brandingError) return NextResponse.json({ error: brandingError.message }, { status: 500 });
 
+    invalidatePublicMediaCache();
+    revalidatePath('/');
+
     void notifySettingsUpdated(supabase, {
       schoolId,
       schoolName: String(s.schoolName || 'Success Sarthi').trim(),
@@ -831,6 +853,8 @@ export async function PUT(request: Request) {
           if (body.collection === 'notices' && callerNormRole === 'teacher') {
             next.senderName = authCheck.user!.displayName || authCheck.user!.email || 'Teacher';
             next.senderRole = authCheck.user!.role;
+          } else if (body.collection === 'content') {
+            next.mediaUrl = sanitizePersistedMediaUrl(typeof next.mediaUrl === 'string' ? next.mediaUrl : '');
           }
           return next;
         });
@@ -1007,7 +1031,7 @@ export async function PUT(request: Request) {
       title: item.title,
       subtitle: item.subtitle,
       category: item.category,
-      media_url: item.mediaUrl,
+      media_url: sanitizePersistedMediaUrl(item.mediaUrl),
       storage_key: item.r2Key ?? null,
       visible: item.visible,
       sort_order: item.sortOrder,
@@ -1018,6 +1042,8 @@ export async function PUT(request: Request) {
     if (contentSyncError) {
       return NextResponse.json({ error: contentSyncError.message }, { status: 500 });
     }
+    invalidatePublicMediaCache();
+    revalidatePath('/');
   } else if (body.collection === 'admissions') {
     const admissionRows = (normalizedRecords as unknown as AdmissionRecord[]).map((adm) => ({
       id: adm.id,
@@ -1220,6 +1246,8 @@ export async function POST(request: Request) {
         note,
       });
       if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
+      invalidatePublicMediaCache();
+      revalidatePath('/');
       return NextResponse.json({
         ok: true,
         version: nextVersion,
@@ -1255,6 +1283,8 @@ export async function POST(request: Request) {
       note: `Rollback to v${targetVersion}`,
     });
     if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
+    invalidatePublicMediaCache();
+    revalidatePath('/');
     return NextResponse.json({
       ok: true,
       version: nextVersion,
@@ -1452,6 +1482,8 @@ export async function DELETE(request: Request) {
   if (collection === 'content') {
     const { error: syncError } = await supabase.from('school_content').delete().eq('school_id', schoolId).eq('id', id);
     if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
+    invalidatePublicMediaCache();
+    revalidatePath('/');
   } else if (collection === 'admissions') {
     const { error: syncError } = await supabase.from('admission_enquiries').delete().eq('school_id', schoolId).eq('id', id);
     if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });

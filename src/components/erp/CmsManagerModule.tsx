@@ -248,7 +248,8 @@ export const CmsManagerModule: React.FC<Props> = ({
     setIsSubmitting(true);
     setMsg(null);
     try {
-      const mediaUrl = uploadedAsset?.url || '';
+      const rawUrl = uploadedAsset?.url || '';
+      const mediaUrl = rawUrl.startsWith('blob:') ? '' : rawUrl;
       const r2Key = uploadedAsset?.key;
 
       const newItem: PublicContentItem = {
@@ -289,7 +290,9 @@ export const CmsManagerModule: React.FC<Props> = ({
     setIsSavingEdit(true);
     setMsg(null);
     try {
-      const next = { ...editing, updatedAt: new Date().toISOString().slice(0, 10) };
+      const rawUrl = typeof editing.mediaUrl === 'string' ? editing.mediaUrl.trim() : '';
+      const sanitizedMediaUrl = rawUrl.startsWith('blob:') ? '' : rawUrl;
+      const next = { ...editing, mediaUrl: sanitizedMediaUrl, updatedAt: new Date().toISOString().slice(0, 10) };
       onUpdateItem(next);
       onAddAudit('CMS_UPDATE_CONTENT', 'public_content', next.id, `Updated ${next.section}: ${next.title}`);
       setMsg({ tone: 'ok', text: `Saved changes to "${next.title}".` });
@@ -816,7 +819,12 @@ export const CmsManagerModule: React.FC<Props> = ({
               value={uploadedAsset}
               onUploaded={(asset) => {
                 const single = Array.isArray(asset) ? asset[0] : asset;
-                setUploadedAsset(single ?? null);
+                if (!single) {
+                  setUploadedAsset(null);
+                  return;
+                }
+                const sanitizedUrl = single.url.startsWith('blob:') ? '' : single.url;
+                setUploadedAsset({ ...single, url: sanitizedUrl });
               }}
               onRemove={() => setUploadedAsset(null)}
             />
@@ -1031,8 +1039,9 @@ export const CmsManagerModule: React.FC<Props> = ({
                 onUploaded={(asset) => {
                   const single = Array.isArray(asset) ? asset[0] : asset;
                   if (single) {
+                    const sanitizedUrl = single.url.startsWith('blob:') ? '' : single.url;
                     setEditing((prev) =>
-                      prev ? { ...prev, mediaUrl: single.url, r2Key: single.key } : prev
+                      prev ? { ...prev, mediaUrl: sanitizedUrl, r2Key: single.key } : prev
                     );
                   }
                 }}

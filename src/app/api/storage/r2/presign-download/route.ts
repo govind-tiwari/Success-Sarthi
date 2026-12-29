@@ -4,6 +4,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { resolveAppEnvironment } from '@/lib/config/environment';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { isPublicR2Key, signPublicR2UrlServer } from '@/lib/server/publicMedia';
 import { readStudentSessionFromRequest } from '@/lib/server/studentAuth';
 
 const STUDENT_SAFE_FOLDERS = new Set([
@@ -18,12 +19,6 @@ const STUDENT_SAFE_FOLDERS = new Set([
 
 export async function POST(req: Request) {
   try {
-    const identity = await verifyFirebaseBearerToken(req);
-    const studentSession = identity ? null : readStudentSessionFromRequest(req);
-    if (!identity && !studentSession) {
-      return NextResponse.json({ error: 'Authentication required to download files.' }, { status: 401 });
-    }
-
     const body = await req.json().catch(() => null);
     const { key } = body ?? {};
     const trimmedKey = typeof key === 'string' ? key.trim() : '';
@@ -41,6 +36,42 @@ export async function POST(req: Request) {
       !folder
     ) {
       return NextResponse.json({ error: 'Valid scoped object key is required.' }, { status: 400 });
+    }
+
+    // Public school website folders (banners, gallery, catalog, logo) are intentionally readable
+    // by anonymous visitors so logged-out and logged-in users see identical media.
+    if (isPublicR2Key(trimmedKey)) {
+      const publicUrl = await signPublicR2UrlServer(trimmedKey, 3600);
+      if (publicUrl) {
+        return NextResponse.json(
+          { downloadUrl: publicUrl, expiresIn: 3600, mode: 'cloudflare-r2' },
+          { headers: { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' } }
+        );
+      }
+
+      const appEnv = resolveAppEnvironment();
+      const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
+      if (appEnv === 'production' && s3Bucket) {
+        const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
+        const command = new GetObjectCommand({
+          Bucket: s3Bucket,
+          Key: trimmedKey,
+          ResponseCacheControl: 'public, max-age=300, stale-while-revalidate=3600',
+        });
+        const downloadUrl = await getSignedUrl(s3, command, { expiresIn: 3600 });
+        return NextResponse.json(
+          { downloadUrl, expiresIn: 3600, mode: 'aws-s3' },
+          { headers: { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' } }
+        );
+      }
+
+      return NextResponse.json({ error: 'Object storage credentials are not configured.' }, { status: 503 });
+    }
+
+    const identity = await verifyFirebaseBearerToken(req);
+    const studentSession = identity ? null : readStudentSessionFromRequest(req);
+    if (!identity && !studentSession) {
+      return NextResponse.json({ error: 'Authentication required to download files.' }, { status: 401 });
     }
 
     const { supabase, errorResponse } = getServerSupabaseForUat();

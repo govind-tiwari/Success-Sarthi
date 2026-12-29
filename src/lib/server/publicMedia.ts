@@ -1,0 +1,342 @@
+import 'server-only';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { computeToppers } from '@/lib/erpHelpers';
+import { getServerSupabaseForUat } from '@/lib/server/auth';
+import {
+  DEFAULT_WEBSITE_CONFIG,
+  INITIAL_CLASSES,
+  INITIAL_SETTINGS,
+  INITIAL_STUDENTS,
+} from '@/lib/seedData';
+import type { PublicContentItem, SchoolClass, SchoolSettings, StudentRecord, WebsiteConfig } from '@/types/erp';
+
+export const PUBLIC_MEDIA_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo']);
+
+const PRESIGN_EXPIRES_SECONDS = 3600;
+const PRESIGN_CACHE_TTL_MS = 50 * 60 * 1000; // 50 min TTL for 60 min signed URLs
+const MAX_CACHE_ENTRIES = 500;
+
+interface CachedSignedUrl {
+  url: string;
+  expiresAt: number;
+}
+
+const publicPresignCache = new Map<string, CachedSignedUrl>();
+
+let cachedR2Client: S3Client | null = null;
+let cachedR2ClientKey = '';
+
+function getR2Client(): { client: S3Client; bucket: string } | null {
+  const accountId = process.env.R2_ACCOUNT_ID?.trim();
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media';
+
+  if (!accountId || !accessKeyId || !secretAccessKey) {
+    return null;
+  }
+
+  const clientKey = `${accountId}:${accessKeyId}`;
+  if (!cachedR2Client || cachedR2ClientKey !== clientKey) {
+    cachedR2Client = new S3Client({
+      region: 'auto',
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId, secretAccessKey },
+    });
+    cachedR2ClientKey = clientKey;
+  }
+
+  return { client: cachedR2Client, bucket };
+}
+
+export function isPublicR2Key(rawKey: string | null | undefined): boolean {
+  if (typeof rawKey !== 'string') return false;
+  const trimmedKey = rawKey.trim();
+  if (
+    !trimmedKey ||
+    trimmedKey.includes('..') ||
+    trimmedKey.includes('\\') ||
+    trimmedKey.includes('\0') ||
+    trimmedKey.startsWith('/')
+  ) {
+    return false;
+  }
+  const segments = trimmedKey.split('/');
+  if (segments.length < 3) return false;
+  const schoolSegment = segments[0]?.trim() || '';
+  const folder = segments[1]?.trim() || '';
+  const fileSegment = segments[segments.length - 1]?.trim() || '';
+  if (!schoolSegment || !folder || !fileSegment) return false;
+  return PUBLIC_MEDIA_FOLDERS.has(folder);
+}
+
+export function sanitizePersistedMediaUrl(rawUrl: string | null | undefined): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^blob:/i.test(trimmed)) return '';
+  return trimmed;
+}
+
+export function invalidatePublicMediaCache(r2Key?: string): void {
+  if (typeof r2Key === 'string' && r2Key.trim()) {
+    publicPresignCache.delete(r2Key.trim());
+    return;
+  }
+  publicPresignCache.clear();
+}
+
+export async function signPublicR2UrlServer(
+  r2Key: string,
+  expiresIn: number = PRESIGN_EXPIRES_SECONDS
+): Promise<string | null> {
+  const trimmedKey = typeof r2Key === 'string' ? r2Key.trim() : '';
+  if (!isPublicR2Key(trimmedKey)) return null;
+
+  const publicBase = process.env.R2_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+  if (publicBase) {
+    return `${publicBase}/${trimmedKey}`;
+  }
+
+  const now = Date.now();
+  const cached = publicPresignCache.get(trimmedKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.url;
+  }
+
+  const r2 = getR2Client();
+  if (!r2) return null;
+
+  try {
+    const command = new GetObjectCommand({
+      Bucket: r2.bucket,
+      Key: trimmedKey,
+      ResponseCacheControl: 'public, max-age=300, stale-while-revalidate=3600',
+    });
+    const signedUrl = await getSignedUrl(r2.client, command, { expiresIn });
+
+    if (publicPresignCache.size >= MAX_CACHE_ENTRIES) {
+      for (const [k, entry] of publicPresignCache.entries()) {
+        if (entry.expiresAt <= now) {
+          publicPresignCache.delete(k);
+        }
+      }
+      if (publicPresignCache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = publicPresignCache.keys().next().value;
+        if (oldestKey) publicPresignCache.delete(oldestKey);
+      }
+    }
+
+    const ttlMs =
+      expiresIn === PRESIGN_EXPIRES_SECONDS
+        ? PRESIGN_CACHE_TTL_MS
+        : Math.max(60_000, Math.floor(expiresIn * 1000 * 0.83));
+
+    publicPresignCache.set(trimmedKey, {
+      url: signedUrl,
+      expiresAt: now + ttlMs,
+    });
+    return signedUrl;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolvePublicContentItems<
+  T extends { mediaUrl?: string; r2Key?: string; section?: string; sortOrder?: number; id?: string },
+>(items: T[]): Promise<T[]> {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const sorted = [...items].sort((a, b) => {
+    const orderDiff = (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0);
+    if (orderDiff !== 0) return orderDiff;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const hasPublicBase = Boolean(process.env.R2_PUBLIC_BASE_URL?.trim());
+
+  return Promise.all(
+    sorted.map(async (item) => {
+      const cleanUrl = sanitizePersistedMediaUrl(item.mediaUrl);
+      const r2Key = typeof item.r2Key === 'string' ? item.r2Key.trim() : '';
+
+      if (r2Key && isPublicR2Key(r2Key) && (!cleanUrl || !hasPublicBase)) {
+        const resolvedUrl = await signPublicR2UrlServer(r2Key);
+        if (resolvedUrl) {
+          return { ...item, mediaUrl: resolvedUrl };
+        }
+      }
+
+      if (cleanUrl !== item.mediaUrl) {
+        return { ...item, mediaUrl: cleanUrl };
+      }
+      return item;
+    })
+  );
+}
+
+function stripPrivateSettingsForPublic(settings: SchoolSettings): Record<string, unknown> {
+  return {
+    schoolId: settings.schoolId,
+    schoolName: settings.schoolName,
+    schoolTagline: settings.schoolTagline,
+    academicSession: settings.academicSession,
+    heroBadgeText: settings.heroBadgeText,
+    schoolAddress: settings.schoolAddress,
+    schoolLogoUrl: settings.schoolLogoUrl,
+    showTopperBanner: settings.showTopperBanner,
+    featuredTopperStudentId: settings.featuredTopperStudentId,
+    libraryCountDisplay: settings.libraryCountDisplay,
+    sectionsEnabled: settings.sectionsEnabled,
+    hasCoaching: settings.hasCoaching,
+    websiteConfig: settings.websiteConfig,
+  };
+}
+
+function maskTopperForPublic<T extends { studentId?: string; consentVerified?: boolean } | null>(
+  topper: T
+): T {
+  if (!topper) return topper;
+  if (topper.consentVerified) return topper;
+  const { studentId: _omitted, ...safe } = topper;
+  return safe as T;
+}
+
+export interface ServerPublicOverview {
+  settings: Record<string, unknown>;
+  items: PublicContentItem[];
+  gallery: PublicContentItem[];
+  classes: { id: string; name: string; section: string }[];
+  toppers: ReturnType<typeof computeToppers>;
+  studentCount: number;
+  classCount: number;
+}
+
+export async function loadServerPublicOverview(
+  schoolId: string = process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
+): Promise<ServerPublicOverview | null> {
+  try {
+    const { supabase, errorResponse } = getServerSupabaseForUat();
+    if (errorResponse || !supabase) return null;
+
+    const safeSchoolId = String(schoolId || 'success-sarthi').slice(0, 64);
+
+    const [
+      { data: settingsRow },
+      { data: brandingRow },
+      { data: contentRows },
+      { data: studentRows },
+      { data: classRows },
+    ] = await Promise.all([
+      supabase.from('school_settings').select('*').eq('school_id', safeSchoolId).maybeSingle(),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', safeSchoolId)
+        .eq('collection', 'settings')
+        .eq('id', 'branding')
+        .maybeSingle(),
+      supabase
+        .from('school_content')
+        .select(
+          'id, school_id, section, title, subtitle, category, media_url, storage_key, visible, sort_order, consent_verified, updated_at'
+        )
+        .eq('school_id', safeSchoolId)
+        .eq('visible', true)
+        .order('sort_order', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(40),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', safeSchoolId)
+        .eq('collection', 'students'),
+      supabase
+        .from('erp_records')
+        .select('id, data')
+        .eq('school_id', safeSchoolId)
+        .eq('collection', 'classes'),
+    ]);
+
+    const sData = settingsRow as Record<string, unknown> | null;
+    const bData = (brandingRow?.data as Partial<SchoolSettings> | null) ?? null;
+
+    const settings: SchoolSettings = {
+      schoolId: String(sData?.school_id ?? safeSchoolId),
+      schoolName: String(sData?.school_name ?? INITIAL_SETTINGS.schoolName),
+      dbProvider: (sData?.db_provider as SchoolSettings['dbProvider']) || 'postgres-rest',
+      r2BucketName: String(sData?.storage_bucket ?? INITIAL_SETTINGS.r2BucketName),
+      r2PublicBaseUrl: String(sData?.storage_public_base_url ?? INITIAL_SETTINGS.r2PublicBaseUrl),
+      cutoffTime: String(sData?.cutoff_time ?? INITIAL_SETTINGS.cutoffTime),
+      schoolGstin: String(sData?.school_gstin ?? INITIAL_SETTINGS.schoolGstin),
+      studentIdPrefix: String(sData?.student_id_prefix ?? INITIAL_SETTINGS.studentIdPrefix),
+      studentIdNextSeq: Number(sData?.student_id_next_seq ?? INITIAL_SETTINGS.studentIdNextSeq),
+      studentIdPadding: Number(sData?.student_id_padding ?? INITIAL_SETTINGS.studentIdPadding),
+      studentIdSuffix: String(sData?.student_id_suffix ?? INITIAL_SETTINGS.studentIdSuffix),
+      schoolTagline: bData?.schoolTagline ?? INITIAL_SETTINGS.schoolTagline,
+      academicSession: bData?.academicSession ?? INITIAL_SETTINGS.academicSession ?? '2026–27',
+      heroBadgeText: bData?.heroBadgeText ?? INITIAL_SETTINGS.heroBadgeText,
+      schoolAddress: bData?.schoolAddress ?? INITIAL_SETTINGS.schoolAddress,
+      schoolLogoUrl: bData?.schoolLogoUrl ?? INITIAL_SETTINGS.schoolLogoUrl,
+      showTopperBanner: bData?.showTopperBanner ?? true,
+      featuredTopperStudentId: bData?.featuredTopperStudentId ?? '',
+      libraryCountDisplay: bData?.libraryCountDisplay ?? '6,400+',
+      sectionsEnabled: bData?.sectionsEnabled !== false,
+      hasCoaching: Boolean(bData?.hasCoaching ?? false),
+      websiteConfig: (bData?.websiteConfig as WebsiteConfig | undefined) ?? DEFAULT_WEBSITE_CONFIG,
+    };
+
+    const rawItems: PublicContentItem[] = (contentRows ?? []).map((row) => ({
+      id: String(row.id),
+      schoolId: String(row.school_id),
+      section: String(row.section).toLowerCase() as PublicContentItem['section'],
+      title: String(row.title ?? ''),
+      subtitle: String(row.subtitle ?? ''),
+      category: String(row.category ?? ''),
+      mediaUrl: String(row.media_url ?? ''),
+      r2Key: row.storage_key ? String(row.storage_key) : undefined,
+      visible: Boolean(row.visible),
+      sortOrder: Number(row.sort_order ?? 0),
+      consentVerified: Boolean(row.consent_verified ?? false),
+      updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
+    }));
+
+    const publicItems = await resolvePublicContentItems(rawItems);
+    const gallery = publicItems.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
+
+    const rawClasses = (classRows ?? [])
+      .map((r) => ({ id: String(r.id), ...(r.data as Partial<SchoolClass> | null) }))
+      .filter((c) => Boolean(c.name));
+    const publicClasses = (rawClasses.length > 0 ? rawClasses : INITIAL_CLASSES).map((c, idx) => ({
+      id: String(c.id || `cls-${idx + 1}`),
+      name: String(c.name || ''),
+      section: String(c.section || ''),
+    }));
+
+    const rawStudents = (studentRows ?? []).map((r) => r.data) as StudentRecord[];
+    const rawToppers =
+      settings.showTopperBanner === false
+        ? { overall: null, byClass: [] }
+        : computeToppers(rawStudents.length > 0 ? rawStudents : INITIAL_STUDENTS, {
+            featuredTopperStudentId: settings.featuredTopperStudentId,
+            publicOnly: true,
+            sectionsEnabled: settings.sectionsEnabled !== false,
+          });
+
+    return {
+      settings: stripPrivateSettingsForPublic(settings),
+      items: publicItems,
+      gallery,
+      classes: publicClasses,
+      toppers: {
+        overall: maskTopperForPublic(rawToppers.overall),
+        byClass: rawToppers.byClass.map((t) => maskTopperForPublic(t)),
+      },
+      studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
+      classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
+    };
+  } catch {
+    return null;
+  }
+}

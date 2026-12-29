@@ -62,6 +62,19 @@ function hasLikelyAuthSession(): boolean {
   }
 }
 
+const PUBLIC_R2_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo']);
+const PRIVATE_R2_FOLDERS = new Set(['admissions', 'students', 'receipts', 'certificates', 'homework']);
+
+function isPublicR2Key(key: string): boolean {
+  const parts = key.trim().replace(/^\/+/, '').split('/').filter(Boolean);
+  if (parts.some((p) => PRIVATE_R2_FOLDERS.has(p))) return false;
+  if (parts.length < 2) return false;
+  if (parts[0] === 'schools' && parts.length >= 3) {
+    return PUBLIC_R2_FOLDERS.has(parts[2]);
+  }
+  return PUBLIC_R2_FOLDERS.has(parts[0]) || PUBLIC_R2_FOLDERS.has(parts[1]);
+}
+
 function isUsableRemoteSrc(raw: string): boolean {
   return raw.length > 0 && !raw.startsWith('blob:');
 }
@@ -105,7 +118,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       };
     }
 
-    if (trimmedKey && hasLikelyAuthSession()) {
+    if (trimmedKey && (isPublicR2Key(trimmedKey) || hasLikelyAuthSession())) {
       setAttemptedR2(true);
       setResolving(true);
       getPresignedDownloadUrl(trimmedKey)
@@ -137,7 +150,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 
   const handleImageError = () => {
     const trimmedKey = typeof r2Key === 'string' ? r2Key.trim() : '';
-    if (trimmedKey && !attemptedR2 && hasLikelyAuthSession()) {
+    if (trimmedKey && !attemptedR2 && (isPublicR2Key(trimmedKey) || hasLikelyAuthSession())) {
       setAttemptedR2(true);
       setResolving(true);
       getPresignedDownloadUrl(trimmedKey)

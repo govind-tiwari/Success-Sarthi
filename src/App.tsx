@@ -70,6 +70,45 @@ import type {
 
 const IMPERSONATION_TOKEN_STORAGE_KEY = 'ss_impersonation_token';
 const STAFF_SESSION_FLAG_KEY = 'ss_has_staff_session';
+const LAST_VIEW_STORAGE_KEY = 'ss_last_view';
+
+type LastPortalView = 'portal' | 'student_portal';
+
+export interface InitialPublicData {
+  settings?: Partial<SchoolSettings>;
+  items?: PublicContentItem[];
+  classes?: { id: string; name: string; section: string }[];
+  toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
+  studentCount?: number;
+  classCount?: number;
+}
+
+export interface AppProps {
+  initialPublicData?: InitialPublicData | null;
+}
+
+function readStoredLastView(): LastPortalView | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage?.getItem(LAST_VIEW_STORAGE_KEY);
+    return val === 'portal' || val === 'student_portal' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLastView(next: LastPortalView | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (next) {
+      window.localStorage?.setItem(LAST_VIEW_STORAGE_KEY, next);
+    } else {
+      window.localStorage?.removeItem(LAST_VIEW_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
 
 const ViewLoadingOverlay: React.FC<{ label: string }> = ({ label }) => (
   <div className="flex min-h-screen items-center justify-center bg-[#F8F9FA] p-6">
@@ -164,8 +203,19 @@ interface StudentAuthSession {
   };
 }
 
-export default function App() {
+export default function App({ initialPublicData = null }: AppProps = {}) {
+  const envConfig = useMemo(() => getPublicEnvironment(), []);
+  const adapter = useMemo(() => getBackendAdapter(), []);
+  const activeSchoolIdRef = useRef<string>(envConfig.schoolId);
+
   const [view, setView] = useState<'website' | 'portal' | 'student_portal'>('website');
+  const [restoringPortalView, setRestoringPortalView] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const hasSession =
+      hasReturningStaffSessionFlag() || Boolean(readStoredImpersonationToken());
+    const lastView = readStoredLastView();
+    return hasSession && (lastView === 'portal' || lastView === 'student_portal');
+  });
   const [user, setUser] = useState<AppUser | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [studentSession, setStudentSession] = useState<StudentAuthSession | null>(null);
@@ -177,16 +227,18 @@ export default function App() {
   const [impersonationSession, setImpersonationSession] = useState<ImpersonationSessionRecord | null>(null);
   const [impersonatedStudentMode, setImpersonatedStudentMode] = useState(false);
 
-  const envConfig = useMemo(() => getPublicEnvironment(), []);
-  const adapter = useMemo(() => getBackendAdapter(), []);
-  const activeSchoolIdRef = useRef<string>(envConfig.schoolId);
-
-  const [settings, setSettings] = useState<SchoolSettings>({
+  const [settings, setSettings] = useState<SchoolSettings>(() => ({
     ...INITIAL_SETTINGS,
-    schoolId: envConfig.schoolId,
+    ...(initialPublicData?.settings ?? {}),
+    schoolId: initialPublicData?.settings?.schoolId || envConfig.schoolId,
     dbProvider: envConfig.backendProvider === 'aws' ? 'aws-amplify' : 'postgres-rest',
+  }));
+  const [content, setContent] = useState<PublicContentItem[]>(() => {
+    if (Array.isArray(initialPublicData?.items)) {
+      return initialPublicData.items;
+    }
+    return adapter.kind === 'local' ? INITIAL_CONTENT : [];
   });
-  const [content, setContent] = useState<PublicContentItem[]>(INITIAL_CONTENT);
   const [classes, setClasses] = useState<SchoolClass[]>(INITIAL_CLASSES);
   const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
   const [staff, setStaff] = useState<StaffRecord[]>(INITIAL_STAFF);
@@ -204,7 +256,21 @@ export default function App() {
     toppers: { overall: PublicTopper | null; byClass: PublicTopper[] };
     studentCount: number;
     classCount: number;
-  } | null>(null);
+  } | null>(() => {
+    if (!initialPublicData) return null;
+    if (
+      initialPublicData.toppers ||
+      typeof initialPublicData.studentCount === 'number' ||
+      typeof initialPublicData.classCount === 'number'
+    ) {
+      return {
+        toppers: initialPublicData.toppers ?? { overall: null, byClass: [] },
+        studentCount: initialPublicData.studentCount ?? 0,
+        classCount: initialPublicData.classCount ?? 0,
+      };
+    }
+    return null;
+  });
 
   const syncedUserRef = useRef<string | null>(null);
   const authListenerUnsubRef = useRef<(() => void) | null>(null);
@@ -298,11 +364,18 @@ export default function App() {
       if (isSignIn) {
         if (mergedUser.approvalStatus === 'pending_review' || mergedUser.approvalStatus === 'suspended') {
           pendingPortalAfterSignInRef.current = false;
+          writeStoredLastView(null);
+          setRestoringPortalView(false);
           setView('website');
           flashStatus('Signed in — waiting for Owner/Admin role assignment');
         } else {
           if (pendingPortalAfterSignInRef.current) {
             pendingPortalAfterSignInRef.current = false;
+            writeStoredLastView('portal');
+            setRestoringPortalView(false);
+            setView('portal');
+          } else if (readStoredLastView() === 'portal' && !readStoredImpersonationToken()) {
+            setRestoringPortalView(false);
             setView('portal');
           }
           flashStatus(`Synced profile to ${label}`);
@@ -429,7 +502,7 @@ export default function App() {
       } | null;
       if (!data) return;
       if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
-      if (Array.isArray(data.items) && data.items.length > 0) setContent(data.items);
+      if (Array.isArray(data.items)) setContent(data.items);
       if (data.toppers) {
         setPublicOverview({
           toppers: data.toppers,
@@ -473,7 +546,9 @@ export default function App() {
           syncedUserRef.current = null;
           pendingPortalAfterSignInRef.current = false;
           setReturningStaffSessionFlag(false);
+          writeStoredLastView(null);
           writeStoredImpersonationToken(null);
+          setRestoringPortalView(false);
           setImpersonationSession(null);
           setImpersonatedStudentMode(false);
           superAdminSnapshotRef.current = null;
@@ -481,6 +556,7 @@ export default function App() {
           return;
         }
         setReturningStaffSessionFlag(true);
+        const storedLastView = readStoredLastView();
         if (syncedUserRef.current !== currentUser.id) {
           syncedUserRef.current = currentUser.id;
           syncSignedInUser(currentUser, true);
@@ -504,6 +580,7 @@ export default function App() {
                     writeStoredImpersonationToken(null);
                     setImpersonationSession(null);
                     setImpersonatedStudentMode(false);
+                    setRestoringPortalView(false);
                     return;
                   }
                   setImpersonationSession(activeSess);
@@ -517,11 +594,17 @@ export default function App() {
                         activeSess.targetUserId
                       ),
                     ]).then(([, ok]) => {
-                      if (ok) setView('student_portal');
+                      setRestoringPortalView(false);
+                      if (ok) {
+                        writeStoredLastView('student_portal');
+                        setView('student_portal');
+                      }
                     });
                   } else {
                     setImpersonatedStudentMode(false);
                     void hydrateSnapshot(activeSess.schoolId).then(() => {
+                      setRestoringPortalView(false);
+                      writeStoredLastView('portal');
                       setView('portal');
                     });
                   }
@@ -529,7 +612,15 @@ export default function App() {
               )
               .catch(() => {
                 writeStoredImpersonationToken(null);
+                setRestoringPortalView(false);
               });
+          } else if (storedLastView === 'portal') {
+            void hydrateSnapshot().finally(() => {
+              setRestoringPortalView(false);
+              setView('portal');
+            });
+          } else {
+            setRestoringPortalView(false);
           }
         }
       });
@@ -545,12 +636,19 @@ export default function App() {
       hasReturningStaffSessionFlag() ||
       Boolean(readStoredImpersonationToken());
 
+    let restoreTimeout: ReturnType<typeof setTimeout> | null = null;
     if (shouldRestoreSession) {
+      if (readStoredLastView() === 'portal' || readStoredLastView() === 'student_portal') {
+        restoreTimeout = setTimeout(() => {
+          setRestoringPortalView(false);
+        }, 8000);
+      }
       if (adapter.kind !== 'local') {
         void import('./lib/backend/providers/firebase/auth')
           .then(() => attachAuthListener())
           .catch((error) => {
             console.warn('Deferred Firebase Auth load failed:', error);
+            setRestoringPortalView(false);
           });
       } else {
         attachAuthListener();
@@ -565,6 +663,7 @@ export default function App() {
     }
 
     return () => {
+      if (restoreTimeout) clearTimeout(restoreTimeout);
       if (authListenerUnsubRef.current) {
         authListenerUnsubRef.current();
         authListenerUnsubRef.current = null;
@@ -595,6 +694,8 @@ export default function App() {
         // Only jump to portal immediately if already approved; otherwise wait for /api/sync/user-event resolution
         if (signedIn.approvalStatus === 'approved') {
           pendingPortalAfterSignInRef.current = false;
+          writeStoredLastView('portal');
+          setRestoringPortalView(false);
           setView('portal');
         }
       }
@@ -684,6 +785,8 @@ export default function App() {
       } else {
         await loadRemoteStudentPortalData(data.student.loginId, data.student.id);
       }
+      writeStoredLastView('student_portal');
+      setRestoringPortalView(false);
       setView('student_portal');
       return { ok: true };
     }
@@ -701,6 +804,8 @@ export default function App() {
       mustChangePassword: Boolean(localRes.mustChangePassword),
       source: 'local',
     });
+    writeStoredLastView('student_portal');
+    setRestoringPortalView(false);
     setView('student_portal');
     return { ok: true };
   };
@@ -764,6 +869,8 @@ export default function App() {
     }
     setStudentSession(null);
     setShowStudentPasswordChange(false);
+    writeStoredLastView(null);
+    setRestoringPortalView(false);
     setView('website');
   };
 
@@ -963,14 +1070,17 @@ export default function App() {
   const handleOpenPortalEntry = () => {
     setAuthError(null);
     if (studentSession) {
+      writeStoredLastView('student_portal');
       setView('student_portal');
       return;
     }
     if (user) {
       if (user.approvalStatus === 'pending_review' || user.approvalStatus === 'suspended') {
+        writeStoredLastView(null);
         setView('website');
         return;
       }
+      writeStoredLastView('portal');
       setView('portal');
       handleTrackNavigation('portal_overview');
       return;
@@ -1002,7 +1112,9 @@ export default function App() {
         )
         .catch(() => {});
       setReturningStaffSessionFlag(false);
+      writeStoredLastView(null);
       writeStoredImpersonationToken(null);
+      setRestoringPortalView(false);
       superAdminSnapshotRef.current = null;
       setImpersonationSession(null);
       setImpersonatedStudentMode(false);
@@ -1182,6 +1294,8 @@ export default function App() {
   };
 
   const handleReturnToWebsite = () => {
+    writeStoredLastView(null);
+    setRestoringPortalView(false);
     setView('website');
     handleTrackNavigation('public_website');
     void refreshPublicOverview();
@@ -1507,7 +1621,9 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {view === 'student_portal' && studentSession ? (
+      {restoringPortalView && view === 'website' ? (
+        <ViewLoadingOverlay label="Restoring your portal…" />
+      ) : view === 'student_portal' && studentSession ? (
         studentSession.mustChangePassword || showStudentPasswordChange ? (
           <ForcePasswordResetScreen
             loginId={studentSession.loginId}

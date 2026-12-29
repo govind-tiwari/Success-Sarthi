@@ -126,7 +126,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   onOpenPortal,
   onAdmissionCreated,
 }) => {
-  const visible = content.filter((c) => c.visible).sort((a, b) => a.sortOrder - b.sortOrder);
+  const visible = content
+    .filter((c) => c.visible)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
   const hero = visible.find((c) => c.section === 'banner');
   const catalog = visible.filter((c) => c.section === 'catalog');
   const gallery = visible.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
@@ -474,22 +476,29 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </div>
 
                 <div className="lg:col-span-7 aspect-[16/9] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-                  <SafeImage
-                    src={hero?.mediaUrl}
-                    srcSet={getLocalResponsiveSrcSet(hero?.mediaUrl)}
-                    sizes="(max-width: 768px) 100vw, 58vw"
-                    r2Key={hero?.r2Key}
-                    alt={`${settings.schoolName} campus architecture`}
-                    className="h-full w-full object-cover"
-                    fallbackLabel={`${settings.schoolName} Main Campus`}
-                    schoolLogoUrl={settings.schoolLogoUrl}
-                    schoolName={settings.schoolName}
-                    loading="eager"
-                    fetchPriority="high"
-                    decoding="sync"
-                    width={960}
-                    height={536}
-                  />
+                  {!hero && !hydrated ? (
+                    <div
+                      className="h-full w-full animate-pulse bg-gradient-to-br from-slate-100 via-slate-200/70 to-slate-100"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SafeImage
+                      src={hero?.mediaUrl}
+                      srcSet={getLocalResponsiveSrcSet(hero?.mediaUrl)}
+                      sizes="(max-width: 768px) 100vw, 58vw"
+                      r2Key={hero?.r2Key}
+                      alt={`${settings.schoolName} campus architecture`}
+                      className="h-full w-full object-cover"
+                      fallbackLabel={`${settings.schoolName} Main Campus`}
+                      schoolLogoUrl={settings.schoolLogoUrl}
+                      schoolName={settings.schoolName}
+                      loading="eager"
+                      fetchPriority="high"
+                      decoding="sync"
+                      width={960}
+                      height={536}
+                    />
+                  )}
                 </div>
               </div>
             </div>
