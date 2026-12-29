@@ -132,7 +132,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label={closeButtonLabel}
-                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>

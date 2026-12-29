@@ -92,7 +92,7 @@ fun attendanceBadgeFor(evt: AttendanceEvent): AttendanceBadgeVisual {
         evt.eventType == "rejected_unknown" || evt.eventType == "rejected_blocked" || s == "REJECTED" ->
             AttendanceBadgeVisual("REJECTED", SarthiColors.DangerBg, SarthiColors.DangerText)
         evt.eventType == "tap_out" || s == "TAP_OUT" ->
-            AttendanceBadgeVisual("TAP OUT", Color(0xFFE0F2FE), Color(0xFF0369A1))
+            AttendanceBadgeVisual("TAP OUT", SarthiColors.InfoBg, SarthiColors.InfoText)
         s == "LATE" ->
             AttendanceBadgeVisual("LATE", SarthiColors.WarningBg, SarthiColors.WarningText)
         else ->
@@ -234,9 +234,9 @@ private fun formatScoreNumber(value: Double): String {
 
 private fun gradeColors(grade: String): Pair<Color, Color> = when {
     grade.startsWith("A") -> SarthiColors.SuccessBg to SarthiColors.SuccessText
-    grade.startsWith("B") -> Color(0xFFE0F2FE) to Color(0xFF0369A1)
+    grade.startsWith("B") -> SarthiColors.InfoBg to SarthiColors.InfoText
     grade.startsWith("C") -> SarthiColors.WarningBg to SarthiColors.WarningText
-    grade == "D" -> Color(0xFFFFEDD5) to Color(0xFFC2410C)
+    grade == "D" -> SarthiColors.WarningAltBg to SarthiColors.WarningAltText
     grade == "E" -> SarthiColors.DangerBg to SarthiColors.DangerText
     else -> SarthiColors.SurfaceSubtle to SarthiColors.InkMuted
 }
@@ -506,7 +506,7 @@ fun AttendanceSummaryRow(summary: AttendanceSummary) {
         AttendanceCountTile("Days", summary.distinctDays, SarthiColors.SurfaceWhite, SarthiColors.Navy, Modifier.weight(1f))
         AttendanceCountTile("Present", summary.presentCount, SarthiColors.SuccessBg, SarthiColors.SuccessText, Modifier.weight(1f))
         AttendanceCountTile("Late", summary.lateCount, SarthiColors.WarningBg, SarthiColors.WarningText, Modifier.weight(1f))
-        AttendanceCountTile("Tap-Out", summary.tapOutCount, Color(0xFFE0F2FE), Color(0xFF0369A1), Modifier.weight(1f))
+        AttendanceCountTile("Tap-Out", summary.tapOutCount, SarthiColors.InfoBg, SarthiColors.InfoText, Modifier.weight(1f))
     }
 }
 
@@ -660,7 +660,7 @@ fun HolidayListCard(holidays: List<HolidayEvent>) {
             holidays.forEachIndexed { idx, h ->
                 val (bg, fg) = when (h.kind.lowercase(Locale.US)) {
                     "exam" -> SarthiColors.DangerBg to SarthiColors.DangerText
-                    "event" -> Color(0xFFE0F2FE) to Color(0xFF0369A1)
+                    "event" -> SarthiColors.InfoBg to SarthiColors.InfoText
                     else -> SarthiColors.WarningBg to SarthiColors.WarningText
                 }
                 Row(

@@ -85,7 +85,7 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
             aria-label="Close sign-in dialog"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -169,14 +169,14 @@ export const PortalLoginModal: React.FC<LoginModalProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 pr-12 sm:pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                     aria-pressed={showPassword}
-                    className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                    className="absolute inset-y-0 right-0 sm:right-1.5 my-auto inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                   </button>
@@ -312,14 +312,14 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
                   autoComplete="current-password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 pr-12 sm:pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowCurrentPassword((v) => !v)}
                   aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
                   aria-pressed={showCurrentPassword}
-                  className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  className="absolute inset-y-0 right-0 sm:right-1.5 my-auto inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
                 >
                   {showCurrentPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
                 </button>
@@ -338,14 +338,14 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Choose a strong password"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-12 sm:pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
               />
               <button
                 type="button"
                 onClick={() => setShowNewPassword((v) => !v)}
                 aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
                 aria-pressed={showNewPassword}
-                className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                className="absolute inset-y-0 right-0 sm:right-1.5 my-auto inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
               >
                 {showNewPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
               </button>
@@ -363,14 +363,14 @@ export const ForcePasswordResetScreen: React.FC<ForcePasswordResetProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter new password"
-                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
+                className="w-full rounded-md border border-slate-300 px-3 py-2 pr-12 sm:pr-10 text-sm focus:border-[#0F2942] focus-visible:outline-2 focus-visible:outline-[#0F2942]"
               />
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword((v) => !v)}
                 aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
                 aria-pressed={showConfirmPassword}
-                className="absolute inset-y-0 right-1.5 my-auto inline-flex min-h-7 min-w-7 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                className="absolute inset-y-0 right-0 sm:right-1.5 my-auto inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
               >
                 {showConfirmPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
               </button>

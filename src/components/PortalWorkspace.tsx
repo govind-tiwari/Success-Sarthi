@@ -374,7 +374,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={props.onClearAuthError}
-              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
               aria-label="Dismiss auth error"
             >
               <X className="h-4 w-4" aria-hidden="true" />
@@ -445,7 +445,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="rounded p-1 text-slate-500 lg:hidden"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 lg:hidden cursor-pointer"
             aria-label="Close navigation"
           >
             <X className="h-4 w-4" />
@@ -560,7 +560,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-expanded={sidebarOpen}
-              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden cursor-pointer"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden cursor-pointer"
               aria-label="Open navigation"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
@@ -643,7 +643,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={props.onClearAuthError}
-              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
               aria-label="Dismiss auth error"
             >
               <X className="h-4 w-4" aria-hidden="true" />
