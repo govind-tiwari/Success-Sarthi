@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -1003,7 +1004,9 @@ private fun ClassesSubSection(
                     "Classes & Class Teachers (${snapshot.classes.size})",
                     style = MaterialTheme.typography.titleSmall,
                     color = SarthiColors.Navy,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
                 )
                 if (canWriteClasses) {
                     OutlinedButton(
@@ -1011,11 +1014,16 @@ private fun ClassesSubSection(
                             editing = null; name = ""; section = if (sectionsEnabled) "A" else ""; teacherId = ""; monthlyFee = ""
                             formOpen = !formOpen
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (formOpen) "Close" else "Add Class")
+                        Text(
+                            if (formOpen) "Close" else "Add Class",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

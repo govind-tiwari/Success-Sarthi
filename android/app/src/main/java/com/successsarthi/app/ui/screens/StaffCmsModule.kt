@@ -2,7 +2,9 @@ package com.successsarthi.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -77,11 +80,18 @@ fun WebsiteCmsModule(
     var subTab by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = subTab == 0,
                 onClick = { subTab = 0 },
-                label = { Text("Content Items (${snapshot.content.size})") },
+                label = {
+                    Text(
+                        "Content (${snapshot.content.size})",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SarthiColors.Navy,
                     selectedLabelColor = Color.White,
@@ -90,7 +100,14 @@ fun WebsiteCmsModule(
             FilterChip(
                 selected = subTab == 1,
                 onClick = { subTab = 1 },
-                label = { Text("Website Builder & Versions") },
+                label = {
+                    Text(
+                        "Website Builder",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SarthiColors.Navy,
                     selectedLabelColor = Color.White,
@@ -507,37 +524,106 @@ private fun WebsiteBuilderSection(
                     shape = MaterialTheme.shapes.small,
                     border = BorderStroke(1.dp, SarthiColors.Border),
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Row 1: Order number + full-width readable title/subtitle + Switch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${idx + 1}. ${sec.label}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
-                                if (!sec.heading.isNullOrBlank()) {
-                                    Text(sec.heading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (idx > 0) {
-                                IconButton(onClick = { moveSection(idx, -1) }) {
-                                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move section up", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (idx < orderedSections.lastIndex) {
-                                IconButton(onClick = { moveSection(idx, 1) }) {
-                                    Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move section down", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            IconButton(
-                                onClick = { expandedSectionId = if (isExpanded) null else sec.id },
+                            Surface(
+                                color = SarthiColors.Navy.copy(alpha = 0.08f),
+                                shape = CircleShape,
+                                modifier = Modifier.size(26.dp),
                             ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Edit section copy", tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = SarthiColors.Navy,
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = sec.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = SarthiColors.Navy,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!sec.heading.isNullOrBlank()) {
+                                    Text(
+                                        text = sec.heading,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Switch(
                                 checked = sec.enabled,
                                 onCheckedChange = { enabled -> updateSection(sec.id) { it.copy(enabled = enabled) } },
                             )
+                        }
+
+                        // Row 2: Clean action bar so title never wraps mid-word on narrow phones
+                        HorizontalDivider(color = SarthiColors.Border.copy(alpha = 0.7f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = { moveSection(idx, -1) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ArrowUpward,
+                                        contentDescription = "Move section up",
+                                        tint = if (idx > 0) SarthiColors.Navy else SarthiColors.InkSubtle.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { moveSection(idx, 1) },
+                                    enabled = idx < orderedSections.lastIndex,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ArrowDownward,
+                                        contentDescription = "Move section down",
+                                        tint = if (idx < orderedSections.lastIndex) SarthiColors.Navy else SarthiColors.InkSubtle.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = { expandedSectionId = if (isExpanded) null else sec.id },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = SarthiColors.Navy,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    if (isExpanded) "Close" else "Edit",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = SarthiColors.Navy,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
 
                         if (isExpanded) {

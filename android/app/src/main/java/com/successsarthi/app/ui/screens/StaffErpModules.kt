@@ -558,24 +558,21 @@ fun AcademicsModule(
                         options = DEFAULT_EXAMS.map { it to it },
                         onSelect = { examName = it },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SarthiDropdown(
                             label = if (sectionsEnabled) "Class & Section" else "Class",
                             selectedValue = marksClassKey,
-                            options = allowedClassPairs.map { pair ->
-                                val ct = snapshot.classes.firstOrNull { formatClassLabel(it.name, it.section, sectionsEnabled) == pair }?.teacherName
-                                pair to if (!ct.isNullOrBlank()) "$pair · $ct" else pair
-                            },
+                            options = allowedClassPairs.map { pair -> pair to pair },
                             onSelect = { marksClassKey = it },
-                            modifier = Modifier.weight(1.2f),
+                            modifier = Modifier.weight(1f),
                         )
                         OutlinedTextField(
                             value = maxScoreText,
                             onValueChange = { maxScoreText = it },
-                            label = { Text("Max Marks") },
+                            label = { Text("Max Marks", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(0.6f),
+                            modifier = Modifier.width(104.dp),
                         )
                     }
                     SarthiDropdown(
@@ -1388,40 +1385,22 @@ fun CloudScopeSettingsModule(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("School Identity, Website & Topper Banner", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, SarthiColors.Border),
-                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
-                    ) {
-                        SmartSchoolImage(
-                            url = schoolLogoUrl,
-                            contentDescription = "School logo preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.size(52.dp),
-                        ) {
-                            androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                                Text("Logo", style = MaterialTheme.typography.labelSmall, color = SarthiColors.InkSubtle)
-                            }
-                        }
-                    }
-                    UnifiedFileUploaderBar(
-                        label = "School Logo",
-                        folder = "banners",
-                        allowDocuments = false,
-                        allowCrop = true,
-                        defaultAspectRatio = 1f,
-                        currentUrl = schoolLogoUrl.takeIf { it.isNotBlank() },
-                        currentName = if (schoolLogoUrl.isNotBlank()) "Current School Logo" else null,
-                        onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
-                            vm?.uploadMediaToR2("banners", fileName, contentType, bytes, width, height, magicHex)
-                                ?: Result.failure(IllegalStateException("Upload service unavailable."))
-                        },
-                        onUploaded = { res -> schoolLogoUrl = res.url },
-                        onRemove = { schoolLogoUrl = "" },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                UnifiedFileUploaderBar(
+                    label = "School Logo",
+                    folder = "banners",
+                    allowDocuments = false,
+                    allowCrop = true,
+                    defaultAspectRatio = 1f,
+                    currentUrl = schoolLogoUrl.takeIf { it.isNotBlank() },
+                    currentName = if (schoolLogoUrl.isNotBlank()) "Current School Logo" else null,
+                    onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                        vm?.uploadMediaToR2("banners", fileName, contentType, bytes, width, height, magicHex)
+                            ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                    },
+                    onUploaded = { res -> schoolLogoUrl = res.url },
+                    onRemove = { schoolLogoUrl = "" },
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 OutlinedTextField(value = schoolName, onValueChange = { schoolName = it }, label = { Text("School Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = academicSession, onValueChange = { academicSession = it }, label = { Text("Session") }, singleLine = true, modifier = Modifier.weight(1f))

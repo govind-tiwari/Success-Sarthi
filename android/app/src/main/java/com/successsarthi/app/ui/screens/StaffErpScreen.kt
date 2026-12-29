@@ -324,27 +324,27 @@ fun StaffErpScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = SarthiColors.SurfaceWhite,
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
+                                color = Color.Transparent,
+                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)),
                             ) {
                                 SmartSchoolImage(
                                     url = activeLogoUrl,
                                     contentDescription = activeSchoolName,
-                                    contentScale = ContentScale.Fit,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    BrandCrest(sizeDp = 34)
+                                    BrandCrest(sizeDp = 36)
                                 }
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
                                         text = activeSchoolName,
-                                        style = MaterialTheme.typography.headlineSmall,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = SarthiColors.Navy,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
