@@ -153,12 +153,16 @@ fun PublicHomeScreen(
     }
 
     val visibleItems = remember(state.publicContent) {
-        state.publicContent.filter { it.visible }.sortedBy { it.sortOrder }
+        state.publicContent
+            .filter { it.visible }
+            .sortedWith(compareBy<PublicContentItem>({ it.sortOrder }, { it.id }))
     }
     val heroItem = visibleItems.firstOrNull { it.section == "banner" }
     val catalogItems = visibleItems.filter { it.section == "catalog" }
     val galleryItems = remember(state.publicGallery, visibleItems) {
-        val explicit = state.publicGallery.filter { it.visible && it.consentVerified != false }
+        val explicit = state.publicGallery
+            .filter { it.visible && it.consentVerified != false }
+            .sortedWith(compareBy<PublicContentItem>({ it.sortOrder }, { it.id }))
         if (explicit.isNotEmpty()) explicit
         else visibleItems.filter { it.section == "gallery" && it.consentVerified != false }
     }
