@@ -1,7 +1,6 @@
 'use client';
 
 import type { AppUser, UserActivityInput } from '@/lib/backend/types';
-import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
 
 /**
  * Mirrors authenticated user profiles and activity events to the active main DB
@@ -19,6 +18,7 @@ export async function syncUserProfileWithMeta(
   isProtectedAdmin?: boolean;
 }> {
   try {
+    const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/sync/user-event', {
       method: 'POST',
@@ -71,6 +71,7 @@ export async function mirrorActivityToServer(
   activity: UserActivityInput
 ): Promise<string[]> {
   try {
+    const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/sync/user-event', {
       method: 'POST',

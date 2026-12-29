@@ -246,14 +246,19 @@ class DeveloperRepository(
         status: String = "open",
         severity: String = "",
         env: String = "",
+        limit: Int = 25,
+        offset: Int = 0,
     ): DevErrorsResponse = mapStepUpError {
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
         val query = buildList {
             if (status.isNotBlank()) add("status=${enc(status)}")
             if (severity.isNotBlank()) add("severity=${enc(severity)}")
             if (env.isNotBlank()) add("env=${enc(env)}")
+            add("limit=$safeLimit")
+            add("offset=$safeOffset")
         }.joinToString("&")
-        val path = if (query.isEmpty()) "/api/developer/errors" else "/api/developer/errors?$query"
-        val raw = apiClient.get(path, bearerToken = bearerToken)
+        val raw = apiClient.get("/api/developer/errors?$query", bearerToken = bearerToken)
         json.decodeFromString(DevErrorsResponse.serializer(), raw)
     }
 
@@ -299,13 +304,18 @@ class DeveloperRepository(
         bearerToken: String,
         env: String = "",
         outcome: String = "",
+        limit: Int = 25,
+        offset: Int = 0,
     ): DevAuditResponse = mapStepUpError {
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
         val query = buildList {
             if (env.isNotBlank()) add("env=${enc(env)}")
             if (outcome.isNotBlank()) add("outcome=${enc(outcome)}")
+            add("limit=$safeLimit")
+            add("offset=$safeOffset")
         }.joinToString("&")
-        val path = if (query.isEmpty()) "/api/developer/audit" else "/api/developer/audit?$query"
-        val raw = apiClient.get(path, bearerToken = bearerToken)
+        val raw = apiClient.get("/api/developer/audit?$query", bearerToken = bearerToken)
         json.decodeFromString(DevAuditResponse.serializer(), raw)
     }
 
@@ -340,13 +350,17 @@ class DeveloperRepository(
     suspend fun searchPickerUsers(
         bearerToken: String,
         query: String,
+        limit: Int = 25,
+        offset: Int = 0,
     ): SuperAdminUsersResponse = mapStepUpError {
-        val path = if (query.isBlank()) {
-            "/api/super-admin/users"
-        } else {
-            "/api/super-admin/users?q=${enc(query.trim())}"
-        }
-        val raw = apiClient.get(path, bearerToken = bearerToken)
+        val safeLimit = limit.coerceIn(1, 100)
+        val safeOffset = offset.coerceAtLeast(0)
+        val params = buildList {
+            if (query.isNotBlank()) add("q=${enc(query.trim())}")
+            add("limit=$safeLimit")
+            add("offset=$safeOffset")
+        }.joinToString("&")
+        val raw = apiClient.get("/api/super-admin/users?$params", bearerToken = bearerToken)
         json.decodeFromString(SuperAdminUsersResponse.serializer(), raw)
     }
 

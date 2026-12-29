@@ -1,8 +1,6 @@
 'use client';
 
-import { getApp, getApps, initializeApp } from 'firebase/app';
 import firebaseConfig from '../../../firebase-applet-config.json';
-import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
 
 const TOKEN_STORAGE_KEY = 'ss_fcm_web_token';
 const DEVICE_ID_STORAGE_KEY = 'ss_web_device_id';
@@ -65,6 +63,7 @@ async function buildNotificationHeaders(authMode: 'staff' | 'student'): Promise<
   if (authMode === 'student') {
     return { 'Content-Type': 'application/json' };
   }
+  const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
   return getFirebaseAuthHeaders();
 }
 
@@ -152,7 +151,8 @@ function getFcmFirebaseConfig() {
   return { isDedicated: false as const, config: firebaseConfig };
 }
 
-function getOrInitFirebaseWebApp() {
+async function getOrInitFirebaseWebApp() {
+  const { getApp, getApps, initializeApp } = await import('firebase/app');
   const { isDedicated, config } = getFcmFirebaseConfig();
   if (isDedicated) {
     const existing = getApps().find((app) => app.name === FCM_APP_NAME);
@@ -199,7 +199,7 @@ export async function ensureWebFcmRegistered(options: {
     const supported = await isSupported();
     if (!supported) return { ok: false, status: 'unsupported' };
 
-    const messaging = getMessaging(getOrInitFirebaseWebApp());
+    const messaging = getMessaging(await getOrInitFirebaseWebApp());
     const token = await getToken(messaging, {
       vapidKey,
       serviceWorkerRegistration: swReg,
@@ -269,7 +269,7 @@ export function subscribeForegroundWebPush(
     import('firebase/messaging')
       .then(async ({ getMessaging, isSupported, onMessage }) => {
         if (cancelled || !(await isSupported())) return;
-        const messaging = getMessaging(getOrInitFirebaseWebApp());
+        const messaging = getMessaging(await getOrInitFirebaseWebApp());
         if (cancelled) return;
         unsubFcm = onMessage(messaging, (payload) => {
           onEvent({

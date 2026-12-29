@@ -7,15 +7,21 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   Database,
   Download,
+  ExternalLink,
   Eye,
+  Gauge,
   GitBranch,
+  Globe,
   KeyRound,
   Layers,
   Loader2,
   Lock,
+  LogOut,
   Play,
   Plus,
   RefreshCw,
@@ -43,7 +49,38 @@ type DevTab =
   | 'environments'
   | 'errors'
   | 'impersonate'
-  | 'audit';
+  | 'audit'
+  | 'performance';
+
+interface PageInfo {
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset: number | null;
+}
+
+const DEFAULT_PAGE: PageInfo = {
+  limit: 25,
+  offset: 0,
+  hasMore: false,
+  nextOffset: null,
+};
+
+interface ApiLatencyEntry {
+  id: number;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
+  ok: boolean;
+  at: string;
+}
+
+interface DbHealthSnapshot {
+  rttMs: number;
+  checkedAt: string;
+  raw: Record<string, unknown>;
+}
 
 type ConfigEnv = 'uat' | 'production' | 'shared';
 type IntegrationKey = 'supabase' | 'r2' | 'fcm' | 'resend' | 'gemini' | 'vercel' | 'firebase';
@@ -150,8 +187,9 @@ interface DbSchemaResponse {
 
 interface DbRecordsResponse {
   rows: Record<string, unknown>[];
-  total: number;
+  primaryKeys: string[];
   allowWrite?: boolean;
+  page: PageInfo;
 }
 
 interface DbOrphanCheck {
@@ -264,6 +302,13 @@ export interface DeveloperControlPlaneProps {
   onStartImpersonation: (target: ImpersonationTarget, reason: string) => Promise<void>;
   onExitImpersonation: () => Promise<void>;
   onSwitchSchool?: (schoolId: string) => void;
+  onBackToWebsite?: () => void;
+  onSignOut?: () => void;
+  user?: {
+    displayName?: string | null;
+    email?: string | null;
+    photoURL?: string | null;
+  } | null;
 }
 
 const INTEGRATIONS: { key: IntegrationKey; label: string }[] = [
@@ -276,15 +321,144 @@ const INTEGRATIONS: { key: IntegrationKey; label: string }[] = [
   { key: 'vercel', label: 'Vercel API' },
 ];
 
-const DEV_TABS: { key: DevTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: 'health', label: 'Health', icon: Activity },
-  { key: 'config', label: 'Config', icon: KeyRound },
-  { key: 'database', label: 'Database', icon: Database },
-  { key: 'environments', label: 'Environments', icon: Layers },
-  { key: 'errors', label: 'Errors', icon: AlertOctagon },
-  { key: 'impersonate', label: 'Impersonate', icon: UserCheck },
-  { key: 'audit', label: 'Audit', icon: ScrollText },
+const DEV_TABS: { key: DevTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'health', label: 'Overview & Health', shortLabel: 'Health', icon: Activity },
+  { key: 'config', label: 'Config & Secrets', shortLabel: 'Config', icon: KeyRound },
+  { key: 'database', label: 'Database', shortLabel: 'Database', icon: Database },
+  { key: 'environments', label: 'Environments & Deploys', shortLabel: 'Envs', icon: Layers },
+  { key: 'errors', label: 'Errors', shortLabel: 'Errors', icon: AlertOctagon },
+  { key: 'impersonate', label: 'Impersonate & Users', shortLabel: 'Users', icon: UserCheck },
+  { key: 'audit', label: 'Audit & Logs', shortLabel: 'Audit', icon: ScrollText },
+  { key: 'performance', label: 'Performance & Diagnostics', shortLabel: 'Perf', icon: Gauge },
 ];
+
+const PAGE_SIZE_OPTIONS = [15, 25, 50] as const;
+
+function normalizePageInfo(raw: unknown, fallbackLimit: number, fallbackOffset: number, rowCount: number): PageInfo {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Partial<PageInfo>;
+    const limit = typeof obj.limit === 'number' && obj.limit > 0 ? obj.limit : fallbackLimit;
+    const offset = typeof obj.offset === 'number' && obj.offset >= 0 ? obj.offset : fallbackOffset;
+    const hasMore = Boolean(obj.hasMore);
+    const nextOffset =
+      typeof obj.nextOffset === 'number'
+        ? obj.nextOffset
+        : hasMore
+          ? offset + limit
+          : null;
+    return { limit, offset, hasMore, nextOffset };
+  }
+  return {
+    limit: fallbackLimit,
+    offset: fallbackOffset,
+    hasMore: rowCount >= fallbackLimit,
+    nextOffset: rowCount >= fallbackLimit ? fallbackOffset + fallbackLimit : null,
+  };
+}
+
+function extractRowPk(row: Record<string, unknown>, pkCols: string[]): Record<string, unknown> {
+  const cols = pkCols.length > 0 ? pkCols : ['id'];
+  const pk: Record<string, unknown> = {};
+  for (const col of cols) {
+    if (row[col] !== undefined) {
+      pk[col] = row[col];
+    }
+  }
+  if (Object.keys(pk).length === 0) {
+    if (row.id !== undefined) pk.id = row.id;
+    else if (row.user_id !== undefined) pk.user_id = row.user_id;
+    else if (row.key !== undefined) pk.key = row.key;
+  }
+  return pk;
+}
+
+function formatPkSummary(pk: Record<string, unknown>): string {
+  const entries = Object.entries(pk);
+  if (entries.length === 0) return '—';
+  if (entries.length === 1) return `${entries[0][0]}=${String(entries[0][1])}`;
+  return entries.map(([k, v]) => `${k}=${String(v)}`).join(' · ');
+}
+
+function computePercentile(values: number[], percentile: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((percentile / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+interface PaginationBarProps {
+  page: PageInfo;
+  rowCount: number;
+  loading?: boolean;
+  label?: string;
+  onLimitChange: (nextLimit: number) => void;
+  onPrev: () => void;
+  onNext: () => void;
+}
+
+const PaginationBar: React.FC<PaginationBarProps> = ({
+  page,
+  rowCount,
+  loading = false,
+  label = 'rows',
+  onLimitChange,
+  onPrev,
+  onNext,
+}) => {
+  const selectId = useId();
+  const start = rowCount === 0 ? 0 : page.offset + 1;
+  const end = rowCount === 0 ? 0 : page.offset + rowCount;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-mono text-[11px] tabular-nums text-slate-600">
+          {rowCount === 0
+            ? `No ${label} on this page`
+            : `Showing ${start}–${end} ${label}${page.hasMore ? ' (more available)' : ''}`}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <label htmlFor={selectId} className="text-[11px] text-slate-500">
+            Per page
+          </label>
+          <select
+            id={selectId}
+            value={page.limit}
+            disabled={loading}
+            onChange={(e) => onLimitChange(Number(e.target.value))}
+            className="rounded border border-slate-300 bg-white px-2 py-1 font-mono text-[11px] text-slate-800 disabled:opacity-60"
+          >
+            {PAGE_SIZE_OPTIONS.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={loading || page.offset <= 0}
+          onClick={onPrev}
+          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          Previous
+        </button>
+        <button
+          type="button"
+          disabled={loading || !page.hasMore}
+          onClick={onNext}
+          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+        >
+          Next
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 function formatDateTime(raw?: string | null): string {
   if (!raw) return '—';
@@ -403,11 +577,21 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   activeImpersonation,
   onStartImpersonation,
   onExitImpersonation,
+  onBackToWebsite,
+  onSignOut,
+  user,
 }) => {
   const uid = useId();
+  const operatorEmail = currentUserEmail || user?.email || null;
   const [activeTab, setActiveTab] = useState<DevTab>('health');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Real session API latency recorder (in-memory only)
+  const latencySeqRef = useRef(0);
+  const [apiLatencies, setApiLatencies] = useState<ApiLatencyEntry[]>([]);
+  const [dbPingSnapshot, setDbPingSnapshot] = useState<DbHealthSnapshot | null>(null);
+  const [dbPingBusy, setDbPingBusy] = useState(false);
 
   // Step-Up Auth (React state / memory ONLY — never localStorage/sessionStorage!)
   const [stepUp, setStepUp] = useState<StepUpState | null>(null);
@@ -452,21 +636,28 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   const [dbSchemaLoading, setDbSchemaLoading] = useState(false);
   const [dbRecords, setDbRecords] = useState<DbRecordsResponse>({
     rows: [],
-    total: 0,
+    primaryKeys: ['id'],
     allowWrite: true,
+    page: DEFAULT_PAGE,
   });
   const [dbRecordsLoading, setDbRecordsLoading] = useState(false);
   const [dbSearch, setDbSearch] = useState('');
+  const [dbLimit, setDbLimit] = useState(25);
+  const [dbOffset, setDbOffset] = useState(0);
   const [dbOrphans, setDbOrphans] = useState<DbOrphanCheck[] | null>(null);
   const [dbMigrations, setDbMigrations] = useState<DbMigration[] | null>(null);
   const [dbChecksLoading, setDbChecksLoading] = useState(false);
   const [dbBackupBusy, setDbBackupBusy] = useState(false);
   const [dbRecordModalOpen, setDbRecordModalOpen] = useState(false);
   const [dbRecordMode, setDbRecordMode] = useState<'insert' | 'update'>('insert');
-  const [dbRecordId, setDbRecordId] = useState('');
+  const [dbRecordPk, setDbRecordPk] = useState<Record<string, unknown>>({});
   const [dbRecordJson, setDbRecordJson] = useState('{}');
   const [dbRecordBusy, setDbRecordBusy] = useState(false);
-  const [dbDeleteTarget, setDbDeleteTarget] = useState<{ table: string; id: string } | null>(null);
+  const [dbDeleteTarget, setDbDeleteTarget] = useState<{
+    table: string;
+    pk: Record<string, unknown>;
+    label: string;
+  } | null>(null);
   const [dbSql, setDbSql] = useState('SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = \'public\' ORDER BY table_name LIMIT 50');
   const [dbQueryResult, setDbQueryResult] = useState<DbQueryResponse | null>(null);
   const [dbQueryLoading, setDbQueryLoading] = useState(false);
@@ -481,17 +672,26 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   const [errStatusFilter, setErrStatusFilter] = useState<'open' | 'resolved' | 'ignored' | 'all'>('open');
   const [errSeverityFilter, setErrSeverityFilter] = useState('');
   const [errEnvFilter, setErrEnvFilter] = useState('');
+  const [errSearchFilter, setErrSearchFilter] = useState('');
+  const [errLimit, setErrLimit] = useState(25);
+  const [errOffset, setErrOffset] = useState(0);
+  const [errPage, setErrPage] = useState<PageInfo>(DEFAULT_PAGE);
   const [selectedError, setSelectedError] = useState<DevErrorEntry | null>(null);
   const [testErrorBusy, setTestErrorBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Impersonate tab
   const [impSearch, setImpSearch] = useState('');
+  const [impDebouncedSearch, setImpDebouncedSearch] = useState('');
+  const [impLimit, setImpLimit] = useState(25);
+  const [impOffset, setImpOffset] = useState(0);
+  const [impPage, setImpPage] = useState<PageInfo>(DEFAULT_PAGE);
   const [impUsers, setImpUsers] = useState<PickerUserItem[]>([]);
   const [impStudents, setImpStudents] = useState<PickerStudentItem[]>([]);
   const [impSessions, setImpSessions] = useState<ImpersonationSessionRecord[]>([]);
   const [impShowEnded, setImpShowEnded] = useState(false);
   const [impLoading, setImpLoading] = useState(false);
+  const [impSessionsLoading, setImpSessionsLoading] = useState(false);
   const [impTarget, setImpTarget] = useState<ImpersonationTarget | null>(null);
   const [impReason, setImpReason] = useState('');
   const [impBusy, setImpBusy] = useState(false);
@@ -502,6 +702,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   const [auditEnvFilter, setAuditEnvFilter] = useState('');
   const [auditOutcomeFilter, setAuditOutcomeFilter] = useState('');
   const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditSearchFilter, setAuditSearchFilter] = useState('');
+  const [auditLimit, setAuditLimit] = useState(25);
+  const [auditOffset, setAuditOffset] = useState(0);
+  const [auditPage, setAuditPage] = useState<PageInfo>(DEFAULT_PAGE);
   const [selectedAudit, setSelectedAudit] = useState<AuditLogEntry | null>(null);
 
   const isStepUpValid = useMemo(() => {
@@ -542,11 +746,28 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
         ...baseHeaders,
         ...((init.headers as Record<string, string> | undefined) ?? {}),
       };
+      const method = (init.method || 'GET').toUpperCase();
+      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const res = await fetch(input, {
         ...init,
         headers: mergedHeaders,
         cache: 'no-store',
       });
+      const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const durationMs = Math.max(0, Math.round(endMs - startMs));
+      const cleanPath = input.split('?')[0];
+      latencySeqRef.current += 1;
+      const entry: ApiLatencyEntry = {
+        id: latencySeqRef.current,
+        method,
+        path: cleanPath,
+        status: res.status,
+        durationMs,
+        ok: res.ok,
+        at: new Date().toISOString(),
+      };
+      setApiLatencies((prev) => [entry, ...prev].slice(0, 50));
+
       if (res.status === 428) {
         if (onRetryAfterStepUp) {
           pendingRetryRef.current = onRetryAfterStepUp;
@@ -559,6 +780,32 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     },
     [buildHeaders, health?.mfaConfigured]
   );
+
+  const runDbPing = useCallback(async () => {
+    setDbPingBusy(true);
+    setErrorMsg(null);
+    try {
+      const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const res = await devFetch('/api/developer/database?action=health');
+      const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.error === 'string' ? data.error : `DB health ping failed (${res.status}).`
+        );
+      }
+      setDbPingSnapshot({
+        rttMs: Math.max(0, Math.round(endMs - startMs)),
+        checkedAt: new Date().toISOString(),
+        raw: data ?? {},
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Database ping failed.');
+    } finally {
+      setDbPingBusy(false);
+    }
+  }, [devFetch]);
 
   const openStepUpDialog = () => {
     pendingRetryRef.current = null;
@@ -713,7 +960,12 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   );
 
   const loadDbRecords = useCallback(
-    async (table: string, search = dbSearch) => {
+    async (
+      table: string,
+      search = dbSearch,
+      limit = dbLimit,
+      offset = dbOffset
+    ) => {
       if (!table) return;
       setDbRecordsLoading(true);
       setErrorMsg(null);
@@ -721,19 +973,34 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
         const params = new URLSearchParams({
           action: 'records',
           table,
-          limit: '50',
+          limit: String(limit),
+          offset: String(offset),
         });
         if (search.trim()) params.set('search', search.trim());
         const res = await devFetch(`/api/developer/database?${params.toString()}`);
         if (res.status === 428) return;
-        const data = (await res.json().catch(() => null)) as (DbRecordsResponse & { error?: string }) | null;
+        const data = (await res.json().catch(() => null)) as {
+          rows?: Record<string, unknown>[];
+          primaryKey?: string[];
+          primaryKeys?: string[];
+          allowWrite?: boolean;
+          page?: PageInfo;
+          error?: string;
+        } | null;
         if (!res.ok || !data) {
           throw new Error(data?.error || `Failed to load records (${res.status}).`);
         }
+        const rows = Array.isArray(data.rows) ? data.rows : [];
+        const pkCols = Array.isArray(data.primaryKey)
+          ? data.primaryKey
+          : Array.isArray(data.primaryKeys)
+            ? data.primaryKeys
+            : ['id'];
         setDbRecords({
-          rows: Array.isArray(data.rows) ? data.rows : [],
-          total: Number(data.total ?? 0),
+          rows,
+          primaryKeys: pkCols,
           allowWrite: data.allowWrite !== false,
+          page: normalizePageInfo(data.page, limit, offset, rows.length),
         });
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to load table records.');
@@ -741,7 +1008,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
         setDbRecordsLoading(false);
       }
     },
-    [dbSearch, devFetch]
+    [dbLimit, dbOffset, dbSearch, devFetch]
   );
 
   const loadDbChecks = useCallback(async () => {
@@ -794,94 +1061,144 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     }
   }, [devFetch]);
 
-  const loadErrors = useCallback(async () => {
-    setErrorsLoading(true);
-    setErrorMsg(null);
-    try {
-      const params = new URLSearchParams();
-      if (errStatusFilter !== 'all') params.set('status', errStatusFilter);
-      if (errSeverityFilter) params.set('severity', errSeverityFilter);
-      if (errEnvFilter) params.set('env', errEnvFilter);
-      const res = await devFetch(`/api/developer/errors?${params.toString()}`);
-      if (res.status === 428) return;
-      const data = (await res.json().catch(() => null)) as {
-        errors?: DevErrorEntry[];
-        error?: string;
-      } | null;
-      if (!res.ok || !data) {
-        throw new Error(data?.error || `Failed to load errors (${res.status}).`);
+  const loadErrors = useCallback(
+    async (limit = errLimit, offset = errOffset, search = errSearchFilter) => {
+      setErrorsLoading(true);
+      setErrorMsg(null);
+      try {
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
+        if (errStatusFilter !== 'all') params.set('status', errStatusFilter);
+        if (errSeverityFilter) params.set('severity', errSeverityFilter);
+        if (errEnvFilter) params.set('env', errEnvFilter);
+        if (search.trim()) params.set('search', search.trim());
+        const res = await devFetch(`/api/developer/errors?${params.toString()}`);
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as {
+          errors?: DevErrorEntry[];
+          page?: PageInfo;
+          error?: string;
+        } | null;
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Failed to load errors (${res.status}).`);
+        }
+        const list = Array.isArray(data.errors) ? data.errors : [];
+        setErrors(list);
+        setErrPage(normalizePageInfo(data.page, limit, offset, list.length));
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load error inbox.');
+      } finally {
+        setErrorsLoading(false);
       }
-      setErrors(Array.isArray(data.errors) ? data.errors : []);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load error inbox.');
-    } finally {
-      setErrorsLoading(false);
-    }
-  }, [devFetch, errEnvFilter, errSeverityFilter, errStatusFilter]);
+    },
+    [devFetch, errEnvFilter, errLimit, errOffset, errSearchFilter, errSeverityFilter, errStatusFilter]
+  );
 
-  const loadImpersonation = useCallback(
-    async (query = impSearch) => {
+  const loadImpersonationUsers = useCallback(
+    async (query = impDebouncedSearch, limit = impLimit, offset = impOffset) => {
       setImpLoading(true);
       setErrorMsg(null);
       try {
-        const params = new URLSearchParams();
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
         if (query.trim()) params.set('q', query.trim());
-        const [usersRes, sessRes] = await Promise.all([
-          devFetch(`/api/super-admin/users?${params.toString()}`),
-          devFetch('/api/super-admin/impersonate'),
-        ]);
-        if (usersRes.status === 428 || sessRes.status === 428) return;
+        const usersRes = await devFetch(`/api/super-admin/users?${params.toString()}`);
+        if (usersRes.status === 428) return;
         const usersData = (await usersRes.json().catch(() => null)) as {
           users?: PickerUserItem[];
           students?: PickerStudentItem[];
-          error?: string;
-        } | null;
-        const sessData = (await sessRes.json().catch(() => null)) as {
-          sessions?: ImpersonationSessionRecord[];
+          page?: PageInfo;
           error?: string;
         } | null;
         if (!usersRes.ok) {
           throw new Error(usersData?.error || `Failed to search users (${usersRes.status}).`);
         }
-        if (!sessRes.ok) {
-          throw new Error(sessData?.error || `Failed to load impersonation sessions (${sessRes.status}).`);
-        }
-        setImpUsers(Array.isArray(usersData?.users) ? usersData.users : []);
-        setImpStudents(Array.isArray(usersData?.students) ? usersData.students : []);
-        setImpSessions(Array.isArray(sessData?.sessions) ? sessData.sessions : []);
+        const uList = Array.isArray(usersData?.users) ? usersData.users : [];
+        const sList = Array.isArray(usersData?.students) ? usersData.students : [];
+        setImpUsers(uList);
+        setImpStudents(sList);
+        setImpPage(normalizePageInfo(usersData?.page, limit, offset, Math.max(uList.length, sList.length)));
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to load impersonation data.');
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load user directory.');
       } finally {
         setImpLoading(false);
       }
     },
-    [devFetch, impSearch]
+    [devFetch, impDebouncedSearch, impLimit, impOffset]
   );
 
-  const loadAudit = useCallback(async () => {
-    setAuditLoading(true);
-    setErrorMsg(null);
+  const loadImpersonationSessions = useCallback(async () => {
+    setImpSessionsLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (auditEnvFilter) params.set('env', auditEnvFilter);
-      if (auditOutcomeFilter) params.set('outcome', auditOutcomeFilter);
-      if (auditActionFilter.trim()) params.set('action', auditActionFilter.trim());
-      const res = await devFetch(`/api/developer/audit?${params.toString()}`);
-      if (res.status === 428) return;
-      const data = (await res.json().catch(() => null)) as {
-        logs?: AuditLogEntry[];
+      const sessRes = await devFetch('/api/super-admin/impersonate?limit=20&offset=0');
+      if (sessRes.status === 428) return;
+      const sessData = (await sessRes.json().catch(() => null)) as {
+        sessions?: ImpersonationSessionRecord[];
         error?: string;
       } | null;
-      if (!res.ok || !data) {
-        throw new Error(data?.error || `Failed to load audit log (${res.status}).`);
+      if (!sessRes.ok) {
+        throw new Error(sessData?.error || `Failed to load impersonation sessions (${sessRes.status}).`);
       }
-      setAuditLogs(Array.isArray(data.logs) ? data.logs : []);
+      setImpSessions(Array.isArray(sessData?.sessions) ? sessData.sessions : []);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load developer audit log.');
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load impersonation sessions.');
     } finally {
-      setAuditLoading(false);
+      setImpSessionsLoading(false);
     }
-  }, [auditActionFilter, auditEnvFilter, auditOutcomeFilter, devFetch]);
+  }, [devFetch]);
+
+  const loadAudit = useCallback(
+    async (
+      limit = auditLimit,
+      offset = auditOffset,
+      action = auditActionFilter,
+      search = auditSearchFilter
+    ) => {
+      setAuditLoading(true);
+      setErrorMsg(null);
+      try {
+        const params = new URLSearchParams({
+          limit: String(limit),
+          offset: String(offset),
+        });
+        if (auditEnvFilter) params.set('env', auditEnvFilter);
+        if (auditOutcomeFilter) params.set('outcome', auditOutcomeFilter);
+        if (action.trim()) params.set('action', action.trim());
+        if (search.trim()) params.set('search', search.trim());
+        const res = await devFetch(`/api/developer/audit?${params.toString()}`);
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as {
+          logs?: AuditLogEntry[];
+          page?: PageInfo;
+          error?: string;
+        } | null;
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Failed to load audit log (${res.status}).`);
+        }
+        const list = Array.isArray(data.logs) ? data.logs : [];
+        setAuditLogs(list);
+        setAuditPage(normalizePageInfo(data.page, limit, offset, list.length));
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load developer audit log.');
+      } finally {
+        setAuditLoading(false);
+      }
+    },
+    [auditActionFilter, auditEnvFilter, auditLimit, auditOffset, auditOutcomeFilter, auditSearchFilter, devFetch]
+  );
+
+  // Debounce Impersonation user picker search (300ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setImpDebouncedSearch(impSearch);
+      setImpOffset(0);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [impSearch]);
 
   // Initial and tab-switch loads
   useEffect(() => {
@@ -894,9 +1211,17 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     else if (activeTab === 'config') void loadConfig(configEnv);
     else if (activeTab === 'database') void loadDbTables();
     else if (activeTab === 'environments') void loadEnvironments();
-    else if (activeTab === 'errors') void loadErrors();
-    else if (activeTab === 'impersonate') void loadImpersonation(impSearch);
-    else if (activeTab === 'audit') void loadAudit();
+    else if (activeTab === 'errors') void loadErrors(errLimit, errOffset, errSearchFilter);
+    else if (activeTab === 'impersonate') {
+      void Promise.all([
+        loadImpersonationUsers(impDebouncedSearch, impLimit, impOffset),
+        loadImpersonationSessions(),
+      ]);
+    } else if (activeTab === 'audit') {
+      void loadAudit(auditLimit, auditOffset, auditActionFilter, auditSearchFilter);
+    } else if (activeTab === 'performance' && !dbPingSnapshot) {
+      void runDbPing();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
@@ -909,11 +1234,11 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     if (activeTab === 'database' && selectedTable) {
       void loadDbSchema(selectedTable);
       if (dbSubTab === 'records') {
-        void loadDbRecords(selectedTable, dbSearch);
+        void loadDbRecords(selectedTable, dbSearch, dbLimit, dbOffset);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, selectedTable, dbSubTab]);
+  }, [activeTab, selectedTable, dbSubTab, dbLimit, dbOffset]);
 
   useEffect(() => {
     if (activeTab === 'database' && dbSubTab === 'checks' && !dbOrphans && !dbMigrations) {
@@ -923,14 +1248,23 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
   }, [activeTab, dbSubTab]);
 
   useEffect(() => {
-    if (activeTab === 'errors') void loadErrors();
+    if (activeTab === 'errors') void loadErrors(errLimit, errOffset, errSearchFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [errStatusFilter, errSeverityFilter, errEnvFilter]);
+  }, [errStatusFilter, errSeverityFilter, errEnvFilter, errLimit, errOffset]);
 
   useEffect(() => {
-    if (activeTab === 'audit') void loadAudit();
+    if (activeTab === 'impersonate') {
+      void loadImpersonationUsers(impDebouncedSearch, impLimit, impOffset);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auditEnvFilter, auditOutcomeFilter]);
+  }, [impDebouncedSearch, impLimit, impOffset]);
+
+  useEffect(() => {
+    if (activeTab === 'audit') {
+      void loadAudit(auditLimit, auditOffset, auditActionFilter, auditSearchFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditEnvFilter, auditOutcomeFilter, auditLimit, auditOffset]);
 
   // --- Config Actions ---
 
@@ -1205,15 +1539,15 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
 
   const openInsertRecord = () => {
     setDbRecordMode('insert');
-    setDbRecordId('');
+    setDbRecordPk({});
     setDbRecordJson('{\n  \n}');
     setDbRecordModalOpen(true);
   };
 
   const openEditRecord = (row: Record<string, unknown>) => {
-    const idVal = row.id ?? row.user_id ?? row.key ?? '';
+    const pk = extractRowPk(row, dbRecords.primaryKeys);
     setDbRecordMode('update');
-    setDbRecordId(String(idVal));
+    setDbRecordPk(pk);
     setDbRecordJson(JSON.stringify(row, null, 2));
     setDbRecordModalOpen(true);
   };
@@ -1235,12 +1569,16 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     setDbRecordBusy(true);
     setErrorMsg(null);
     try {
+      const pkEntries = Object.entries(dbRecordPk);
+      const singleId = pkEntries.length === 1 ? pkEntries[0][1] : undefined;
       const res = await devFetch('/api/developer/database', {
         method: 'POST',
         body: JSON.stringify({
           action: dbRecordMode,
           table: selectedTable,
-          ...(dbRecordMode === 'update' ? { id: dbRecordId.trim() } : {}),
+          ...(dbRecordMode === 'update'
+            ? { pk: dbRecordPk, ...(singleId !== undefined ? { id: singleId } : {}) }
+            : {}),
           record: parsed,
         }),
       });
@@ -1249,7 +1587,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
       if (!res.ok) throw new Error(data?.error || `Record ${dbRecordMode} failed (${res.status}).`);
       setDbRecordModalOpen(false);
       setStatusMsg(`Record ${dbRecordMode === 'insert' ? 'inserted into' : 'updated in'} ${selectedTable}.`);
-      await loadDbRecords(selectedTable, dbSearch);
+      await loadDbRecords(selectedTable, dbSearch, dbLimit, dbOffset);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save database record.');
     } finally {
@@ -1262,20 +1600,23 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     setDbRecordBusy(true);
     setErrorMsg(null);
     try {
+      const pkEntries = Object.entries(dbDeleteTarget.pk);
+      const singleId = pkEntries.length === 1 ? pkEntries[0][1] : undefined;
       const res = await devFetch('/api/developer/database', {
         method: 'POST',
         body: JSON.stringify({
           action: 'delete',
           table: dbDeleteTarget.table,
-          id: dbDeleteTarget.id,
+          pk: dbDeleteTarget.pk,
+          ...(singleId !== undefined ? { id: singleId } : {}),
         }),
       });
       if (res.status === 428) return;
       const data = (await res.json().catch(() => null)) as { error?: string } | null;
       if (!res.ok) throw new Error(data?.error || `Delete failed (${res.status}).`);
-      setStatusMsg(`Deleted record ${dbDeleteTarget.id} from ${dbDeleteTarget.table}.`);
+      setStatusMsg(`Deleted record ${dbDeleteTarget.label} from ${dbDeleteTarget.table}.`);
       setDbDeleteTarget(null);
-      await loadDbRecords(dbDeleteTarget.table, dbSearch);
+      await loadDbRecords(dbDeleteTarget.table, dbSearch, dbLimit, dbOffset);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to delete record.');
     } finally {
@@ -1394,7 +1735,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
         }
       }
       setStatusMsg(`Revoked impersonation session ${sessionId}.`);
-      await loadImpersonation(impSearch);
+      await loadImpersonationSessions();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to revoke session.');
     } finally {
@@ -1434,17 +1775,47 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
     return impSessions.filter((s) => s.status === 'active');
   }, [impSessions, impShowEnded]);
 
+  const perfSummary = useMemo(() => {
+    const durations = apiLatencies.map((a) => a.durationMs);
+    const total = apiLatencies.length;
+    const avgMs = total > 0 ? Math.round(durations.reduce((s, v) => s + v, 0) / total) : null;
+    const p95Ms = computePercentile(durations, 95);
+    const slowest = apiLatencies.reduce<ApiLatencyEntry | null>(
+      (best, item) => (!best || item.durationMs > best.durationMs ? item : best),
+      null
+    );
+    const non428 = apiLatencies.filter((a) => a.status !== 428);
+    const errorCount = non428.filter((a) => !a.ok).length;
+    const errorRatePct = non428.length > 0 ? Math.round((errorCount / non428.length) * 100) : 0;
+    return { total, avgMs, p95Ms, slowest, errorCount, errorRatePct };
+  }, [apiLatencies]);
+
+  const navTimings = useMemo(() => {
+    if (typeof window === 'undefined' || typeof performance === 'undefined') return null;
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    const mem = (performance as Performance & { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+    if (!nav && !mem) return null;
+    return {
+      ttfbMs: nav ? Math.max(0, Math.round(nav.responseStart - nav.requestStart)) : null,
+      domInteractiveMs: nav ? Math.max(0, Math.round(nav.domInteractive)) : null,
+      domContentLoadedMs: nav ? Math.max(0, Math.round(nav.domContentLoadedEventEnd)) : null,
+      loadCompleteMs: nav && nav.loadEventEnd > 0 ? Math.max(0, Math.round(nav.loadEventEnd)) : null,
+      usedHeapBytes: mem ? mem.usedJSHeapSize : null,
+      heapLimitBytes: mem ? mem.jsHeapSizeLimit : null,
+    };
+  }, [activeTab]);
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Control Plane Header */}
-      <header className="rounded-xl border border-slate-200 bg-white p-5">
+      <header className="rounded-xl border border-slate-200 bg-white px-5 py-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0F2942] text-white shrink-0">
                 <Terminal className="h-4 w-4" aria-hidden="true" />
               </div>
-              <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
+              <h1 className="font-display text-xl font-semibold text-[#0F2942] sm:text-2xl">
                 Developer Control Plane
               </h1>
               {health?.environment && (
@@ -1460,9 +1831,9 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 </span>
               )}
             </div>
-            <p className="mt-1.5 text-xs text-slate-600">
-              Engineering runtime diagnostics, encrypted config store, database inspector, error inbox, lean impersonation &amp; append-only audit log
-              {currentUserEmail ? ` · Operator: ${currentUserEmail}` : ''}
+            <p className="mt-1 text-xs text-slate-600">
+              Dedicated engineering plane: runtime health, encrypted config, database, deploys, errors, impersonation, audit &amp; diagnostics
+              {operatorEmail ? ` · Operator: ${operatorEmail}` : ''}
               {schoolId ? ` · Context: ${schoolId}` : ''}
             </p>
           </div>
@@ -1499,14 +1870,34 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 {health?.mfaConfigured ? 'Unlock MFA Step-Up' : 'Step-Up Verify'}
               </button>
             )}
+            {onBackToWebsite && (
+              <button
+                type="button"
+                onClick={onBackToWebsite}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                Website
+              </button>
+            )}
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                Sign Out
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Tab Navigation */}
+        {/* Mobile Horizontal Tabs */}
         <div
           role="tablist"
           aria-label="Developer control plane sections"
-          className="mt-5 flex gap-1 overflow-x-auto border-t border-slate-200 pt-3"
+          className="mt-4 flex gap-1 overflow-x-auto border-t border-slate-200 pt-3 lg:hidden"
         >
           {DEV_TABS.map((tab) => {
             const Icon = tab.icon;
@@ -1518,7 +1909,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 key={tab.key}
                 type="button"
                 role="tab"
-                id={`${uid}-tab-${tab.key}`}
+                id={`${uid}-mtab-${tab.key}`}
                 aria-selected={active}
                 aria-controls={`${uid}-panel-${tab.key}`}
                 onClick={() => setActiveTab(tab.key)}
@@ -1529,7 +1920,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                {tab.label}
+                {tab.shortLabel}
                 {criticalBadge && (
                   <span
                     className={`ml-0.5 rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold ${
@@ -1544,6 +1935,72 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
           })}
         </div>
       </header>
+
+      <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+        {/* Desktop Crisp Developer Sidebar */}
+        <aside className="hidden lg:block lg:w-60 shrink-0 rounded-xl border border-slate-200 bg-white p-2.5 sticky top-4">
+          <p className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Developer Sections
+          </p>
+          <nav role="tablist" aria-label="Developer control plane navigation" aria-orientation="vertical" className="space-y-1">
+            {DEV_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.key;
+              const criticalBadge =
+                tab.key === 'errors' && (health?.unresolvedCriticalErrors ?? 0) > 0;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  id={`${uid}-tab-${tab.key}`}
+                  aria-selected={active}
+                  aria-controls={`${uid}-panel-${tab.key}`}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#0F2942] text-white'
+                      : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{tab.label}</span>
+                  </span>
+                  {criticalBadge && (
+                    <span
+                      className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                        active ? 'bg-rose-400 text-[#0F2942]' : 'bg-rose-600 text-white'
+                      }`}
+                    >
+                      {health?.unresolvedCriticalErrors}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {perfSummary.total > 0 && (
+            <div className="mt-4 border-t border-slate-200 px-2.5 pt-3 text-[11px] text-slate-600">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Session API Telemetry
+              </p>
+              <div className="mt-1.5 flex items-center justify-between">
+                <span>Avg / p95</span>
+                <span className="font-mono font-semibold tabular-nums text-[#0F2942]">
+                  {perfSummary.avgMs ?? '—'} / {perfSummary.p95Ms ?? '—'} ms
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between">
+                <span>Calls</span>
+                <span className="font-mono tabular-nums">{perfSummary.total}</span>
+              </div>
+            </div>
+          )}
+        </aside>
+
+        <div className="min-w-0 flex-1 space-y-5">
 
       {/* Alerts */}
       {errorMsg && (
@@ -2274,7 +2731,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                   <select
                     id={`${uid}-db-table`}
                     value={selectedTable}
-                    onChange={(e) => setSelectedTable(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedTable(e.target.value);
+                      setDbOffset(0);
+                    }}
                     className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
                   >
                     {dbTables.map((t) => (
@@ -2286,7 +2746,8 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void loadDbRecords(selectedTable, dbSearch);
+                      setDbOffset(0);
+                      void loadDbRecords(selectedTable, dbSearch, dbLimit, 0);
                     }}
                     className="flex items-center gap-1.5"
                   >
@@ -2312,7 +2773,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[11px] text-slate-500">
-                    Showing {dbRecords.rows.length} / {dbRecords.total}
+                    PK: {dbRecords.primaryKeys.join(', ') || 'id'}
                   </span>
                   <button
                     type="button"
@@ -2339,6 +2800,11 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                       {recordColumns.map((col) => (
                         <th key={col} scope="col" className="px-3 py-2 font-mono whitespace-nowrap">
                           {col}
+                          {dbRecords.primaryKeys.includes(col) && (
+                            <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-900">
+                              PK
+                            </span>
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -2354,9 +2820,11 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                     )}
                     {!dbRecordsLoading &&
                       dbRecords.rows.map((row, idx) => {
-                        const rowId = String(row.id ?? row.user_id ?? row.key ?? idx);
+                        const rowPk = extractRowPk(row, dbRecords.primaryKeys);
+                        const rowKey = Object.keys(rowPk).length > 0 ? JSON.stringify(rowPk) : String(idx);
+                        const rowLabel = formatPkSummary(rowPk);
                         return (
-                          <tr key={rowId} className="hover:bg-slate-50">
+                          <tr key={rowKey} className="hover:bg-slate-50">
                             <td className="px-3 py-1.5 whitespace-nowrap">
                               <div className="inline-flex gap-1">
                                 <button
@@ -2380,7 +2848,9 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                                       ? 'This table is read-only'
                                       : undefined
                                   }
-                                  onClick={() => setDbDeleteTarget({ table: selectedTable, id: rowId })}
+                                  onClick={() =>
+                                    setDbDeleteTarget({ table: selectedTable, pk: rowPk, label: rowLabel })
+                                  }
                                   className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                                 >
                                   Delete
@@ -2409,6 +2879,20 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                   </tbody>
                 </table>
               </div>
+              <PaginationBar
+                page={dbRecords.page}
+                rowCount={dbRecords.rows.length}
+                loading={dbRecordsLoading}
+                label="records"
+                onLimitChange={(nextLimit) => {
+                  setDbLimit(nextLimit);
+                  setDbOffset(0);
+                }}
+                onPrev={() => setDbOffset((prev) => Math.max(0, prev - dbLimit))}
+                onNext={() =>
+                  setDbOffset(dbRecords.page.nextOffset ?? dbOffset + dbLimit)
+                }
+              />
             </div>
           )}
 
@@ -2777,9 +3261,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 <select
                   id={`${uid}-err-status`}
                   value={errStatusFilter}
-                  onChange={(e) =>
-                    setErrStatusFilter(e.target.value as 'open' | 'resolved' | 'ignored' | 'all')
-                  }
+                  onChange={(e) => {
+                    setErrStatusFilter(e.target.value as 'open' | 'resolved' | 'ignored' | 'all');
+                    setErrOffset(0);
+                  }}
                   className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="open">Open</option>
@@ -2795,7 +3280,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 <select
                   id={`${uid}-err-severity`}
                   value={errSeverityFilter}
-                  onChange={(e) => setErrSeverityFilter(e.target.value)}
+                  onChange={(e) => {
+                    setErrSeverityFilter(e.target.value);
+                    setErrOffset(0);
+                  }}
                   className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="">All severities</option>
@@ -2811,7 +3299,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 <select
                   id={`${uid}-err-env`}
                   value={errEnvFilter}
-                  onChange={(e) => setErrEnvFilter(e.target.value)}
+                  onChange={(e) => {
+                    setErrEnvFilter(e.target.value);
+                    setErrOffset(0);
+                  }}
                   className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="">All environments</option>
@@ -2820,12 +3311,40 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                   <option value="development">Development</option>
                 </select>
               </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setErrOffset(0);
+                  void loadErrors(errLimit, 0, errSearchFilter);
+                }}
+                className="flex items-end gap-1.5"
+              >
+                <div>
+                  <label htmlFor={`${uid}-err-search`} className="block text-[11px] font-medium text-slate-600">
+                    Search
+                  </label>
+                  <input
+                    id={`${uid}-err-search`}
+                    type="text"
+                    value={errSearchFilter}
+                    onChange={(e) => setErrSearchFilter(e.target.value)}
+                    placeholder="Message, route, ID..."
+                    className="mt-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Apply
+                </button>
+              </form>
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => void loadErrors()}
+                onClick={() => void loadErrors(errLimit, errOffset, errSearchFilter)}
                 disabled={errorsLoading}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
@@ -2948,6 +3467,18 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={errPage}
+              rowCount={errors.length}
+              loading={errorsLoading}
+              label="errors"
+              onLimitChange={(nextLimit) => {
+                setErrLimit(nextLimit);
+                setErrOffset(0);
+              }}
+              onPrev={() => setErrOffset((prev) => Math.max(0, prev - errLimit))}
+              onNext={() => setErrOffset(errPage.nextOffset ?? errOffset + errLimit)}
+            />
           </div>
         </section>
       )}
@@ -2984,7 +3515,9 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void loadImpersonation(impSearch);
+                setImpDebouncedSearch(impSearch);
+                setImpOffset(0);
+                void loadImpersonationUsers(impSearch, impLimit, 0);
               }}
               className="flex flex-wrap items-end gap-2.5"
             >
@@ -3089,6 +3622,20 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 </div>
               </div>
             </div>
+            <div className="overflow-hidden rounded-md border border-slate-200">
+              <PaginationBar
+                page={impPage}
+                rowCount={Math.max(impUsers.length, impStudents.length)}
+                loading={impLoading}
+                label="accounts"
+                onLimitChange={(nextLimit) => {
+                  setImpLimit(nextLimit);
+                  setImpOffset(0);
+                }}
+                onPrev={() => setImpOffset((prev) => Math.max(0, prev - impLimit))}
+                onNext={() => setImpOffset(impPage.nextOffset ?? impOffset + impLimit)}
+              />
+            </div>
           </div>
 
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -3096,14 +3643,25 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
               <h3 className="text-sm font-semibold text-[#0F2942]">
                 {impShowEnded ? 'All Recent Sessions' : 'Active Impersonation Sessions'} ({visibleImpSessions.length})
               </h3>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={impShowEnded}
-                  onChange={(e) => setImpShowEnded(e.target.checked)}
-                />
-                Show ended/revoked
-              </label>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={impSessionsLoading}
+                  onClick={() => void loadImpersonationSessions()}
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3 w-3 ${impSessionsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  Refresh
+                </button>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={impShowEnded}
+                    onChange={(e) => setImpShowEnded(e.target.checked)}
+                  />
+                  Show ended/revoked
+                </label>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -3188,7 +3746,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 <select
                   id={`${uid}-audit-env`}
                   value={auditEnvFilter}
-                  onChange={(e) => setAuditEnvFilter(e.target.value)}
+                  onChange={(e) => {
+                    setAuditEnvFilter(e.target.value);
+                    setAuditOffset(0);
+                  }}
                   className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="">All</option>
@@ -3205,7 +3766,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 <select
                   id={`${uid}-audit-outcome`}
                   value={auditOutcomeFilter}
-                  onChange={(e) => setAuditOutcomeFilter(e.target.value)}
+                  onChange={(e) => {
+                    setAuditOutcomeFilter(e.target.value);
+                    setAuditOffset(0);
+                  }}
                   className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="">All</option>
@@ -3217,9 +3781,10 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void loadAudit();
+                  setAuditOffset(0);
+                  void loadAudit(auditLimit, 0, auditActionFilter, auditSearchFilter);
                 }}
-                className="flex items-end gap-1.5"
+                className="flex flex-wrap items-end gap-2"
               >
                 <div>
                   <label htmlFor={`${uid}-audit-action`} className="block text-[11px] font-medium text-slate-600">
@@ -3234,6 +3799,19 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                     className="mt-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
                   />
                 </div>
+                <div>
+                  <label htmlFor={`${uid}-audit-search`} className="block text-[11px] font-medium text-slate-600">
+                    Search
+                  </label>
+                  <input
+                    id={`${uid}-audit-search`}
+                    type="text"
+                    value={auditSearchFilter}
+                    onChange={(e) => setAuditSearchFilter(e.target.value)}
+                    placeholder="Actor, target, correlation..."
+                    className="mt-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
                 <button
                   type="submit"
                   className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
@@ -3244,7 +3822,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => void loadAudit()}
+              onClick={() => void loadAudit(auditLimit, auditOffset, auditActionFilter, auditSearchFilter)}
               disabled={auditLoading}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
@@ -3327,9 +3905,275 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={auditPage}
+              rowCount={auditLogs.length}
+              loading={auditLoading}
+              label="audit logs"
+              onLimitChange={(nextLimit) => {
+                setAuditLimit(nextLimit);
+                setAuditOffset(0);
+              }}
+              onPrev={() => setAuditOffset((prev) => Math.max(0, prev - auditLimit))}
+              onNext={() => setAuditOffset(auditPage.nextOffset ?? auditOffset + auditLimit)}
+            />
           </div>
         </section>
       )}
+
+      {/* ==================== TAB 8: PERFORMANCE & DIAGNOSTICS ==================== */}
+      {activeTab === 'performance' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-performance`}
+          aria-labelledby={`${uid}-tab-performance`}
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F2942]">Performance &amp; Diagnostics</h2>
+              <p className="text-xs text-slate-500">
+                Real measured timings captured in this browser session — no synthetic charts or placeholders.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={dbPingBusy}
+                onClick={() => void runDbPing()}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+              >
+                <Activity className={`h-3.5 w-3.5 ${dbPingBusy ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                {dbPingBusy ? 'Pinging DB...' : 'Run DB Ping'}
+              </button>
+              <a
+                href="https://web.dev/articles/vitals"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Web Vitals Docs
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+
+          {/* Live Summary Cards */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                API Latency (Avg / p95)
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0F2942]">
+                {perfSummary.avgMs !== null ? `${perfSummary.avgMs} ms` : '—'}
+                <span className="ml-1.5 text-sm font-normal text-slate-500">
+                  / {perfSummary.p95Ms !== null ? `${perfSummary.p95Ms} ms` : '—'}
+                </span>
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {perfSummary.total} recorded request{perfSummary.total === 1 ? '' : 's'} · {perfSummary.errorRatePct}% error rate
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Database Ping RTT
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0F2942]">
+                {dbPingSnapshot ? `${dbPingSnapshot.rttMs} ms` : '—'}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {dbPingSnapshot
+                  ? `Checked ${formatDateTime(dbPingSnapshot.checkedAt)}`
+                  : 'Click Run DB Ping to measure'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setErrStatusFilter('open');
+                setErrOffset(0);
+                setActiveTab('errors');
+              }}
+              className="rounded-lg border border-slate-200 bg-white p-4 text-left hover:border-[#0F2942] cursor-pointer"
+            >
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Unresolved Errors
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0F2942]">
+                {health ? `${health.unresolvedTotalErrors}` : '—'}
+                {health && health.unresolvedCriticalErrors > 0 && (
+                  <span className="ml-2 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                    {health.unresolvedCriticalErrors} critical
+                  </span>
+                )}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">Open inbox snapshot</p>
+            </button>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Slowest Endpoint (Session)
+              </p>
+              <p className="mt-1.5 font-mono text-xl font-bold tabular-nums text-[#0F2942]">
+                {perfSummary.slowest ? `${perfSummary.slowest.durationMs} ms` : '—'}
+              </p>
+              <p className="mt-1 truncate font-mono text-[11px] text-slate-500">
+                {perfSummary.slowest ? `${perfSummary.slowest.method} ${perfSummary.slowest.path}` : 'No calls yet'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Browser Navigation Timing */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h3 className="text-sm font-semibold text-[#0F2942]">Browser Navigation Timings</h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Values reported directly by <code className="font-mono">performance.getEntriesByType(&apos;navigation&apos;)</code>.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+                <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] uppercase text-slate-500">TTFB</p>
+                  <p className="mt-1 font-mono text-sm font-bold tabular-nums text-[#0F2942]">
+                    {navTimings?.ttfbMs !== null && navTimings?.ttfbMs !== undefined ? `${navTimings.ttfbMs} ms` : '—'}
+                  </p>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] uppercase text-slate-500">DOM Interactive</p>
+                  <p className="mt-1 font-mono text-sm font-bold tabular-nums text-[#0F2942]">
+                    {navTimings?.domInteractiveMs !== null && navTimings?.domInteractiveMs !== undefined ? `${navTimings.domInteractiveMs} ms` : '—'}
+                  </p>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] uppercase text-slate-500">DOM Content Loaded</p>
+                  <p className="mt-1 font-mono text-sm font-bold tabular-nums text-[#0F2942]">
+                    {navTimings?.domContentLoadedMs !== null && navTimings?.domContentLoadedMs !== undefined ? `${navTimings.domContentLoadedMs} ms` : '—'}
+                  </p>
+                </div>
+                <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] uppercase text-slate-500">JS Heap Used</p>
+                  <p className="mt-1 font-mono text-sm font-bold tabular-nums text-[#0F2942]">
+                    {navTimings?.usedHeapBytes !== null && navTimings?.usedHeapBytes !== undefined
+                      ? formatBytes(navTimings.usedHeapBytes)
+                      : 'Unavailable'}
+                  </p>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-3 border-t border-slate-100 pt-3 text-[11px]">
+                <a
+                  href="https://pagespeed.web.dev/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#0F2942] underline underline-offset-2"
+                >
+                  Open PageSpeed Insights
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+                <a
+                  href="https://web.dev/articles/lcp"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#0F2942] underline underline-offset-2"
+                >
+                  LCP / INP / CLS Guide
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+
+            {/* DB Health Raw Snapshot */}
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h3 className="text-sm font-semibold text-[#0F2942]">Database Health Probe Payload</h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Output from <code className="font-mono">GET /api/developer/database?action=health</code>.
+              </p>
+              <pre className="mt-3 max-h-48 overflow-auto rounded-md bg-slate-950 p-3 font-mono text-[11px] text-slate-100">
+                {dbPingSnapshot ? formatJsonBlock(dbPingSnapshot.raw) : 'No DB ping executed yet.'}
+              </pre>
+            </div>
+          </div>
+
+          {/* Live Recorded API Calls Table */}
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F2942]">
+                  Recent Measured API Requests ({apiLatencies.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Last 50 real fetch calls executed through this Developer Control Plane session.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={apiLatencies.length === 0}
+                onClick={() => setApiLatencies([])}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                Clear Log
+              </button>
+            </div>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600 sticky top-0">
+                  <tr>
+                    <th scope="col" className="px-4 py-2">Time</th>
+                    <th scope="col" className="px-4 py-2">Method</th>
+                    <th scope="col" className="px-4 py-2">Endpoint</th>
+                    <th scope="col" className="px-4 py-2">Status</th>
+                    <th scope="col" className="px-4 py-2 text-right">Latency</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {apiLatencies.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2 text-[11px] text-slate-500 whitespace-nowrap">
+                        {new Date(item.at).toLocaleTimeString('en-IN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}
+                      </td>
+                      <td className="px-4 py-2 font-mono text-[11px] font-semibold text-[#0F2942]">
+                        {item.method}
+                      </td>
+                      <td className="px-4 py-2 font-mono text-[11px] text-slate-700">
+                        {item.path}
+                      </td>
+                      <td className="px-4 py-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            item.ok
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : item.status === 428
+                                ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {item.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 text-right font-mono text-[11px] font-semibold tabular-nums text-slate-800">
+                        {item.durationMs} ms
+                      </td>
+                    </tr>
+                  ))}
+                  {apiLatencies.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        No API calls recorded yet in this session.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+        </div>
+      </div>
 
       {/* ==================== MODALS ==================== */}
 
@@ -3602,18 +4446,13 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
       >
         <form onSubmit={handleSaveDbRecord} className="space-y-3.5">
           {dbRecordMode === 'update' && (
-            <div>
-              <label htmlFor={`${uid}-db-rec-id`} className="block text-xs font-semibold text-[#0F2942]">
-                Record ID
-              </label>
-              <input
-                id={`${uid}-db-rec-id`}
-                type="text"
-                required
-                value={dbRecordId}
-                onChange={(e) => setDbRecordId(e.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
-              />
+            <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-[11px] font-semibold text-[#0F2942]">
+                Primary Key ({dbRecords.primaryKeys.join(', ')})
+              </p>
+              <p className="mt-0.5 break-all font-mono text-[11px] text-slate-700">
+                {formatPkSummary(dbRecordPk)}
+              </p>
             </div>
           )}
           <div>
@@ -3659,7 +4498,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
       >
         <div className="space-y-4 text-xs">
           <p className="text-slate-700">
-            Permanently delete record <strong className="font-mono text-rose-800">{dbDeleteTarget?.id}</strong> from table{' '}
+            Permanently delete record <strong className="break-all font-mono text-rose-800">{dbDeleteTarget?.label}</strong> from table{' '}
             <strong className="font-mono text-[#0F2942]">{dbDeleteTarget?.table}</strong>?
           </p>
           <div className="flex justify-end gap-2">

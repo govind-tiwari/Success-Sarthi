@@ -33,15 +33,13 @@ import {
   INITIAL_STAFF,
   INITIAL_STUDENTS,
 } from '@/lib/seedData';
-import {
-  getFirebaseCurrentUser,
-  onFirebaseAuthChange,
-  signInWithFirebaseGoogle,
-  signOutFromFirebase,
-} from '../firebase/auth';
-import { isFirebaseConfigured } from '@/lib/firebase';
+import firebaseConfig from '../../../../../firebase-applet-config.json';
 import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
+
+function hasValidFirebaseConfig(): boolean {
+  return Boolean(firebaseConfig?.apiKey && firebaseConfig?.authDomain && firebaseConfig?.projectId);
+}
 
 const STORAGE_KEY = 'success_sarthi_db_v1';
 
@@ -120,11 +118,12 @@ export class LocalPreviewAdapter implements BackendAdapter {
   readonly displayName = 'Local Persistent DB (localStorage)';
 
   private get useFirebaseGoogleAuth(): boolean {
-    return isFirebaseConfigured();
+    return hasValidFirebaseConfig();
   }
 
   async getCurrentUser(): Promise<AppUser | null> {
     if (this.useFirebaseGoogleAuth) {
+      const { getFirebaseCurrentUser } = await import('../firebase/auth');
       return getFirebaseCurrentUser();
     }
     return null;
@@ -132,7 +131,16 @@ export class LocalPreviewAdapter implements BackendAdapter {
 
   onAuthChange(callback: (user: AppUser | null) => void): () => void {
     if (this.useFirebaseGoogleAuth) {
-      return onFirebaseAuthChange(callback);
+      let active = true;
+      let unsubscribe: (() => void) | undefined;
+      void import('../firebase/auth').then(({ onFirebaseAuthChange }) => {
+        if (!active) return;
+        unsubscribe = onFirebaseAuthChange(callback);
+      });
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
     }
     callback(null);
     return () => {};
@@ -140,6 +148,7 @@ export class LocalPreviewAdapter implements BackendAdapter {
 
   async signIn(): Promise<AppUser | null> {
     if (this.useFirebaseGoogleAuth) {
+      const { signInWithFirebaseGoogle } = await import('../firebase/auth');
       return signInWithFirebaseGoogle();
     }
     throw new Error('Google OAuth is not configured for this development preview. Configure Firebase or Supabase auth.');
@@ -147,6 +156,7 @@ export class LocalPreviewAdapter implements BackendAdapter {
 
   async signOut(): Promise<void> {
     if (this.useFirebaseGoogleAuth) {
+      const { signOutFromFirebase } = await import('../firebase/auth');
       await signOutFromFirebase();
     }
   }

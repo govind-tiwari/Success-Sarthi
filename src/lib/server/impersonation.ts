@@ -6,6 +6,53 @@ import { isSuperAdminRole } from '@/lib/auth/permissions';
 export const IMPERSONATION_COOKIE = 'ss_impersonation_session';
 export const IMPERSONATION_HEADER = 'x-impersonation-token';
 export const MAX_IMPERSONATION_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const IMPERSONATION_CACHE_TTL_MS = 10_000; // 10 seconds
+const IMPERSONATION_CACHE_MAX_ENTRIES = 200;
+
+interface CachedImpersonationEntry {
+  context: ActiveImpersonationContext;
+  cachedAt: number;
+  expiresAtMs: number;
+}
+
+const impersonationSessionCache = new Map<string, CachedImpersonationEntry>();
+
+export function invalidateImpersonationCache(sessionId?: string): void {
+  if (sessionId) {
+    impersonationSessionCache.delete(sessionId);
+    return;
+  }
+  impersonationSessionCache.clear();
+}
+
+function getCachedImpersonation(sessionId: string): CachedImpersonationEntry | null {
+  const entry = impersonationSessionCache.get(sessionId);
+  if (!entry) return null;
+  const now = Date.now();
+  if (now - entry.cachedAt > IMPERSONATION_CACHE_TTL_MS || now >= entry.expiresAtMs) {
+    impersonationSessionCache.delete(sessionId);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedImpersonation(
+  sessionId: string,
+  context: ActiveImpersonationContext,
+  expiresAtMs: number
+): void {
+  if (impersonationSessionCache.has(sessionId)) {
+    impersonationSessionCache.delete(sessionId);
+  } else if (impersonationSessionCache.size >= IMPERSONATION_CACHE_MAX_ENTRIES) {
+    const oldestKey = impersonationSessionCache.keys().next().value;
+    if (oldestKey !== undefined) impersonationSessionCache.delete(oldestKey);
+  }
+  impersonationSessionCache.set(sessionId, {
+    context,
+    cachedAt: Date.now(),
+    expiresAtMs,
+  });
+}
 
 let ephemeralDevSecret: Buffer | null = null;
 
@@ -167,7 +214,20 @@ export async function resolveActiveImpersonation(
     };
   }
 
-  const { data: row, error } = await supabase
+  const cached = getCachedImpersonation(verified.sessionId);
+  if (cached) {
+    if (
+      cached.context.superAdminUid !== realSuperAdmin.internalUserId ||
+      cached.context.targetUserId !== verified.targetUserId ||
+      cached.context.schoolId !== verified.schoolId ||
+      cached.context.targetUserType !== verified.targetUserType
+    ) {
+      return null;
+    }
+    return cached.context;
+  }
+
+  const sessionQuery = supabase
     .from('impersonation_sessions')
     .select(
       'id, super_admin_uid, super_admin_email, target_user_id, target_user_email, target_user_name, target_user_role, target_user_type, school_id, reason, status, expires_at'
@@ -175,22 +235,40 @@ export async function resolveActiveImpersonation(
     .eq('id', verified.sessionId)
     .maybeSingle();
 
+  const profileQuery =
+    verified.targetUserType === 'staff'
+      ? supabase
+          .from('user_profiles')
+          .select('role, approval_status')
+          .eq('school_id', verified.schoolId)
+          .eq('user_id', verified.targetUserId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null });
+
+  const [{ data: row, error }, profileRes] = await Promise.all([sessionQuery, profileQuery]);
+
   if (error) {
     // Fail closed on missing table or DB lookup errors so impersonation can never bypass revocation checks
     return null;
   }
 
-  if (!row) return null;
+  if (!row) {
+    invalidateImpersonationCache(verified.sessionId);
+    return null;
+  }
   if (
     row.super_admin_uid !== realSuperAdmin.internalUserId ||
     row.target_user_id !== verified.targetUserId ||
-    row.school_id !== verified.schoolId
+    row.school_id !== verified.schoolId ||
+    row.target_user_type !== verified.targetUserType
   ) {
+    invalidateImpersonationCache(verified.sessionId);
     return null;
   }
 
   const expiresMs = new Date(String(row.expires_at)).getTime();
   if (row.status !== 'active' || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    invalidateImpersonationCache(verified.sessionId);
     if (row.status === 'active' && Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
       void supabase
         .from('impersonation_sessions')
@@ -203,25 +281,17 @@ export async function resolveActiveImpersonation(
   let liveRole = String(row.target_user_role || verified.targetUserRole);
   let targetApprovalStatus = 'approved';
 
-  if (row.target_user_type === 'staff') {
-    const { data: profileRow } = await supabase
-      .from('user_profiles')
-      .select('role, approval_status')
-      .eq('school_id', row.school_id)
-      .eq('user_id', row.target_user_id)
-      .maybeSingle();
-
-    if (profileRow) {
-      liveRole = String(profileRow.role || liveRole);
-      targetApprovalStatus = String(profileRow.approval_status || 'approved');
-      // Never allow impersonating a super_admin even if target was promoted mid-session
-      if (isSuperAdminRole(liveRole)) {
-        return null;
-      }
+  if (row.target_user_type === 'staff' && profileRes.data) {
+    liveRole = String(profileRes.data.role || liveRole);
+    targetApprovalStatus = String(profileRes.data.approval_status || 'approved');
+    // Never allow impersonating a super_admin even if target was promoted mid-session
+    if (isSuperAdminRole(liveRole)) {
+      invalidateImpersonationCache(verified.sessionId);
+      return null;
     }
   }
 
-  return {
+  const context: ActiveImpersonationContext = {
     sessionId: String(row.id),
     superAdminUid: String(row.super_admin_uid),
     superAdminEmail: (row.super_admin_email as string | null) ?? null,
@@ -235,6 +305,14 @@ export async function resolveActiveImpersonation(
     expiresAt: String(row.expires_at),
     targetApprovalStatus,
   };
+
+  setCachedImpersonation(
+    verified.sessionId,
+    context,
+    Math.min(verified.exp, expiresMs)
+  );
+
+  return context;
 }
 
 export async function recordImpersonationAudit(

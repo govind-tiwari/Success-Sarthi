@@ -158,8 +158,11 @@ test('role hierarchy: ASSIGNABLE_ROLES excludes super_admin', () => {
   assert.deepEqual([...ASSIGNABLE_ROLES], ['owner', 'executive', 'staff', 'teacher', 'parent']);
 });
 
-test('role hierarchy: super_admin inherits access to all school modules when approved', () => {
+test('role hierarchy: super_admin is strictly separated from school modules and overview', () => {
+  assert.equal(canAccessModule('super_admin', 'approved', 'super_admin'), true);
+
   const schoolModules: PortalModuleKey[] = [
+    'overview',
     'cms',
     'people',
     'attendance',
@@ -172,7 +175,11 @@ test('role hierarchy: super_admin inherits access to all school modules when app
     'settings',
   ];
   for (const mod of schoolModules) {
-    assert.equal(canAccessModule('super_admin', 'approved', mod), true, `Expected super_admin access to ${mod}`);
+    assert.equal(
+      canAccessModule('super_admin', 'approved', mod),
+      false,
+      `Expected super_admin blocked from school module ${mod}`
+    );
     assert.equal(
       canAccessModule('super_admin', 'suspended', mod),
       false,
@@ -184,6 +191,16 @@ test('role hierarchy: super_admin inherits access to all school modules when app
       `Expected pending_review super_admin blocked from ${mod}`
     );
   }
+});
+
+test('impersonation cache invalidation and SEO metadata routes exist', async () => {
+  const { invalidateImpersonationCache } = await loadImpersonation();
+  assert.equal(typeof invalidateImpersonationCache, 'function');
+  assert.doesNotThrow(() => invalidateImpersonationCache('imp_nonexistent'));
+  assert.doesNotThrow(() => invalidateImpersonationCache());
+
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'src', 'app', 'robots.ts')), true, 'Expected src/app/robots.ts to exist');
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'src', 'app', 'sitemap.ts')), true, 'Expected src/app/sitemap.ts to exist');
 });
 
 // ---------------------------------------------------------------------------

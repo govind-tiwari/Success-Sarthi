@@ -1,13 +1,6 @@
 'use client';
 
 import { getPublicEnvironment } from '@/lib/config/environment';
-import {
-  getFirebaseAuthHeaders,
-  getFirebaseCurrentUser,
-  onFirebaseAuthChange,
-  signInWithFirebaseGoogle,
-  signOutFromFirebase,
-} from '../firebase/auth';
 import { getSupabaseBrowserClient } from './client';
 import type {
   AllocatedStudentId,
@@ -83,6 +76,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async getCurrentUser(): Promise<AppUser | null> {
     if (this.useFirebaseAuth) {
+      const { getFirebaseCurrentUser } = await import('../firebase/auth');
       return getFirebaseCurrentUser();
     }
     const supabase = getSupabaseBrowserClient();
@@ -105,7 +99,16 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   onAuthChange(callback: (user: AppUser | null) => void): () => void {
     if (this.useFirebaseAuth) {
-      return onFirebaseAuthChange(callback);
+      let active = true;
+      let unsubscribe: (() => void) | undefined;
+      void import('../firebase/auth').then(({ onFirebaseAuthChange }) => {
+        if (!active) return;
+        unsubscribe = onFirebaseAuthChange(callback);
+      });
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
     }
     const supabase = getSupabaseBrowserClient();
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -132,6 +135,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async signIn(email?: string, password?: string): Promise<AppUser | null> {
     if (this.useFirebaseAuth) {
+      const { signInWithFirebaseGoogle } = await import('../firebase/auth');
       return signInWithFirebaseGoogle();
     }
     const supabase = getSupabaseBrowserClient();
@@ -178,6 +182,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async signOut(): Promise<void> {
     if (this.useFirebaseAuth) {
+      const { signOutFromFirebase } = await import('../firebase/auth');
       return signOutFromFirebase();
     }
     const supabase = getSupabaseBrowserClient();
@@ -227,6 +232,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async loadAllErpData(): Promise<ErpSnapshot> {
     if (this.useFirebaseAuth) {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch(
         `/api/uat/erp?schoolId=${encodeURIComponent(this.schoolId)}`,
@@ -387,6 +393,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
     const targetSchoolId = settings.schoolId || this.schoolId;
     if (this.useFirebaseAuth) {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'PUT',
@@ -422,6 +429,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async appendAuditLog(entry: AuditLogInput): Promise<void> {
     if (this.useFirebaseAuth) {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'POST',
@@ -524,6 +532,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     const explicitSchoolId = (records[0] as { schoolId?: string }).schoolId;
     const targetSchoolId = explicitSchoolId || this.schoolId;
     if (this.useFirebaseAuth) {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'PUT',
@@ -593,6 +602,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
     if (this.useFirebaseAuth) {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch(
         `/api/uat/erp?schoolId=${encodeURIComponent(this.schoolId)}&collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
@@ -635,6 +645,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     enrollmentType: 'school' | 'coaching' = 'school'
   ): Promise<AllocatedStudentId> {
     const targetSchoolId = currentSettings?.schoolId || this.schoolId;
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/uat/erp', {
       method: 'POST',

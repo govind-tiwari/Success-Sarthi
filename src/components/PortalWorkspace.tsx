@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import type { AppUser } from '../lib/backend';
 import {
   Bell,
@@ -26,14 +27,6 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { NotificationCenter } from './notifications/NotificationCenter';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
-import { NfcAttendanceModule } from './erp/NfcAttendanceModule';
-import { BillingCounterModule } from './erp/BillingCounterModule';
-import { CmsManagerModule } from './erp/CmsManagerModule';
-import { CloudStorageSettings } from './erp/CloudStorageSettings';
-import { PeopleClassesModule } from './erp/PeopleClassesModule';
-import { OperationsModule } from './erp/OperationsModule';
-import { DeveloperControlPlane } from './developer/DeveloperControlPlane';
-import { LayeredSvgStudio } from './LayeredSvgStudio';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
   ASSIGNABLE_ROLES,
@@ -170,6 +163,45 @@ interface Props {
   onSwitchSchool?: (schoolId: string) => void;
 }
 
+const ModuleLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading module…' }) => (
+  <div className="flex min-h-[240px] items-center justify-center rounded-lg border border-slate-200 bg-white p-8 text-xs text-slate-600">
+    <SchoolLogoLoader size="sm" inline label={label} />
+  </div>
+);
+
+const DeveloperControlPlane = dynamic(
+  () => import('./developer/DeveloperControlPlane').then((m) => m.DeveloperControlPlane),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading Developer Control Plane…" /> }
+);
+const CmsManagerModule = dynamic(
+  () => import('./erp/CmsManagerModule').then((m) => m.CmsManagerModule),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading Website CMS…" /> }
+);
+const PeopleClassesModule = dynamic(
+  () => import('./erp/PeopleClassesModule').then((m) => m.PeopleClassesModule),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading People & Admissions…" /> }
+);
+const BillingCounterModule = dynamic(
+  () => import('./erp/BillingCounterModule').then((m) => m.BillingCounterModule),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading Billing Counter…" /> }
+);
+const NfcAttendanceModule = dynamic(
+  () => import('./erp/NfcAttendanceModule').then((m) => m.NfcAttendanceModule),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading NFC Attendance…" /> }
+);
+const OperationsModule = dynamic(
+  () => import('./erp/OperationsModule').then((m) => m.OperationsModule),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading Operations…" /> }
+);
+const CloudStorageSettings = dynamic(
+  () => import('./erp/CloudStorageSettings').then((m) => m.CloudStorageSettings),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading Settings & Storage…" /> }
+);
+const LayeredSvgStudio = dynamic(
+  () => import('./LayeredSvgStudio').then((m) => m.LayeredSvgStudio),
+  { ssr: false, loading: () => <ModuleLoadingFallback label="Loading SVG Brand Studio…" /> }
+);
+
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'super_admin', label: 'Dev Plane', icon: ShieldAlert },
@@ -205,15 +237,18 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       setActiveKey('overview');
     } else if (isActualSuperAdmin) {
       setPreviewRole('super_admin');
+      setActiveKey('super_admin');
     }
   }, [isImpersonating, isActualSuperAdmin]);
 
-  // Only verified Owner/Super Admin (not impersonating) can preview other role views
-  const effectiveRole: UserRole = isActualOwner
-    ? previewRole === 'super_admin' && !isActualSuperAdmin
-      ? 'owner'
-      : previewRole
-    : actualRole;
+  // Only verified Owner (not impersonating) can preview school role views
+  const effectiveRole: UserRole = isActualSuperAdmin
+    ? 'super_admin'
+    : isActualOwner
+      ? previewRole === 'super_admin'
+        ? 'owner'
+        : previewRole
+      : actualRole;
   const effectiveApproval = isActualOwner ? 'approved' : actualApproval;
 
   const navigateFromNotification = (rawRoute: string) => {
@@ -268,6 +303,103 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     ? activeKey
     : (visibleNav[0]?.key ?? 'overview');
   const isParentView = normalizeRole(effectiveRole) === 'parent';
+
+  // Completely separate standalone Developer Shell for Super Admin (zero school navigation)
+  if (isActualSuperAdmin && !isImpersonating) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#0F172A]">
+        <a
+          href="#dev-main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+        >
+          Skip to developer console
+        </a>
+        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0F2942] px-6 py-3 text-white">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10 text-amber-300">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-sm font-semibold tracking-tight truncate">
+                  Developer Control Plane
+                </span>
+                <span className="rounded border border-amber-300/40 bg-amber-400/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-amber-200">
+                  Super Admin
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 truncate">
+                Isolated platform engineering console · Active tenant:{' '}
+                <span className="font-mono text-white">{props.settings.schoolId}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={props.onBackToWebsite}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 whitespace-nowrap cursor-pointer"
+            >
+              <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+              Public Website
+            </button>
+            {props.user && (
+              <div className="hidden sm:block text-right">
+                <p className="text-xs font-medium text-white max-w-[200px] truncate">
+                  {props.user.displayName || props.user.email}
+                </p>
+                <p className="text-[10px] text-slate-300">
+                  {props.user.email || props.user.provider}
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={props.onSignOut}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign Out
+            </button>
+          </div>
+        </header>
+
+        {props.authError && (
+          <div
+            role="alert"
+            className="no-print mx-auto mt-4 flex w-[calc(100%-3rem)] max-w-[1400px] items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+          >
+            <span>{props.authError}</span>
+            <button
+              type="button"
+              onClick={props.onClearAuthError}
+              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+              aria-label="Dismiss auth error"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <main id="dev-main-content" className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+          <DeveloperControlPlane
+            schoolId={props.settings.schoolId}
+            currentUserEmail={props.user?.email}
+            activeImpersonation={props.impersonation}
+            onStartImpersonation={
+              props.onStartImpersonation ??
+              (async () => {
+                throw new Error('Impersonation handler is not configured.');
+              })
+            }
+            onExitImpersonation={props.onExitImpersonation ?? (async () => {})}
+            onSwitchSchool={props.onSwitchSchool}
+          />
+        </main>
+      </div>
+    );
+  }
 
   const myStudent = props.students[0];
   const todayStr = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -362,9 +494,6 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 }}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
               >
-                {isActualSuperAdmin && (
-                  <option value="super_admin">Super Admin (Platform)</option>
-                )}
                 {ASSIGNABLE_ROLES.map((r) => (
                   <option key={r} value={r}>
                     {ROLE_LABELS[r]}

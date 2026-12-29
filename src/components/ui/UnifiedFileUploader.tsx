@@ -11,7 +11,6 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
 import { ImageCropDialog, type CropPreset } from './ImageCropDialog';
 import { SchoolLogoLoader } from './SchoolLogoLoader';
 
@@ -326,7 +325,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
     ): Promise<UploadedAsset> => {
       const headers: Record<string, string> = allowUnauthenticated
         ? { 'Content-Type': 'application/json' }
-        : await getFirebaseAuthHeaders();
+        : await (await import('@/lib/backend/providers/firebase/auth')).getFirebaseAuthHeaders();
 
       const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
       const magicHeaderHex = Array.from(headerBytes)
@@ -626,7 +625,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         try {
           const headers: Record<string, string> = allowUnauthenticated
             ? { 'Content-Type': 'application/json' }
-            : await getFirebaseAuthHeaders();
+            : await (await import('@/lib/backend/providers/firebase/auth')).getFirebaseAuthHeaders();
           const res = await fetch('/api/storage/r2/delete', {
             method: 'POST',
             headers,
@@ -764,7 +763,15 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
               type="button"
               disabled={disabled}
               onClick={() => fileInputRef.current?.click()}
-              aria-label={label ? `Choose files for ${label}` : 'Choose files to upload'}
+              aria-label={
+                multiple
+                  ? label
+                    ? `Browse Files for ${label}`
+                    : 'Browse Files to upload'
+                  : label
+                    ? `Browse File for ${label}`
+                    : 'Browse File to upload'
+              }
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1A3D5C] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
@@ -776,7 +783,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                 type="button"
                 disabled={disabled}
                 onClick={() => cameraInputRef.current?.click()}
-                aria-label="Take photo using camera"
+                aria-label="Use Camera to take photo"
                 className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 <Camera className="h-3.5 w-3.5" aria-hidden="true" />

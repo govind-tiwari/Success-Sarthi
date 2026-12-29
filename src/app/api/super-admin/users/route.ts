@@ -15,6 +15,21 @@ const VALID_APPROVAL_STATUSES = new Set<ApprovalStatus>([
   'suspended',
 ]);
 
+function sanitizeSearchTerm(raw: string | null): string {
+  return String(raw || '')
+    .replace(/[^a-zA-Z0-9 .@_:/-]/g, '')
+    .trim()
+    .slice(0, 80);
+}
+
+function parsePagination(searchParams: URLSearchParams) {
+  const rawLimit = Number(searchParams.get('limit') ?? '25');
+  const rawOffset = Number(searchParams.get('offset') ?? '0');
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 25;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  return { limit, offset };
+}
+
 export async function GET(request: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
@@ -23,111 +38,124 @@ export async function GET(request: Request) {
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
   const { searchParams } = new URL(request.url);
-  const q = String(searchParams.get('q') || '').trim().toLowerCase();
+  const { limit, offset } = parsePagination(searchParams);
+  const safeQ = sanitizeSearchTerm(searchParams.get('q'));
   const roleFilter = String(searchParams.get('role') || '').trim().toLowerCase();
   const schoolFilter = String(searchParams.get('schoolId') || '').trim();
   const statusFilter = String(searchParams.get('status') || '').trim().toLowerCase();
   const includeStudents = searchParams.get('includeStudents') !== 'false';
 
-  let profilesQuery = supabase
-    .from('user_profiles')
-    .select(
-      'user_id, school_id, email, display_name, email_verified, role, approval_status, is_protected_admin, auth_provider, auth_methods, login_count, first_login_at, last_login_at'
-    )
-    .order('last_login_at', { ascending: false })
-    .limit(500);
-
-  if (schoolFilter) profilesQuery = profilesQuery.eq('school_id', schoolFilter);
-  if (roleFilter && roleFilter !== 'student') {
-    profilesQuery = profilesQuery.eq('role', roleFilter);
-  }
-  if (statusFilter) profilesQuery = profilesQuery.eq('approval_status', statusFilter);
-
+  const shouldLoadUsers = roleFilter !== 'student';
   const shouldLoadStudents =
     includeStudents && (!roleFilter || roleFilter === 'student' || roleFilter === 'parent');
+
+  // Fetch limit + 1 rows to compute hasMore without expensive count: 'exact'
+  let profilesQuery = shouldLoadUsers
+    ? supabase
+        .from('user_profiles')
+        .select(
+          'user_id, school_id, email, display_name, email_verified, role, approval_status, is_protected_admin, auth_provider, auth_methods, login_count, first_login_at, last_login_at'
+        )
+        .order('last_login_at', { ascending: false })
+        .range(offset, offset + limit)
+    : null;
+
+  if (profilesQuery) {
+    if (schoolFilter) profilesQuery = profilesQuery.eq('school_id', schoolFilter);
+    if (roleFilter) profilesQuery = profilesQuery.eq('role', roleFilter);
+    if (statusFilter) profilesQuery = profilesQuery.eq('approval_status', statusFilter);
+    if (safeQ) {
+      profilesQuery = profilesQuery.or(
+        [
+          `display_name.ilike.%${safeQ}%`,
+          `email.ilike.%${safeQ}%`,
+          `user_id.ilike.%${safeQ}%`,
+          `school_id.ilike.%${safeQ}%`,
+        ].join(',')
+      );
+    }
+  }
 
   let studentsQuery = shouldLoadStudents
     ? supabase
         .from('erp_records')
         .select('school_id, id, data, updated_at')
         .eq('collection', 'students')
-        .limit(500)
+        .order('updated_at', { ascending: false })
+        .range(offset, offset + limit)
     : null;
 
-  if (studentsQuery && schoolFilter) {
-    studentsQuery = studentsQuery.eq('school_id', schoolFilter);
+  if (studentsQuery) {
+    if (schoolFilter) studentsQuery = studentsQuery.eq('school_id', schoolFilter);
+    if (safeQ) {
+      studentsQuery = studentsQuery.or(
+        [
+          `id.ilike.%${safeQ}%`,
+          `school_id.ilike.%${safeQ}%`,
+          `data->>name.ilike.%${safeQ}%`,
+          `data->>loginId.ilike.%${safeQ}%`,
+          `data->>rollNo.ilike.%${safeQ}%`,
+          `data->>guardianName.ilike.%${safeQ}%`,
+          `data->>guardianPhone.ilike.%${safeQ}%`,
+        ].join(',')
+      );
+    }
   }
 
   const [profilesRes, studentsRes] = await Promise.all([
-    profilesQuery,
+    profilesQuery ?? Promise.resolve({ data: [], error: null }),
     studentsQuery ?? Promise.resolve({ data: [], error: null }),
   ]);
 
-  const users = (profilesRes.data ?? [])
-    .map((u) => ({
-      id: String(u.user_id),
-      schoolId: String(u.school_id),
-      email: (u.email as string | null) ?? null,
-      displayName: String(u.display_name || u.email || 'User'),
-      emailVerified: Boolean(u.email_verified),
-      role: String(u.role || 'visitor'),
-      approvalStatus: String(u.approval_status || 'pending_review'),
-      isProtectedAdmin: Boolean(u.is_protected_admin),
-      isSuperAdmin: isSuperAdminRole(u.role as string | null),
-      authProvider: String(u.auth_provider || 'firebase'),
-      authMethods: Array.isArray(u.auth_methods)
-        ? u.auth_methods
-        : [String(u.auth_provider || 'firebase')],
-      loginCount: Number(u.login_count ?? 1),
-      firstLoginAt: String(u.first_login_at || u.last_login_at || ''),
-      lastLoginAt: String(u.last_login_at || ''),
-    }))
-    .filter((u) => {
-      if (roleFilter === 'student') return false;
-      if (!q) return true;
-      return (
-        u.displayName.toLowerCase().includes(q) ||
-        (u.email || '').toLowerCase().includes(q) ||
-        u.id.toLowerCase().includes(q) ||
-        u.schoolId.toLowerCase().includes(q)
-      );
-    });
+  const rawProfiles = profilesRes.data ?? [];
+  const rawStudents = studentsRes.data ?? [];
+  const usersHasMore = rawProfiles.length > limit;
+  const studentsHasMore = rawStudents.length > limit;
+  const hasMore = usersHasMore || studentsHasMore;
+  const nextOffset = hasMore ? offset + limit : null;
 
-  const students = (studentsRes.data ?? [])
-    .map((row) => {
-      const s = (row.data as Partial<StudentRecord> | null) ?? {};
-      return {
-        id: String(s.id || row.id),
-        schoolId: String(row.school_id),
-        loginId: String(s.loginId || s.id || row.id),
-        name: String(s.name || 'Student'),
-        className: String(s.className || ''),
-        section: String(s.section || ''),
-        rollNo: String(s.rollNo || ''),
-        guardianName: String(s.guardianName || ''),
-        guardianPhone: String(s.guardianPhone || ''),
-        status: String(s.status || 'active'),
-        updatedAt: row.updated_at ? String(row.updated_at) : null,
-      };
-    })
-    .filter((s) => {
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.loginId.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q) ||
-        s.rollNo.toLowerCase().includes(q) ||
-        s.guardianName.toLowerCase().includes(q) ||
-        s.guardianPhone.toLowerCase().includes(q) ||
-        s.schoolId.toLowerCase().includes(q)
-      );
-    });
+  const users = (usersHasMore ? rawProfiles.slice(0, limit) : rawProfiles).map((u) => ({
+    id: String(u.user_id),
+    schoolId: String(u.school_id),
+    email: (u.email as string | null) ?? null,
+    displayName: String(u.display_name || u.email || 'User'),
+    emailVerified: Boolean(u.email_verified),
+    role: String(u.role || 'visitor'),
+    approvalStatus: String(u.approval_status || 'pending_review'),
+    isProtectedAdmin: Boolean(u.is_protected_admin),
+    isSuperAdmin: isSuperAdminRole(u.role as string | null),
+    authProvider: String(u.auth_provider || 'firebase'),
+    authMethods: Array.isArray(u.auth_methods)
+      ? u.auth_methods
+      : [String(u.auth_provider || 'firebase')],
+    loginCount: Number(u.login_count ?? 1),
+    firstLoginAt: String(u.first_login_at || u.last_login_at || ''),
+    lastLoginAt: String(u.last_login_at || ''),
+  }));
+
+  const students = (studentsHasMore ? rawStudents.slice(0, limit) : rawStudents).map((row) => {
+    const s = (row.data as Partial<StudentRecord> | null) ?? {};
+    return {
+      id: String(s.id || row.id),
+      schoolId: String(row.school_id),
+      loginId: String(s.loginId || s.id || row.id),
+      name: String(s.name || 'Student'),
+      className: String(s.className || ''),
+      section: String(s.section || ''),
+      rollNo: String(s.rollNo || ''),
+      guardianName: String(s.guardianName || ''),
+      guardianPhone: String(s.guardianPhone || ''),
+      status: String(s.status || 'active'),
+      updatedAt: row.updated_at ? String(row.updated_at) : null,
+    };
+  });
 
   return NextResponse.json({
     users,
     students,
     totalUsers: users.length,
     totalStudents: students.length,
+    page: { limit, offset, hasMore, nextOffset },
     warnings: [profilesRes.error?.message, studentsRes.error?.message].filter(Boolean),
   });
 }

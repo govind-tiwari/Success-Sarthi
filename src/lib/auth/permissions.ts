@@ -112,7 +112,7 @@ export function canAccessModule(
     return isSuperAdminRole(role);
   }
   if (isSuperAdminRole(role)) {
-    return true;
+    return false;
   }
   const normalized = normalizeRole(role);
   if (!normalized) return false;

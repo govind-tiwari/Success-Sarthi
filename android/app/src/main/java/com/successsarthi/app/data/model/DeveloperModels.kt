@@ -8,6 +8,15 @@ class StepUpRequiredException(
     override val message: String = "Step-up verification is required for this privileged developer action.",
 ) : Exception(message)
 
+// Shared pagination metadata (optional for backward compatibility)
+@Serializable
+data class DevPageInfo(
+    val limit: Int = 25,
+    val offset: Int = 0,
+    val hasMore: Boolean = false,
+    val nextOffset: Int? = null,
+)
+
 // 1. Health
 @Serializable
 data class DevServiceHealth(
@@ -244,6 +253,7 @@ data class DevErrorEntry(
 @Serializable
 data class DevErrorsResponse(
     val errors: List<DevErrorEntry> = emptyList(),
+    val page: DevPageInfo? = null,
 )
 
 @Serializable
@@ -275,6 +285,7 @@ data class DevAuditLogEntry(
 @Serializable
 data class DevAuditResponse(
     val logs: List<DevAuditLogEntry> = emptyList(),
+    val page: DevPageInfo? = null,
 )
 
 // 8. Impersonation & lean user picker
@@ -343,6 +354,7 @@ data class SuperAdminUsersResponse(
     val totalUsers: Int = 0,
     val totalStudents: Int = 0,
     val warnings: List<String> = emptyList(),
+    val page: DevPageInfo? = null,
 )
 
 @Serializable

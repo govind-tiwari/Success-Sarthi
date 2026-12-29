@@ -22,10 +22,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
+import androidx.compose.material.icons.automirrored.outlined.NavigateNext
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -100,6 +104,7 @@ import com.successsarthi.app.data.model.DevErrorEntry
 import com.successsarthi.app.data.model.DevHealthResponse
 import com.successsarthi.app.data.model.DevMigrationInfo
 import com.successsarthi.app.data.model.DevOrphanCheck
+import com.successsarthi.app.data.model.DevPageInfo
 import com.successsarthi.app.data.model.DevTableInfo
 import com.successsarthi.app.data.model.ImpersonationActionRequest
 import com.successsarthi.app.data.model.ImpersonationStateResponse
@@ -163,12 +168,15 @@ private val KNOWN_INTEGRATIONS = listOf(
     "supabase", "r2", "fcm", "resend", "gemini", "vercel", "firebase"
 )
 
+private const val DEFAULT_PAGE_SIZE = 25
+
 @Composable
 fun DeveloperControlPlaneScreen(
     apiBaseUrl: String,
     buildEnvironment: String,
     idToken: String,
     onClose: () -> Unit,
+    onSignOut: (() -> Unit)? = null,
 ) {
     val repository = remember(apiBaseUrl) {
         DeveloperRepository(ApiClient(baseUrl = apiBaseUrl))
@@ -179,6 +187,7 @@ fun DeveloperControlPlaneScreen(
     var isLoading by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
 
     // Ephemeral in-memory step-up session (never persisted to disk!)
     var stepUpToken by remember { mutableStateOf<String?>(null) }
@@ -225,18 +234,24 @@ fun DeveloperControlPlaneScreen(
     var errorStatusFilter by remember { mutableStateOf("open") }
     var errorSeverityFilter by remember { mutableStateOf("") }
     var errorEnvFilter by remember { mutableStateOf("") }
+    var errorOffset by remember { mutableIntStateOf(0) }
+    var errorPageInfo by remember { mutableStateOf<DevPageInfo?>(null) }
     var errorsList by remember { mutableStateOf<List<DevErrorEntry>>(emptyList()) }
     var showTestErrorDialog by remember { mutableStateOf(false) }
 
     // 6. Impersonate state
     var impersonationState by remember { mutableStateOf<ImpersonationStateResponse?>(null) }
     var pickerQuery by remember { mutableStateOf("") }
+    var pickerOffset by remember { mutableIntStateOf(0) }
+    var pickerPageInfo by remember { mutableStateOf<DevPageInfo?>(null) }
     var pickerResults by remember { mutableStateOf<SuperAdminUsersResponse?>(null) }
     var pickerTarget by remember { mutableStateOf<ImpersonateTargetSelection?>(null) }
 
     // 7. Audit state
     var auditEnvFilter by remember { mutableStateOf("") }
     var auditOutcomeFilter by remember { mutableStateOf("") }
+    var auditOffset by remember { mutableIntStateOf(0) }
+    var auditPageInfo by remember { mutableStateOf<DevPageInfo?>(null) }
     var auditLogs by remember { mutableStateOf<List<DevAuditLogEntry>>(emptyList()) }
 
     fun setNotice(msg: String, isError: Boolean = false) {
@@ -305,29 +320,65 @@ fun DeveloperControlPlaneScreen(
         envs = repository.getEnvironments(idToken)
     } }
 
-    fun loadErrors() { runWithHandling(retryOnStepUp = { loadErrors() }) {
-        errorsList = repository.getErrors(
+    fun loadErrors(offset: Int = errorOffset) { runWithHandling(retryOnStepUp = { loadErrors(offset) }) {
+        val safeOffset = offset.coerceAtLeast(0)
+        val resp = repository.getErrors(
             bearerToken = idToken,
             status = errorStatusFilter,
             severity = errorSeverityFilter,
             env = errorEnvFilter,
-        ).errors
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+        )
+        errorsList = resp.errors
+        errorOffset = resp.page?.offset ?: safeOffset
+        errorPageInfo = resp.page ?: DevPageInfo(
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+            hasMore = false,
+            nextOffset = null,
+        )
     } }
 
     fun loadImpersonation() { runWithHandling(retryOnStepUp = { loadImpersonation() }) {
         impersonationState = repository.getImpersonationState(idToken, stepUpToken)
     } }
 
-    fun searchPicker() { runWithHandling(retryOnStepUp = { searchPicker() }) {
-        pickerResults = repository.searchPickerUsers(idToken, pickerQuery)
+    fun searchPicker(offset: Int = pickerOffset) { runWithHandling(retryOnStepUp = { searchPicker(offset) }) {
+        val safeOffset = offset.coerceAtLeast(0)
+        val resp = repository.searchPickerUsers(
+            bearerToken = idToken,
+            query = pickerQuery,
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+        )
+        pickerResults = resp
+        pickerOffset = resp.page?.offset ?: safeOffset
+        pickerPageInfo = resp.page ?: DevPageInfo(
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+            hasMore = false,
+            nextOffset = null,
+        )
     } }
 
-    fun loadAudit() { runWithHandling(retryOnStepUp = { loadAudit() }) {
-        auditLogs = repository.getAuditLogs(
+    fun loadAudit(offset: Int = auditOffset) { runWithHandling(retryOnStepUp = { loadAudit(offset) }) {
+        val safeOffset = offset.coerceAtLeast(0)
+        val resp = repository.getAuditLogs(
             bearerToken = idToken,
             env = auditEnvFilter,
             outcome = auditOutcomeFilter,
-        ).logs
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+        )
+        auditLogs = resp.logs
+        auditOffset = resp.page?.offset ?: safeOffset
+        auditPageInfo = resp.page ?: DevPageInfo(
+            limit = DEFAULT_PAGE_SIZE,
+            offset = safeOffset,
+            hasMore = false,
+            nextOffset = null,
+        )
     } }
 
     fun refreshCurrentTab() {
@@ -426,6 +477,15 @@ fun DeveloperControlPlaneScreen(
                         IconButton(onClick = { refreshCurrentTab() }) {
                             Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", tint = DevPalette.Ink)
                         }
+                        if (onSignOut != null) {
+                            IconButton(onClick = { showSignOutDialog = true }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                    contentDescription = "Sign Out",
+                                    tint = DevPalette.ProdFg,
+                                )
+                            }
+                        }
                     }
 
                     if (isLoading) {
@@ -442,7 +502,7 @@ fun DeveloperControlPlaneScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(DevTab.entries) { tab ->
+                        items(DevTab.entries, key = { it.name }) { tab ->
                             val selected = activeTab == tab
                             FilterChip(
                                 selected = selected,
@@ -609,29 +669,47 @@ fun DeveloperControlPlaneScreen(
                     statusFilter = errorStatusFilter,
                     onStatusFilter = {
                         errorStatusFilter = it
-                        loadErrors()
+                        errorOffset = 0
+                        loadErrors(offset = 0)
                     },
                     severityFilter = errorSeverityFilter,
                     onSeverityFilter = {
                         errorSeverityFilter = it
-                        loadErrors()
+                        errorOffset = 0
+                        loadErrors(offset = 0)
                     },
                     envFilter = errorEnvFilter,
                     onEnvFilter = {
                         errorEnvFilter = it
-                        loadErrors()
+                        errorOffset = 0
+                        loadErrors(offset = 0)
                     },
                     errors = errorsList,
+                    pageInfo = errorPageInfo,
+                    currentOffset = errorOffset,
+                    pageSize = DEFAULT_PAGE_SIZE,
+                    onPreviousPage = {
+                        val prev = (errorOffset - DEFAULT_PAGE_SIZE).coerceAtLeast(0)
+                        loadErrors(offset = prev)
+                    },
+                    onNextPage = {
+                        val next = errorPageInfo?.nextOffset ?: (errorOffset + DEFAULT_PAGE_SIZE)
+                        loadErrors(offset = next)
+                    },
                     onUpdateStatus = { err, newStatus ->
                         runWithHandling {
                             repository.updateErrorStatus(idToken, stepUpToken, err.id, newStatus)
                             setNotice("Error marked $newStatus.")
-                            errorsList = repository.getErrors(
-                                idToken,
+                            val resp = repository.getErrors(
+                                bearerToken = idToken,
                                 status = errorStatusFilter,
                                 severity = errorSeverityFilter,
                                 env = errorEnvFilter,
-                            ).errors
+                                limit = DEFAULT_PAGE_SIZE,
+                                offset = errorOffset,
+                            )
+                            errorsList = resp.errors
+                            errorPageInfo = resp.page ?: errorPageInfo
                         }
                     },
                     onOpenTestError = { showTestErrorDialog = true },
@@ -640,8 +718,22 @@ fun DeveloperControlPlaneScreen(
                     state = impersonationState,
                     query = pickerQuery,
                     onQueryChange = { pickerQuery = it },
-                    onSearch = { searchPicker() },
+                    onSearch = {
+                        pickerOffset = 0
+                        searchPicker(offset = 0)
+                    },
                     picker = pickerResults,
+                    pageInfo = pickerPageInfo,
+                    currentOffset = pickerOffset,
+                    pageSize = DEFAULT_PAGE_SIZE,
+                    onPreviousPage = {
+                        val prev = (pickerOffset - DEFAULT_PAGE_SIZE).coerceAtLeast(0)
+                        searchPicker(offset = prev)
+                    },
+                    onNextPage = {
+                        val next = pickerPageInfo?.nextOffset ?: (pickerOffset + DEFAULT_PAGE_SIZE)
+                        searchPicker(offset = next)
+                    },
                     onSelectTarget = { pickerTarget = it },
                     onExitActive = {
                         runWithHandling {
@@ -668,14 +760,27 @@ fun DeveloperControlPlaneScreen(
                     envFilter = auditEnvFilter,
                     onEnvFilter = {
                         auditEnvFilter = it
-                        loadAudit()
+                        auditOffset = 0
+                        loadAudit(offset = 0)
                     },
                     outcomeFilter = auditOutcomeFilter,
                     onOutcomeFilter = {
                         auditOutcomeFilter = it
-                        loadAudit()
+                        auditOffset = 0
+                        loadAudit(offset = 0)
                     },
                     logs = auditLogs,
+                    pageInfo = auditPageInfo,
+                    currentOffset = auditOffset,
+                    pageSize = DEFAULT_PAGE_SIZE,
+                    onPreviousPage = {
+                        val prev = (auditOffset - DEFAULT_PAGE_SIZE).coerceAtLeast(0)
+                        loadAudit(offset = prev)
+                    },
+                    onNextPage = {
+                        val next = auditPageInfo?.nextOffset ?: (auditOffset + DEFAULT_PAGE_SIZE)
+                        loadAudit(offset = next)
+                    },
                 )
             }
         }
@@ -845,7 +950,17 @@ fun DeveloperControlPlaneScreen(
                         runWithHandling {
                             repository.sendTestError(idToken, stepUpToken, msg.trim().ifBlank { "Diagnostic test error" })
                             setNotice("Test error recorded.")
-                            errorsList = repository.getErrors(idToken, errorStatusFilter, errorSeverityFilter, errorEnvFilter).errors
+                            val resp = repository.getErrors(
+                                bearerToken = idToken,
+                                status = errorStatusFilter,
+                                severity = errorSeverityFilter,
+                                env = errorEnvFilter,
+                                limit = DEFAULT_PAGE_SIZE,
+                                offset = 0,
+                            )
+                            errorOffset = 0
+                            errorsList = resp.errors
+                            errorPageInfo = resp.page ?: errorPageInfo
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DevPalette.WarnBorder, contentColor = Color.Black),
@@ -903,6 +1018,36 @@ fun DeveloperControlPlaneScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pickerTarget = null }) { Text("Cancel", color = DevPalette.InkMuted) }
+            },
+        )
+    }
+
+    if (showSignOutDialog && onSignOut != null) {
+        AlertDialog(
+            onDismissRequest = { showSignOutDialog = false },
+            containerColor = DevPalette.SurfaceElevated,
+            title = { Text("Sign Out?", color = DevPalette.Ink) },
+            text = {
+                Text(
+                    "You will be signed out of the Developer Control Plane and your ephemeral step-up session will be cleared.",
+                    color = DevPalette.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutDialog = false
+                        stepUpToken = null
+                        stepUpExpiresAt = null
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.ProdBorder, contentColor = Color.White),
+                ) { Text("Sign Out") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutDialog = false }) {
+                    Text("Cancel", color = DevPalette.InkMuted)
+                }
             },
         )
     }
@@ -1071,7 +1216,7 @@ private fun ConfigTabContent(
                 Text("Integration Probes", style = MaterialTheme.typography.labelMedium, color = DevPalette.Ink)
                 Spacer(modifier = Modifier.height(6.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(KNOWN_INTEGRATIONS) { name ->
+                    items(KNOWN_INTEGRATIONS, key = { it }) { name ->
                         val busy = testingIntegration == name
                         OutlinedButton(
                             enabled = !busy,
@@ -1192,7 +1337,7 @@ private fun DatabaseTabContent(
     ) {
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(DbSubTab.entries) { item ->
+                items(DbSubTab.entries, key = { it.name }) { item ->
                     FilterChip(
                         selected = subTab == item,
                         onClick = { onSelectSubTab(item) },
@@ -1353,7 +1498,7 @@ private fun DatabaseTabContent(
                             }
                         }
                     }
-                    items(qr.rows) { row ->
+                    itemsIndexed(qr.rows, key = { index, row -> "row:$index:${row.hashCode()}" }) { _, row ->
                         DevCard {
                             Text(
                                 text = row.toString(),
@@ -1456,6 +1601,11 @@ private fun ErrorsTabContent(
     envFilter: String,
     onEnvFilter: (String) -> Unit,
     errors: List<DevErrorEntry>,
+    pageInfo: DevPageInfo?,
+    currentOffset: Int,
+    pageSize: Int,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
     onUpdateStatus: (DevErrorEntry, String) -> Unit,
     onOpenTestError: () -> Unit,
 ) {
@@ -1467,7 +1617,7 @@ private fun ErrorsTabContent(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf("open", "resolved", "ignored", "")) { st ->
+                    items(listOf("open", "resolved", "ignored", ""), key = { "st:$it" }) { st ->
                         FilterChip(
                             selected = statusFilter == st,
                             onClick = { onStatusFilter(st) },
@@ -1477,7 +1627,7 @@ private fun ErrorsTabContent(
                     }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf("", "uat", "production", "shared")) { e ->
+                    items(listOf("", "uat", "production", "shared"), key = { "env:$it" }) { e ->
                         FilterChip(
                             selected = envFilter == e,
                             onClick = { onEnvFilter(e) },
@@ -1488,7 +1638,7 @@ private fun ErrorsTabContent(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                        items(listOf("", "critical", "error", "warning")) { sev ->
+                        items(listOf("", "critical", "error", "warning"), key = { "sev:$it" }) { sev ->
                             FilterChip(
                                 selected = severityFilter == sev,
                                 onClick = { onSeverityFilter(sev) },
@@ -1565,6 +1715,18 @@ private fun ErrorsTabContent(
                 }
             }
         }
+        if (errors.isNotEmpty() || currentOffset > 0) {
+            item(key = "errors_pagination") {
+                DevPaginationBar(
+                    offset = pageInfo?.offset ?: currentOffset,
+                    limit = pageInfo?.limit ?: pageSize,
+                    itemCount = errors.size,
+                    hasMore = pageInfo?.hasMore == true,
+                    onPrevious = onPreviousPage,
+                    onNext = onNextPage,
+                )
+            }
+        }
     }
 }
 
@@ -1575,6 +1737,11 @@ private fun ImpersonateTabContent(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     picker: SuperAdminUsersResponse?,
+    pageInfo: DevPageInfo?,
+    currentOffset: Int,
+    pageSize: Int,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
     onSelectTarget: (ImpersonateTargetSelection) -> Unit,
     onExitActive: () -> Unit,
     onRevokeSession: (String) -> Unit,
@@ -1678,6 +1845,20 @@ private fun ImpersonateTabContent(
             }
         }
 
+        val totalPickerItems = staffUsers.size + students.size
+        if (totalPickerItems > 0 || currentOffset > 0) {
+            item(key = "picker_pagination") {
+                DevPaginationBar(
+                    offset = pageInfo?.offset ?: currentOffset,
+                    limit = pageInfo?.limit ?: pageSize,
+                    itemCount = totalPickerItems,
+                    hasMore = pageInfo?.hasMore == true,
+                    onPrevious = onPreviousPage,
+                    onNext = onNextPage,
+                )
+            }
+        }
+
         val sessions = state?.sessions.orEmpty()
         if (sessions.isNotEmpty()) {
             item {
@@ -1712,6 +1893,11 @@ private fun AuditTabContent(
     outcomeFilter: String,
     onOutcomeFilter: (String) -> Unit,
     logs: List<DevAuditLogEntry>,
+    pageInfo: DevPageInfo?,
+    currentOffset: Int,
+    pageSize: Int,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -1721,7 +1907,7 @@ private fun AuditTabContent(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf("", "success", "failure", "denied")) { out ->
+                    items(listOf("", "success", "failure", "denied"), key = { "out:$it" }) { out ->
                         FilterChip(
                             selected = outcomeFilter == out,
                             onClick = { onOutcomeFilter(out) },
@@ -1731,7 +1917,7 @@ private fun AuditTabContent(
                     }
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf("", "uat", "production", "shared")) { env ->
+                    items(listOf("", "uat", "production", "shared"), key = { "aenv:$it" }) { env ->
                         FilterChip(
                             selected = envFilter == env,
                             onClick = { onEnvFilter(env) },
@@ -1755,6 +1941,96 @@ private fun AuditTabContent(
                     Text("${log.actorEmail} → ${log.targetType}:${log.targetId}", style = MaterialTheme.typography.labelSmall, color = DevPalette.InkMuted)
                     Text("${log.environment.uppercase()} · ${log.createdAt} · cid:${log.correlationId}", style = MaterialTheme.typography.labelSmall, color = DevPalette.Accent)
                 }
+            }
+        }
+        if (logs.isNotEmpty() || currentOffset > 0) {
+            item(key = "audit_pagination") {
+                DevPaginationBar(
+                    offset = pageInfo?.offset ?: currentOffset,
+                    limit = pageInfo?.limit ?: pageSize,
+                    itemCount = logs.size,
+                    hasMore = pageInfo?.hasMore == true,
+                    onPrevious = onPreviousPage,
+                    onNext = onNextPage,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevPaginationBar(
+    offset: Int,
+    limit: Int,
+    itemCount: Int,
+    hasMore: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val canPrev = offset > 0
+    val rangeText = if (itemCount == 0) {
+        "0 items"
+    } else {
+        val start = offset + 1
+        val end = offset + itemCount
+        "$start–$end"
+    }
+    Surface(
+        color = DevPalette.Surface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, DevPalette.Border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            OutlinedButton(
+                enabled = canPrev,
+                onClick = onPrevious,
+                border = BorderStroke(1.dp, if (canPrev) DevPalette.Border else DevPalette.Border.copy(alpha = 0.4f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.NavigateBefore,
+                    contentDescription = "Previous",
+                    modifier = Modifier.size(16.dp),
+                    tint = if (canPrev) DevPalette.Ink else DevPalette.InkMuted,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    "Previous",
+                    fontSize = 11.sp,
+                    color = if (canPrev) DevPalette.Ink else DevPalette.InkMuted,
+                )
+            }
+            Text(
+                text = "$rangeText · limit $limit",
+                style = MaterialTheme.typography.labelSmall,
+                color = DevPalette.InkMuted,
+                fontFamily = JetBrainsMonoFont,
+            )
+            OutlinedButton(
+                enabled = hasMore,
+                onClick = onNext,
+                border = BorderStroke(1.dp, if (hasMore) DevPalette.Accent else DevPalette.Border.copy(alpha = 0.4f)),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    "Next",
+                    fontSize = 11.sp,
+                    color = if (hasMore) DevPalette.Accent else DevPalette.InkMuted,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.NavigateNext,
+                    contentDescription = "Next",
+                    modifier = Modifier.size(16.dp),
+                    tint = if (hasMore) DevPalette.Accent else DevPalette.InkMuted,
+                )
             }
         }
     }

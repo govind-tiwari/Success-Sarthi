@@ -1,5 +1,3 @@
-import { getFirebaseAuthHeaders } from '@/lib/backend/providers/firebase/auth';
-
 export type R2Folder =
   | 'banners'
   | 'gallery'
@@ -197,6 +195,7 @@ export async function uploadAssetToR2WithProgress(
     throw createAbortError();
   }
 
+  const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
   const headers = await getFirebaseAuthHeaders();
   const hasAuth = Boolean(headers.Authorization);
   const validation = await validateUploadFile(file, {
@@ -322,6 +321,7 @@ export async function uploadAssetToR2(
 export async function deleteAssetFromR2(
   key: string
 ): Promise<{ ok: boolean; deleted: boolean; key: string; mode?: string }> {
+  const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
   const headers = await getFirebaseAuthHeaders();
   const res = await fetch('/api/storage/r2/delete', {
     method: 'POST',
@@ -378,6 +378,7 @@ export async function getPresignedDownloadUrl(
   }
 
   const requestPromise = (async (): Promise<PresignedDownloadResult> => {
+    const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/storage/r2/presign-download', {
       method: 'POST',

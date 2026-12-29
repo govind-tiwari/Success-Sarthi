@@ -11,6 +11,7 @@ import {
   IMPERSONATION_COOKIE,
   MAX_IMPERSONATION_TTL_MS,
   extractClientIp,
+  invalidateImpersonationCache,
   readImpersonationTokenFromRequest,
   recordImpersonationAudit,
   resolveActiveImpersonation,
@@ -22,6 +23,13 @@ import type {
   ImpersonationSessionRecord,
   StudentRecord,
 } from '@/types/erp';
+
+function clampInt(raw: string | null, fallback: number, min: number, max: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
 
 function mapSession(row: Record<string, unknown>): ImpersonationSessionRecord {
   return {
@@ -87,82 +95,64 @@ export async function GET(request: Request) {
   const authCheck = await requireSuperAdmin(supabase, request);
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
 
-  const activeSession = await resolveActiveImpersonation(
-    supabase,
-    request,
-    authCheck.user
+  const url = new URL(request.url);
+  const sessionsLimit = clampInt(
+    url.searchParams.get('sessionsLimit') ?? url.searchParams.get('limit'),
+    20,
+    1,
+    100
   );
+  const sessionsOffset = clampInt(
+    url.searchParams.get('sessionsOffset') ?? url.searchParams.get('offset'),
+    0,
+    0,
+    100_000
+  );
+  const auditLimit = clampInt(url.searchParams.get('auditLimit'), 30, 1, 100);
+  const auditOffset = clampInt(url.searchParams.get('auditOffset'), 0, 0, 100_000);
 
-  const [sessionsRes, auditsRes, staffTargetsRes, studentTargetsRes] =
-    await Promise.all([
-      supabase
-        .from('impersonation_sessions')
-        .select('*')
-        .order('started_at', { ascending: false })
-        .limit(50),
-      supabase
-        .from('impersonation_audit_logs')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100),
-      supabase
-        .from('user_profiles')
-        .select('user_id, school_id, email, display_name, role, approval_status')
-        .neq('role', 'super_admin')
-        .order('last_login_at', { ascending: false })
-        .limit(300),
-      supabase
-        .from('erp_records')
-        .select('school_id, id, data')
-        .eq('collection', 'students')
-        .limit(300),
-    ]);
+  const [activeSession, sessionsRes, auditsRes] = await Promise.all([
+    resolveActiveImpersonation(supabase, request, authCheck.user),
+    supabase
+      .from('impersonation_sessions')
+      .select('*')
+      .order('started_at', { ascending: false })
+      .range(sessionsOffset, sessionsOffset + sessionsLimit),
+    supabase
+      .from('impersonation_audit_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .range(auditOffset, auditOffset + auditLimit),
+  ]);
 
-  const staffTargets = (staffTargetsRes.data ?? [])
-    .filter((u) => !isSuperAdminRole(u.role as string | null))
-    .map((u) => ({
-      targetUserId: String(u.user_id),
-      targetUserType: 'staff' as const,
-      schoolId: String(u.school_id),
-      name: String(u.display_name || u.email || u.user_id),
-      email: (u.email as string | null) ?? null,
-      role: String(u.role || 'visitor'),
-      approvalStatus: String(u.approval_status || 'pending_review'),
-    }));
+  const rawSessions = sessionsRes.data ?? [];
+  const sessionsHasMore = rawSessions.length > sessionsLimit;
+  const sessionSlice = sessionsHasMore
+    ? rawSessions.slice(0, sessionsLimit)
+    : rawSessions;
 
-  const studentTargets = (studentTargetsRes.data ?? []).map((row) => {
-    const s = (row.data as Partial<StudentRecord> | null) ?? {};
-    return {
-      targetUserId: String(s.id || row.id),
-      targetUserType: 'student' as const,
-      schoolId: String(row.school_id),
-      name: String(s.name || 'Student'),
-      loginId: String(s.loginId || s.id || row.id),
-      className: String(s.className || ''),
-      section: String(s.section || ''),
-      role: 'student',
-      status: String(s.status || 'active'),
-    };
-  });
+  const rawAudits = auditsRes.data ?? [];
+  const auditHasMore = rawAudits.length > auditLimit;
+  const auditSlice = auditHasMore ? rawAudits.slice(0, auditLimit) : rawAudits;
 
   return NextResponse.json({
     activeSession,
-    sessions: (sessionsRes.data ?? []).map((r) =>
-      mapSession(r as Record<string, unknown>)
-    ),
-    auditLogs: (auditsRes.data ?? []).map((r) =>
-      mapAudit(r as Record<string, unknown>)
-    ),
-    targets: {
-      staff: staffTargets,
-      students: studentTargets,
+    sessions: sessionSlice.map((r) => mapSession(r as Record<string, unknown>)),
+    sessionsPagination: {
+      limit: sessionsLimit,
+      offset: sessionsOffset,
+      hasMore: sessionsHasMore,
     },
-    warnings: [
-      sessionsRes.error?.message,
-      auditsRes.error?.message,
-      staffTargetsRes.error?.message,
-      studentTargetsRes.error?.message,
-    ].filter(Boolean),
+    auditLogs: auditSlice.map((r) => mapAudit(r as Record<string, unknown>)),
+    auditPagination: {
+      limit: auditLimit,
+      offset: auditOffset,
+      hasMore: auditHasMore,
+    },
+    hasMore: sessionsHasMore || auditHasMore,
+    warnings: [sessionsRes.error?.message, auditsRes.error?.message].filter(
+      Boolean
+    ),
   });
 }
 
@@ -265,26 +255,37 @@ export async function POST(request: Request) {
       targetUserEmail = (targetProfile.email as string | null) ?? null;
       targetUserRole = String(targetProfile.role || 'visitor');
     } else {
-      // Student target in erp_records
-      const { data: studentRows, error: studentErr } = await supabase
+      // Targeted student lookup in erp_records (avoids full-school JSONB table scan)
+      let matched: { id: unknown; data: unknown } | null = null;
+      const { data: byId, error: byIdErr } = await supabase
         .from('erp_records')
         .select('id, data')
         .eq('school_id', schoolId)
-        .eq('collection', 'students');
+        .eq('collection', 'students')
+        .eq('id', targetUserIdInput)
+        .maybeSingle();
 
-      if (studentErr) {
-        return NextResponse.json({ error: studentErr.message }, { status: 500 });
+      if (byIdErr) {
+        return NextResponse.json({ error: byIdErr.message }, { status: 500 });
       }
 
-      const matched = (studentRows ?? []).find((row) => {
-        const s = (row.data as Partial<StudentRecord> | null) ?? {};
-        return (
-          String(row.id) === targetUserIdInput ||
-          String(s.id || '') === targetUserIdInput ||
-          String(s.loginId || '').toUpperCase() ===
-            targetUserIdInput.toUpperCase()
-        );
-      });
+      if (byId) {
+        matched = byId;
+      } else {
+        const escapedLogin = targetUserIdInput.replace(/[%_\\]/g, '\\$&');
+        const { data: byLoginRows, error: byLoginErr } = await supabase
+          .from('erp_records')
+          .select('id, data')
+          .eq('school_id', schoolId)
+          .eq('collection', 'students')
+          .ilike('data->>loginId', escapedLogin)
+          .limit(1);
+
+        if (byLoginErr) {
+          return NextResponse.json({ error: byLoginErr.message }, { status: 500 });
+        }
+        matched = byLoginRows?.[0] ?? null;
+      }
 
       if (!matched) {
         return NextResponse.json(
@@ -329,39 +330,41 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: insertErr.message }, { status: 500 });
     }
 
-    await Promise.all([
-      recordImpersonationAudit(supabase, {
+    await recordImpersonationAudit(supabase, {
+      sessionId,
+      superAdminUid: realSuperAdmin.internalUserId,
+      superAdminEmail,
+      targetUserId: resolvedTargetUserId,
+      targetUserRole,
+      schoolId,
+      action: 'impersonation_started',
+      details: {
+        targetUserType,
+        targetUserName,
+        reason,
+        expiresAt: expiresAt.toISOString(),
+      },
+      ipAddress,
+    });
+
+    // Non-blocking secondary account audit so impersonation start responds immediately
+    void recordAccountAudit(supabase, {
+      schoolId,
+      actorUid: realSuperAdmin.internalUserId,
+      actorEmail: superAdminEmail || null,
+      targetUid: resolvedTargetUserId,
+      targetEmail: targetUserEmail,
+      action: 'admin_action',
+      newValue: {
+        event: 'impersonation_started',
         sessionId,
-        superAdminUid: realSuperAdmin.internalUserId,
-        superAdminEmail,
-        targetUserId: resolvedTargetUserId,
+        targetUserType,
         targetUserRole,
-        schoolId,
-        action: 'impersonation_started',
-        details: {
-          targetUserType,
-          targetUserName,
-          reason,
-          expiresAt: expiresAt.toISOString(),
-        },
-        ipAddress,
-      }),
-      recordAccountAudit(supabase, {
-        schoolId,
-        actorUid: realSuperAdmin.internalUserId,
-        actorEmail: superAdminEmail || null,
-        targetUid: resolvedTargetUserId,
-        targetEmail: targetUserEmail,
-        action: 'admin_action',
-        newValue: {
-          event: 'impersonation_started',
-          sessionId,
-          targetUserType,
-          targetUserRole,
-          reason,
-        },
-      }),
-    ]);
+        reason,
+      },
+    }).catch((err) => {
+      console.error('[impersonation] account audit insert error:', err instanceof Error ? err.message : err);
+    });
 
     const impersonationToken = signImpersonationToken({
       sessionId,
@@ -407,6 +410,8 @@ export async function POST(request: Request) {
     return response;
   }
 
+  invalidateImpersonationCache(sessionId);
+
   const { data: existingRow, error: fetchErr } = await supabase
     .from('impersonation_sessions')
     .select('*')
@@ -448,39 +453,41 @@ export async function POST(request: Request) {
     if (updErr) {
       return NextResponse.json({ error: updErr.message }, { status: 500 });
     }
+    invalidateImpersonationCache(sessionId);
     updatedSession = updatedRow as Record<string, unknown>;
 
-    await Promise.all([
-      recordImpersonationAudit(supabase, {
-        sessionId,
-        superAdminUid: realSuperAdmin.internalUserId,
-        superAdminEmail: realSuperAdmin.email || '',
-        targetUserId: String(existingRow.target_user_id),
-        targetUserRole: String(existingRow.target_user_role),
-        schoolId: String(existingRow.school_id),
-        action:
+    await recordImpersonationAudit(supabase, {
+      sessionId,
+      superAdminUid: realSuperAdmin.internalUserId,
+      superAdminEmail: realSuperAdmin.email || '',
+      targetUserId: String(existingRow.target_user_id),
+      targetUserRole: String(existingRow.target_user_role),
+      schoolId: String(existingRow.school_id),
+      action:
+        action === 'revoke' ? 'impersonation_revoked' : 'impersonation_ended',
+      details: {
+        durationSeconds,
+        previousStatus: existingRow.status,
+      },
+      ipAddress,
+    });
+
+    void recordAccountAudit(supabase, {
+      schoolId: String(existingRow.school_id),
+      actorUid: realSuperAdmin.internalUserId,
+      actorEmail: realSuperAdmin.email,
+      targetUid: String(existingRow.target_user_id),
+      targetEmail: (existingRow.target_user_email as string | null) ?? null,
+      action: 'admin_action',
+      newValue: {
+        event:
           action === 'revoke' ? 'impersonation_revoked' : 'impersonation_ended',
-        details: {
-          durationSeconds,
-          previousStatus: existingRow.status,
-        },
-        ipAddress,
-      }),
-      recordAccountAudit(supabase, {
-        schoolId: String(existingRow.school_id),
-        actorUid: realSuperAdmin.internalUserId,
-        actorEmail: realSuperAdmin.email,
-        targetUid: String(existingRow.target_user_id),
-        targetEmail: (existingRow.target_user_email as string | null) ?? null,
-        action: 'admin_action',
-        newValue: {
-          event:
-            action === 'revoke' ? 'impersonation_revoked' : 'impersonation_ended',
-          sessionId,
-          durationSeconds,
-        },
-      }),
-    ]);
+        sessionId,
+        durationSeconds,
+      },
+    }).catch((err) => {
+      console.error('[impersonation] account audit insert error:', err instanceof Error ? err.message : err);
+    });
   }
 
   const response = NextResponse.json({

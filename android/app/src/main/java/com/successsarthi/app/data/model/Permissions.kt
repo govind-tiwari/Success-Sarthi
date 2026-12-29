@@ -69,7 +69,8 @@ object Permissions {
 
     fun canAccessModule(role: String?, approvalStatus: String?, module: PortalModuleKey): Boolean {
         if (!isApproved(approvalStatus)) return false
-        if (module == PortalModuleKey.DEVELOPER) return isSuperAdmin(role)
+        if (isSuperAdmin(role)) return module == PortalModuleKey.DEVELOPER
+        if (module == PortalModuleKey.DEVELOPER) return false
         val normalized = AssignableRole.normalize(role) ?: return false
         return matrix[module]?.contains(normalized) == true
     }

@@ -212,31 +212,50 @@ function isValidTableName(raw: string | null | undefined): raw is string {
 
 function resolvePrimaryKeyFilter(
   spec: TableSpec,
+  rawPk: unknown,
   rawId: unknown,
   fallbackRecord?: Record<string, unknown>
 ): { filter: Record<string, string>; error?: string } {
+  const pkObj =
+    rawPk && typeof rawPk === 'object' && !Array.isArray(rawPk)
+      ? (rawPk as Record<string, unknown>)
+      : rawId && typeof rawId === 'object' && !Array.isArray(rawId)
+        ? (rawId as Record<string, unknown>)
+        : null;
+
   if (spec.pkColumns.length === 1) {
     const pk = spec.pkColumns[0];
-    const idVal =
+    const fromPkObj =
+      pkObj && pkObj[pk] !== undefined && pkObj[pk] !== null ? String(pkObj[pk]).trim() : '';
+    const fromRawId =
       typeof rawId === 'string' && rawId.trim()
         ? rawId.trim()
-        : rawId && typeof rawId === 'object' && typeof (rawId as Record<string, unknown>)[pk] === 'string'
-          ? String((rawId as Record<string, unknown>)[pk]).trim()
-          : fallbackRecord && typeof fallbackRecord[pk] === 'string'
-            ? String(fallbackRecord[pk]).trim()
-            : '';
+        : typeof rawId === 'number' && Number.isFinite(rawId)
+          ? String(rawId)
+          : '';
+    const fromFallback =
+      fallbackRecord && fallbackRecord[pk] !== undefined && fallbackRecord[pk] !== null
+        ? String(fallbackRecord[pk]).trim()
+        : '';
+    const idVal = fromPkObj || fromRawId || fromFallback;
     if (!idVal) return { filter: {}, error: `Primary key "${pk}" is required.` };
     return { filter: { [pk]: idVal } };
   }
 
   // Composite primary key
   const filter: Record<string, string> = {};
-  const idObj = rawId && typeof rawId === 'object' ? (rawId as Record<string, unknown>) : null;
   for (const col of spec.pkColumns) {
-    const val =
-      (idObj && idObj[col] !== undefined ? String(idObj[col]).trim() : '') ||
-      (col === spec.pkColumns[spec.pkColumns.length - 1] && typeof rawId === 'string' ? rawId.trim() : '') ||
-      (fallbackRecord && fallbackRecord[col] !== undefined ? String(fallbackRecord[col]).trim() : '');
+    const fromPkObj =
+      pkObj && pkObj[col] !== undefined && pkObj[col] !== null ? String(pkObj[col]).trim() : '';
+    const fromRawId =
+      col === spec.pkColumns[spec.pkColumns.length - 1] && typeof rawId === 'string'
+        ? rawId.trim()
+        : '';
+    const fromFallback =
+      fallbackRecord && fallbackRecord[col] !== undefined && fallbackRecord[col] !== null
+        ? String(fallbackRecord[col]).trim()
+        : '';
+    const val = fromPkObj || fromRawId || fromFallback;
     if (!val) {
       return {
         filter: {},
@@ -277,7 +296,9 @@ export async function GET(request: Request) {
   const action = String(url.searchParams.get('action') || 'health').trim().toLowerCase();
   const table = url.searchParams.get('table')?.trim() || '';
   const search = sanitizeSearchTerm(url.searchParams.get('search'));
-  const rawLimit = Number(url.searchParams.get('limit') || '50');
+  const rawLimit = Number(url.searchParams.get('limit') ?? '25');
+  const rawOffset = Number(url.searchParams.get('offset') ?? '0');
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
 
   try {
     switch (action) {
@@ -343,20 +364,21 @@ export async function GET(request: Request) {
           );
         }
         const spec = TABLE_ALLOWLIST[table];
-        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 50;
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 25;
 
+        // Fetch limit + 1 rows to compute hasMore without expensive count: 'exact'
         let query = supabase
           .from(table)
-          .select('*', { count: 'exact' })
+          .select('*')
           .order(spec.orderBy, { ascending: false })
-          .limit(limit);
+          .range(offset, offset + limit);
 
         if (search && spec.searchColumns.length > 0) {
           const orExpr = spec.searchColumns.map((col) => `${col}.ilike.%${search}%`).join(',');
           query = query.or(orExpr);
         }
 
-        const { data, count, error } = await query;
+        const { data, error } = await query;
         if (error) {
           return NextResponse.json(
             { error: redactSensitiveString(error.message) },
@@ -364,14 +386,20 @@ export async function GET(request: Request) {
           );
         }
 
-        const rows = (data ?? []).map((row) => sanitizeTableRow(row as Record<string, unknown>, spec));
+        const rawRows = data ?? [];
+        const hasMore = rawRows.length > limit;
+        const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+        const nextOffset = hasMore ? offset + limit : null;
+        const rows = pageRows.map((row) => sanitizeTableRow(row as Record<string, unknown>, spec));
+
         return NextResponse.json(
           {
             table,
+            primaryKey: spec.pkColumns,
             primaryKeys: spec.pkColumns,
             allowWrite: spec.allowWrite && !STRICTLY_PROTECTED_MUTATION_TABLES.has(table),
             rows,
-            total: typeof count === 'number' ? count : rows.length,
+            page: { limit, offset, hasMore, nextOffset },
           },
           { headers: { 'x-correlation-id': correlationId } }
         );
@@ -520,6 +548,7 @@ export async function POST(request: Request) {
     action?: string;
     table?: string;
     id?: unknown;
+    pk?: Record<string, unknown>;
     record?: Record<string, unknown>;
   } | null;
 
@@ -631,8 +660,13 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, row: sanitized }, { headers: { 'x-correlation-id': correlationId } });
     }
 
-    // update / delete require valid PK filter
-    const { filter, error: pkError } = resolvePrimaryKeyFilter(spec, body?.id, record ?? undefined);
+    // update / delete require valid PK filter (supports composite pk object or legacy id)
+    const { filter, error: pkError } = resolvePrimaryKeyFilter(
+      spec,
+      body?.pk,
+      body?.id,
+      record ?? undefined
+    );
     if (pkError) {
       return NextResponse.json({ error: pkError }, { status: 400, headers: { 'x-correlation-id': correlationId } });
     }

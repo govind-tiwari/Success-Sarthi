@@ -34,6 +34,8 @@ export function getRecentImageErrors(): { url: string; r2Key?: string; timestamp
 
 interface SafeImageProps {
   src?: string;
+  srcSet?: string;
+  sizes?: string;
   r2Key?: string;
   alt: string;
   className?: string;
@@ -49,6 +51,8 @@ interface SafeImageProps {
 
 export const SafeImage: React.FC<SafeImageProps> = ({
   src,
+  srcSet,
+  sizes,
   r2Key,
   alt,
   className = 'w-full h-full object-cover',
@@ -173,9 +177,14 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     );
   }
 
+  const trimmedSrcForAttrs = typeof src === 'string' ? src.trim() : '';
+  const useResponsiveAttrs = Boolean(srcSet && resolvedSrc === trimmedSrcForAttrs);
+
   return (
     <img
       src={resolvedSrc}
+      srcSet={useResponsiveAttrs ? srcSet : undefined}
+      sizes={useResponsiveAttrs ? sizes : undefined}
       alt={alt}
       loading={loading}
       decoding={decoding}

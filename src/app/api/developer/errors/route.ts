@@ -11,6 +11,21 @@ export const dynamic = 'force-dynamic';
 const VALID_STATUSES = ['open', 'resolved', 'ignored'] as const;
 const VALID_SEVERITIES = ['critical', 'error', 'warning'] as const;
 
+function sanitizeFilterTerm(raw: string | null): string {
+  return String(raw || '')
+    .replace(/[^a-zA-Z0-9 .@_:/-]/g, '')
+    .trim()
+    .slice(0, 80);
+}
+
+function parsePagination(url: URL) {
+  const rawLimit = Number(url.searchParams.get('limit') ?? '25');
+  const rawOffset = Number(url.searchParams.get('offset') ?? '0');
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.floor(rawLimit), 100)) : 25;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  return { limit, offset };
+}
+
 function mapErrorRow(row: Record<string, unknown>) {
   return {
     id: String(row.id),
@@ -61,15 +76,18 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
+  const { limit, offset } = parsePagination(url);
   const statusParam = url.searchParams.get('status')?.trim().toLowerCase() || '';
   const severityParam = url.searchParams.get('severity')?.trim().toLowerCase() || '';
   const envParam = url.searchParams.get('env')?.trim().toLowerCase() || '';
+  const searchParam = sanitizeFilterTerm(url.searchParams.get('search'));
 
+  // Fetch limit + 1 rows to compute hasMore without expensive count: 'exact'
   let query = supabase
     .from('developer_error_events')
     .select('*')
     .order('last_seen_at', { ascending: false })
-    .limit(100);
+    .range(offset, offset + limit);
 
   if (statusParam && (VALID_STATUSES as readonly string[]).includes(statusParam)) {
     query = query.eq('status', statusParam);
@@ -80,6 +98,17 @@ export async function GET(request: Request) {
   if (envParam && ['uat', 'production', 'development'].includes(envParam)) {
     query = query.eq('environment', envParam);
   }
+  if (searchParam) {
+    query = query.or(
+      [
+        `error_type.ilike.%${searchParam}%`,
+        `message.ilike.%${searchParam}%`,
+        `component.ilike.%${searchParam}%`,
+        `route.ilike.%${searchParam}%`,
+        `correlation_id.ilike.%${searchParam}%`,
+      ].join(',')
+    );
+  }
 
   const { data, error } = await query;
   if (error) {
@@ -89,8 +118,16 @@ export async function GET(request: Request) {
     );
   }
 
-  const errors = (data ?? []).map((row) => mapErrorRow(row as Record<string, unknown>));
-  return NextResponse.json({ errors }, { headers: { 'x-correlation-id': correlationId } });
+  const rawRows = data ?? [];
+  const hasMore = rawRows.length > limit;
+  const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+  const nextOffset = hasMore ? offset + limit : null;
+
+  const errors = pageRows.map((row) => mapErrorRow(row as Record<string, unknown>));
+  return NextResponse.json(
+    { errors, page: { limit, offset, hasMore, nextOffset } },
+    { headers: { 'x-correlation-id': correlationId } }
+  );
 }
 
 export async function PATCH(request: Request) {

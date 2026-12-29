@@ -52,6 +52,22 @@ const FALLBACK_GRADES = [
   'Grade 10',
 ];
 
+const LOCAL_RESPONSIVE_WIDTHS: Record<string, { full: number; small: number }> = {
+  '/assets/images/campus.webp': { full: 960, small: 480 },
+  '/assets/images/classroom.webp': { full: 640, small: 480 },
+  '/assets/images/lab.webp': { full: 640, small: 480 },
+  '/assets/images/library.webp': { full: 640, small: 480 },
+};
+
+function getLocalResponsiveSrcSet(mediaUrl?: string): string | undefined {
+  if (!mediaUrl) return undefined;
+  const trimmed = mediaUrl.trim();
+  const spec = LOCAL_RESPONSIVE_WIDTHS[trimmed];
+  if (!spec) return undefined;
+  const smallUrl = trimmed.replace(/\.webp$/, `-${spec.small}.webp`);
+  return `${smallUrl} ${spec.small}w, ${trimmed} ${spec.full}w`;
+}
+
 function getSectionToneClasses(tone?: WebsiteSectionConfig['backgroundTone']): {
   wrapper: string;
   heading: string;
@@ -457,9 +473,11 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </div>
                 </div>
 
-                <div className="lg:col-span-7 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 min-h-[300px] lg:min-h-[420px]">
+                <div className="lg:col-span-7 aspect-[16/9] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                   <SafeImage
                     src={hero?.mediaUrl}
+                    srcSet={getLocalResponsiveSrcSet(hero?.mediaUrl)}
+                    sizes="(max-width: 768px) 100vw, 58vw"
                     r2Key={hero?.r2Key}
                     alt={`${settings.schoolName} campus architecture`}
                     className="h-full w-full object-cover"
@@ -469,8 +487,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     loading="eager"
                     fetchPriority="high"
                     decoding="sync"
-                    width={1200}
-                    height={670}
+                    width={960}
+                    height={536}
                   />
                 </div>
               </div>
@@ -576,19 +594,21 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     }`}
                   >
                     <div
-                      className={`overflow-hidden bg-slate-100 ${
-                        idx === 0 ? 'lg:w-1/2 min-h-[240px]' : 'aspect-[4/3]'
+                      className={`aspect-[4/3] overflow-hidden bg-slate-100 ${
+                        idx === 0 ? 'lg:w-1/2' : ''
                       }`}
                     >
                       <SafeImage
                         src={item.mediaUrl}
+                        srcSet={getLocalResponsiveSrcSet(item.mediaUrl)}
+                        sizes="(max-width: 768px) 100vw, 33vw"
                         r2Key={item.r2Key}
                         alt={item.title}
                         fallbackLabel={item.title}
                         schoolLogoUrl={settings.schoolLogoUrl}
                         schoolName={settings.schoolName}
-                        width={900}
-                        height={675}
+                        width={640}
+                        height={478}
                         loading="lazy"
                         decoding="async"
                       />
@@ -652,14 +672,16 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <div className="aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                       <SafeImage
                         src={photo.mediaUrl}
+                        srcSet={getLocalResponsiveSrcSet(photo.mediaUrl)}
+                        sizes="(max-width: 768px) 100vw, 33vw"
                         r2Key={photo.r2Key}
                         alt={photo.title}
                         fallbackLabel={photo.title}
                         schoolLogoUrl={settings.schoolLogoUrl}
                         schoolName={settings.schoolName}
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                        width={900}
-                        height={675}
+                        width={640}
+                        height={478}
                         loading="lazy"
                         decoding="async"
                       />

@@ -2,13 +2,6 @@
 
 import { getPublicEnvironment } from '@/lib/config/environment';
 import { getAwsPublicConfig } from './config';
-import {
-  getFirebaseAuthHeaders,
-  getFirebaseCurrentUser,
-  onFirebaseAuthChange,
-  signInWithFirebaseGoogle,
-  signOutFromFirebase,
-} from '../firebase/auth';
 import type {
   AllocatedStudentId,
   AppUser,
@@ -79,6 +72,7 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async getCurrentUser(): Promise<AppUser | null> {
     if (this.useFirebaseAuth) {
+      const { getFirebaseCurrentUser } = await import('../firebase/auth');
       return getFirebaseCurrentUser();
     }
     return null;
@@ -86,7 +80,16 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   onAuthChange(callback: (user: AppUser | null) => void): () => void {
     if (this.useFirebaseAuth) {
-      return onFirebaseAuthChange(callback);
+      let active = true;
+      let unsubscribe: (() => void) | undefined;
+      void import('../firebase/auth').then(({ onFirebaseAuthChange }) => {
+        if (!active) return;
+        unsubscribe = onFirebaseAuthChange(callback);
+      });
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
     }
     callback(null);
     return () => {};
@@ -94,6 +97,7 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async signIn(): Promise<AppUser | null> {
     if (this.useFirebaseAuth) {
+      const { signInWithFirebaseGoogle } = await import('../firebase/auth');
       return signInWithFirebaseGoogle();
     }
     this.assertConfigured();
@@ -102,6 +106,7 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async signOut(): Promise<void> {
     if (this.useFirebaseAuth) {
+      const { signOutFromFirebase } = await import('../firebase/auth');
       return signOutFromFirebase();
     }
     // No-op until Cognito session is active.
@@ -112,6 +117,7 @@ export class AwsBackendAdapter implements BackendAdapter {
     if (!cfg.appSyncEndpoint) {
       return { ...INITIAL_SETTINGS, schoolId: this.schoolId };
     }
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch(
       `/api/aws/erp?collection=settings&schoolId=${encodeURIComponent(this.schoolId)}`,
@@ -143,6 +149,7 @@ export class AwsBackendAdapter implements BackendAdapter {
         users: [],
       };
     }
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch(
       `/api/aws/erp?schoolId=${encodeURIComponent(this.schoolId)}`,
@@ -158,6 +165,7 @@ export class AwsBackendAdapter implements BackendAdapter {
   async loadVisiblePublicContent(): Promise<PublicContentItem[]> {
     const cfg = getAwsPublicConfig();
     if (!cfg.appSyncEndpoint) return [];
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch(
       `/api/aws/public-content?schoolId=${encodeURIComponent(this.schoolId)}`,
@@ -171,6 +179,7 @@ export class AwsBackendAdapter implements BackendAdapter {
   async saveAdmissionEnquiry(
     enquiry: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>
   ): Promise<SaveAdmissionResult> {
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/admissions', {
       method: 'POST',
@@ -185,6 +194,7 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/settings', {
       method: 'PUT',
@@ -198,6 +208,7 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async appendAuditLog(entry: AuditLogInput): Promise<void> {
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/audit-logs', {
       method: 'POST',
@@ -212,6 +223,7 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async syncUserProfile(user: AppUser, isSignIn = true): Promise<string[]> {
     try {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/aws/auth-sync', {
         method: 'POST',
@@ -232,6 +244,7 @@ export class AwsBackendAdapter implements BackendAdapter {
 
   async recordActivity(event: UserActivityInput): Promise<string[]> {
     try {
+      const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
       const res = await fetch('/api/aws/auth-sync', {
         method: 'POST',
@@ -262,6 +275,7 @@ export class AwsBackendAdapter implements BackendAdapter {
     records: T[]
   ): Promise<void> {
     const explicitSchoolId = (records[0] as { schoolId?: string } | undefined)?.schoolId;
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/erp', {
       method: 'PUT',
@@ -275,6 +289,7 @@ export class AwsBackendAdapter implements BackendAdapter {
   }
 
   async deleteErpRecord(collection: ErpCollectionKey, id: string): Promise<void> {
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch(
       `/api/aws/erp?schoolId=${encodeURIComponent(this.schoolId)}&collection=${encodeURIComponent(collection)}&id=${encodeURIComponent(id)}`,
@@ -290,6 +305,7 @@ export class AwsBackendAdapter implements BackendAdapter {
     currentSettings?: SchoolSettings,
     enrollmentType: 'school' | 'coaching' = 'school'
   ): Promise<AllocatedStudentId> {
+    const { getFirebaseAuthHeaders } = await import('../firebase/auth');
     const headers = await getFirebaseAuthHeaders();
     const res = await fetch('/api/aws/erp', {
       method: 'POST',
