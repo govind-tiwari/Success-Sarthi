@@ -1722,8 +1722,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             onSignOutPending={handleSignOut}
             onOpenPortal={handleOpenPortalEntry}
             onAdmissionCreated={(record) => {
+              // Already persisted server-side by POST /api/uat/erp (action: submitAdmission).
               setAdmissions((prev) => [record, ...prev]);
-              persistOne('admissions', record, record.applicantName);
             }}
           />
         )
@@ -1741,8 +1741,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           onSignOutPending={handleSignOut}
           onOpenPortal={handleOpenPortalEntry}
           onAdmissionCreated={(record) => {
+            // Already persisted server-side by POST /api/uat/erp (action: submitAdmission).
             setAdmissions((prev) => [record, ...prev]);
-            persistOne('admissions', record, record.applicantName);
           }}
         />
       ) : (

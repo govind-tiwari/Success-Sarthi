@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { revalidatePath } from 'next/cache';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { computeToppers, formatCoachingId, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canAccessModule, canReadAdminConsole, canWriteCollection, normalizeRole } from '@/lib/auth/permissions';
 import {
@@ -1166,43 +1166,47 @@ export async function POST(request: Request) {
       createdAt,
     };
 
-    const { error } = await supabase.from('admission_enquiries').insert({
-      id,
-      school_id: schoolId,
-      applicant_name: applicantName,
-      target_class: targetClass,
-      guardian_name: guardianName,
-      phone,
-      email,
-      notes,
-      document_key: documentKey,
-      status: 'pending',
-    });
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-    const { error: erpError } = await supabase.from('erp_records').upsert(
-      {
-        school_id: schoolId,
-        collection: 'admissions',
+    const [{ error }, { error: erpError }] = await Promise.all([
+      supabase.from('admission_enquiries').insert({
         id,
-        data: allowlistedAdmission,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'school_id,collection,id' }
-    );
+        school_id: schoolId,
+        applicant_name: applicantName,
+        target_class: targetClass,
+        guardian_name: guardianName,
+        phone,
+        email,
+        notes,
+        document_key: documentKey,
+        status: 'pending',
+      }),
+      supabase.from('erp_records').upsert(
+        {
+          school_id: schoolId,
+          collection: 'admissions',
+          id,
+          data: allowlistedAdmission,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'school_id,collection,id' }
+      ),
+    ]);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (erpError) return NextResponse.json({ error: erpError.message }, { status: 500 });
 
-    await notifyAdmissionSubmitted(supabase, {
-      schoolId,
-      admissionId: id,
-      applicantName,
-      targetClass,
-      guardianName,
-      phone,
-      email,
-      notes,
-      documentName: e.documentName ? String(e.documentName).trim().slice(0, 140) : undefined,
-    }).catch(() => {});
+    const documentName = e.documentName ? String(e.documentName).trim().slice(0, 140) : undefined;
+    after(async () => {
+      await notifyAdmissionSubmitted(supabase, {
+        schoolId,
+        admissionId: id,
+        applicantName,
+        targetClass,
+        guardianName,
+        phone,
+        email,
+        notes,
+        documentName,
+      }).catch(() => {});
+    });
 
     return NextResponse.json({ ok: true, id, storedIn: 'School Admissions Desk' });
   }

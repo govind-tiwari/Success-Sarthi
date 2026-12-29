@@ -454,20 +454,24 @@ export async function notifyAdmissionSubmitted(
   }
 ): Promise<void> {
   const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  const tasks: Promise<unknown>[] = [];
+
   if (dir) {
-    await dispatchBusinessNotification(supabase, {
-      schoolId: params.schoolId,
-      eventType: 'admissions.enquiry_submitted',
-      entityId: params.admissionId,
-      title: `New Admission Enquiry: ${params.applicantName}`,
-      body: `${params.applicantName} applied for ${params.targetClass}. Guardian: ${params.guardianName}.`,
-      recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
-      actionRoute: 'people',
-      data: {
-        admissionId: params.admissionId,
-        targetClass: params.targetClass,
-      },
-    }).catch(() => {});
+    tasks.push(
+      dispatchBusinessNotification(supabase, {
+        schoolId: params.schoolId,
+        eventType: 'admissions.enquiry_submitted',
+        entityId: params.admissionId,
+        title: `New Admission Enquiry: ${params.applicantName}`,
+        body: `${params.applicantName} applied for ${params.targetClass}. Guardian: ${params.guardianName}.`,
+        recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
+        actionRoute: 'people',
+        data: {
+          admissionId: params.admissionId,
+          targetClass: params.targetClass,
+        },
+      }).catch(() => {})
+    );
   }
 
   // Send Resend email to primary admin and all active owner emails (deduplicated)
@@ -508,16 +512,20 @@ export async function notifyAdmissionSubmitted(
       timestampIso: new Date().toISOString(),
       adminPortalUrl: portalBase || undefined,
     });
-    await Promise.allSettled(
-      Array.from(adminEmailSet).map((to) =>
+    for (const to of adminEmailSet) {
+      tasks.push(
         dispatchResendEmail({
           to,
           subject: emailContent.subject,
           html: emailContent.html,
           text: emailContent.text,
         })
-      )
-    );
+      );
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
   }
 }
 
