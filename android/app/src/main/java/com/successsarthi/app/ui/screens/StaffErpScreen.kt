@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -149,14 +151,25 @@ fun StaffErpScreen(
     val staff = state.staffSession
     val role = staff?.role
     val approval = staff?.approvalStatus
-    val allowedModules = remember(role, approval) {
-        PortalModuleKey.entries.filter { Permissions.canAccessModule(role, approval, it) }
+    val canOpenDevPlane = remember(role, approval) {
+        Permissions.isSuperAdmin(role) && Permissions.isApproved(approval)
     }
+    val allowedModules = remember(role, approval) {
+        PortalModuleKey.entries.filter {
+            it != PortalModuleKey.DEVELOPER && Permissions.canAccessModule(role, approval, it)
+        }
+    }
+    var showDevPlane by remember { mutableStateOf(false) }
     var activeModule by remember(allowedModules) {
         mutableStateOf(allowedModules.firstOrNull() ?: PortalModuleKey.OVERVIEW)
     }
-    LaunchedEffect(state.pendingDeepLinkRoute, allowedModules) {
+    LaunchedEffect(state.pendingDeepLinkRoute, allowedModules, canOpenDevPlane) {
         val raw = state.pendingDeepLinkRoute?.trim()?.lowercase() ?: return@LaunchedEffect
+        if (raw == "developer" || raw == "dev" || raw == "control-plane") {
+            if (canOpenDevPlane) showDevPlane = true
+            onConsumeDeepLink()
+            return@LaunchedEffect
+        }
         val mapped = when (raw) {
             "attendance" -> PortalModuleKey.ATTENDANCE
             "marks", "academics" -> PortalModuleKey.ACADEMICS
@@ -322,6 +335,16 @@ fun StaffErpScreen(
                                 expanded = overflowMenuOpen,
                                 onDismissRequest = { overflowMenuOpen = false },
                             ) {
+                                if (canOpenDevPlane) {
+                                    DropdownMenuItem(
+                                        text = { Text("Dev Plane", fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { Icon(Icons.Outlined.Terminal, contentDescription = null, tint = SarthiColors.Navy) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showDevPlane = true
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.cd_school_home)) },
                                     leadingIcon = { Icon(Icons.Outlined.Home, contentDescription = null) },
@@ -347,6 +370,30 @@ fun StaffErpScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (canOpenDevPlane) {
+                            item(key = "dev_plane_entry") {
+                                FilterChip(
+                                    selected = showDevPlane,
+                                    onClick = { showDevPlane = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Terminal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                    label = { Text("Dev Plane", fontWeight = FontWeight.SemiBold) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = SarthiColors.NavyDeep,
+                                        labelColor = Color.White,
+                                        iconColor = SarthiColors.Gold,
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                        selectedLeadingIconColor = SarthiColors.Gold,
+                                    ),
+                                )
+                            }
+                        }
                         items(allowedModules) { mod ->
                             FilterChip(
                                 selected = activeModule == mod,
@@ -594,6 +641,7 @@ fun StaffErpScreen(
                         )
                     }
                 }
+                PortalModuleKey.DEVELOPER -> Unit
             }
         }
     }
@@ -684,6 +732,24 @@ fun StaffErpScreen(
                 }
             },
         )
+    }
+
+    val devIdToken = staff?.idToken
+    if (showDevPlane && canOpenDevPlane && !devIdToken.isNullOrBlank()) {
+        Dialog(
+            onDismissRequest = { showDevPlane = false },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            DeveloperControlPlaneScreen(
+                apiBaseUrl = state.envConfig.apiBaseUrl,
+                buildEnvironment = state.envConfig.appEnv.wireValue,
+                idToken = devIdToken,
+                onClose = { showDevPlane = false },
+            )
+        }
     }
     }
 }

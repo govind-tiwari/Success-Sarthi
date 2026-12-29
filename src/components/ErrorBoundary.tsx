@@ -21,8 +21,38 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return { hasError: true, message: readable };
   }
 
-  componentDidCatch(error: Error) {
+  componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('Application boundary caught error:', error);
+    try {
+      if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+      const payload = {
+        source: 'error_boundary',
+        errorType: error.name || 'Error',
+        message: (error.message || 'Unknown error').slice(0, 1000),
+        stackTrace: (error.stack || '').slice(0, 4000),
+        component: 'ErrorBoundary',
+        route: window.location?.pathname || '',
+        contextJson: {
+          componentStack: (errorInfo?.componentStack || '').slice(0, 2000),
+        },
+      };
+      void import('../lib/backend/providers/firebase/auth')
+        .then(async ({ getFirebaseAuthHeaders }) => {
+          const headers = await getFirebaseAuthHeaders({ includeImpersonation: false });
+          if (!headers.Authorization) return;
+          await fetch('/api/developer/errors', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            keepalive: true,
+          });
+        })
+        .catch(() => {
+          // Best-effort reporting must never disrupt the fallback UI
+        });
+    } catch {
+      // Best-effort reporting must never disrupt the fallback UI
+    }
   }
 
   render() {

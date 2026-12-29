@@ -51,19 +51,28 @@ class ApiClient(
         return "$cleanBase/${path.trimStart('/')}"
     }
 
-    suspend fun get(path: String, bearerToken: String? = null): String = execute(
+    suspend fun get(
+        path: String,
+        bearerToken: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String = execute(
         Request.Builder()
             .url(resolveUrl(path))
             .get()
-            .applyAuth(bearerToken)
+            .applyAuth(bearerToken, extraHeaders)
             .build()
     )
 
-    suspend fun post(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
+    suspend fun post(
+        path: String,
+        bodyJson: String,
+        bearerToken: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String = execute(
         Request.Builder()
             .url(resolveUrl(path))
             .post(bodyJson.toRequestBody(jsonMediaType))
-            .applyAuth(bearerToken)
+            .applyAuth(bearerToken, extraHeaders)
             .build()
     )
 
@@ -106,26 +115,43 @@ class ApiClient(
         }
     }
 
-    suspend fun patch(path: String, bodyJson: String, bearerToken: String? = null): String = execute(
+    suspend fun patch(
+        path: String,
+        bodyJson: String,
+        bearerToken: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String = execute(
         Request.Builder()
             .url(resolveUrl(path))
             .patch(bodyJson.toRequestBody(jsonMediaType))
-            .applyAuth(bearerToken)
+            .applyAuth(bearerToken, extraHeaders)
             .build()
     )
 
-    suspend fun delete(path: String, bearerToken: String? = null): String = execute(
+    suspend fun delete(
+        path: String,
+        bearerToken: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String = execute(
         Request.Builder()
             .url(resolveUrl(path))
             .delete()
-            .applyAuth(bearerToken)
+            .applyAuth(bearerToken, extraHeaders)
             .build()
     )
 
-    private fun Request.Builder.applyAuth(bearerToken: String?): Request.Builder {
+    private fun Request.Builder.applyAuth(
+        bearerToken: String?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Request.Builder {
         header("Accept", "application/json")
         if (!bearerToken.isNullOrBlank()) {
             header("Authorization", "Bearer $bearerToken")
+        }
+        extraHeaders.forEach { (key, value) ->
+            if (key.isNotBlank() && value.isNotBlank()) {
+                header(key, value)
+            }
         }
         return this
     }

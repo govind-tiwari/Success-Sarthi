@@ -34,6 +34,7 @@ enum class PortalModuleKey(val label: String) {
     CMS("Website"),
     AUDIT("Users"),
     SETTINGS("Cloud"),
+    DEVELOPER("Dev Plane"),
 }
 
 object Permissions {
@@ -63,8 +64,12 @@ object Permissions {
     fun isApproved(approvalStatus: String?): Boolean =
         approvalStatus != "pending_review" && approvalStatus != "suspended"
 
+    fun isSuperAdmin(role: String?): Boolean =
+        role?.trim()?.lowercase() == "super_admin"
+
     fun canAccessModule(role: String?, approvalStatus: String?, module: PortalModuleKey): Boolean {
         if (!isApproved(approvalStatus)) return false
+        if (module == PortalModuleKey.DEVELOPER) return isSuperAdmin(role)
         val normalized = AssignableRole.normalize(role) ?: return false
         return matrix[module]?.contains(normalized) == true
     }
@@ -97,8 +102,10 @@ object Permissions {
         }
     }
 
-    fun roleDisplayLabel(role: String?): String =
-        AssignableRole.normalize(role)?.label ?: "Pending Role Assignment"
+    fun roleDisplayLabel(role: String?): String = when {
+        isSuperAdmin(role) -> "Super Admin"
+        else -> AssignableRole.normalize(role)?.label ?: "Pending Role Assignment"
+    }
 
     fun validateNewStudentPassword(newPassword: String, loginId: String): String? {
         if (newPassword.length < 8) return "New password must be at least 8 characters long."

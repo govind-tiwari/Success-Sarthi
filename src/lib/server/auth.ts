@@ -23,6 +23,7 @@ import {
   recordImpersonationAudit,
   resolveActiveImpersonation,
 } from './impersonation';
+import { requireDeveloperStepUp } from './devAudit';
 
 export {
   DEFAULT_ADMIN_EMAIL,
@@ -42,6 +43,7 @@ export interface VerifiedIdentity {
   displayName: string | null;
   emailVerified: boolean;
   provider: 'firebase';
+  authTimeSec?: number;
 }
 
 export interface ImpersonationMetadata {
@@ -70,15 +72,21 @@ const TOKEN_CACHE_MAX_ENTRIES = 500;
 const TOKEN_CACHE_MAX_TTL_MS = 60_000;
 const verifiedTokenCache = new Map<string, { identity: VerifiedIdentity; expiresAtMs: number }>();
 
-function decodeJwtExpMs(idToken: string): number | null {
+function decodeJwtClaims(idToken: string): { expMs: number | null; authTimeSec?: number } {
   try {
     const parts = idToken.split('.');
-    if (parts.length < 2) return null;
+    if (parts.length < 2) return { expMs: null };
     const payloadJson = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
-    const payload = JSON.parse(payloadJson) as { exp?: number };
-    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+    const payload = JSON.parse(payloadJson) as { exp?: number; auth_time?: number };
+    const expMs =
+      typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+    const authTimeSec =
+      typeof payload.auth_time === 'number' && Number.isFinite(payload.auth_time)
+        ? payload.auth_time
+        : undefined;
+    return { expMs, authTimeSec };
   } catch {
-    return null;
+    return { expMs: null };
   }
 }
 
@@ -150,17 +158,18 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
     } | null;
     const u = data?.users?.[0];
     if (!u?.localId) return null;
+    const jwtClaims = decodeJwtClaims(idToken);
     const identity: VerifiedIdentity = {
       uid: u.localId,
       email: u.email ?? null,
       displayName: u.displayName ?? null,
       emailVerified: Boolean(u.emailVerified),
       provider: 'firebase',
+      ...(jwtClaims.authTimeSec !== undefined ? { authTimeSec: jwtClaims.authTimeSec } : {}),
     };
 
-    const jwtExpMs = decodeJwtExpMs(idToken);
     const maxAllowedExp = now + TOKEN_CACHE_MAX_TTL_MS;
-    const expiresAtMs = jwtExpMs ? Math.min(jwtExpMs - 5_000, maxAllowedExp) : maxAllowedExp;
+    const expiresAtMs = jwtClaims.expMs ? Math.min(jwtClaims.expMs - 5_000, maxAllowedExp) : maxAllowedExp;
     if (expiresAtMs > now + 2_000) {
       if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
         const oldestKey = verifiedTokenCache.keys().next().value;
@@ -291,8 +300,8 @@ export function getAuthorizedSchoolId(requestedSchoolId?: string | null): string
 }
 
 /**
- * Strictly requires the real authenticated actor to be an approved Platform Super Admin.
- * NEVER grants Super Admin privileges from an impersonated session.
+ * Strictly requires the real authenticated actor to be the single verified Platform Super Admin.
+ * NEVER grants Super Admin privileges from an impersonated session or non-matching email.
  */
 export async function requireSuperAdmin(
   supabase: SupabaseClient,
@@ -312,7 +321,11 @@ export async function requireSuperAdmin(
     schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi'
   ).slice(0, 64);
   const user = await resolveAuthorizedUser(supabase, verified, resolvedSchoolId);
-  if (user.approvalStatus !== 'approved' || !isSuperAdminRole(user.role)) {
+  if (
+    user.approvalStatus !== 'approved' ||
+    !isSuperAdminRole(user.role) ||
+    !isSuperAdminEmail(verified.email, verified.emailVerified)
+  ) {
     return {
       errorResponse: NextResponse.json(
         { error: 'Platform Super Admin privileges required.' },
@@ -321,6 +334,44 @@ export async function requireSuperAdmin(
     };
   }
   return { user };
+}
+
+/**
+ * Strict Developer Control Plane guard:
+ * - Rejects any request carrying an active impersonation token
+ * - Enforces single verified Super Admin email + approved super_admin role
+ * - Optionally enforces MFA/recent-auth step-up verification
+ */
+export async function requireDeveloperSuperAdmin(
+  supabase: SupabaseClient,
+  request: Request,
+  opts?: { requireStepUp?: boolean; schoolId?: string }
+): Promise<{
+  user?: AuthorizedUserContext;
+  errorResponse?: NextResponse;
+  stepUpMethod?: 'totp' | 'recent_auth';
+}> {
+  if (readImpersonationTokenFromRequest(request)) {
+    return {
+      errorResponse: NextResponse.json(
+        { error: 'Developer Control Plane endpoints cannot be accessed while impersonating another user.' },
+        { status: 403 }
+      ),
+    };
+  }
+
+  const res = await requireSuperAdmin(supabase, request, opts?.schoolId);
+  if (res.errorResponse || !res.user) return res;
+
+  if (opts?.requireStepUp) {
+    const stepUp = requireDeveloperStepUp(request, res.user);
+    if (!stepUp.ok) {
+      return { errorResponse: stepUp.errorResponse };
+    }
+    return { user: res.user, stepUpMethod: stepUp.method };
+  }
+
+  return { user: res.user };
 }
 
 export async function requireStaffOrAdmin(

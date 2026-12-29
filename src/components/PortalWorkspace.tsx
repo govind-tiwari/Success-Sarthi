@@ -32,7 +32,7 @@ import { CmsManagerModule } from './erp/CmsManagerModule';
 import { CloudStorageSettings } from './erp/CloudStorageSettings';
 import { PeopleClassesModule } from './erp/PeopleClassesModule';
 import { OperationsModule } from './erp/OperationsModule';
-import { SuperAdminDashboard } from './erp/SuperAdminDashboard';
+import { DeveloperControlPlane } from './developer/DeveloperControlPlane';
 import { LayeredSvgStudio } from './LayeredSvgStudio';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
@@ -172,7 +172,7 @@ interface Props {
 
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { key: 'super_admin', label: 'Super Admin', icon: ShieldAlert },
+  { key: 'super_admin', label: 'Dev Plane', icon: ShieldAlert },
   { key: 'cms', label: 'Website CMS', icon: FileText },
   { key: 'people', label: 'People & Admissions', icon: Users },
   { key: 'attendance', label: 'NFC Attendance', icon: Nfc },
@@ -785,7 +785,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           {currentModule === 'super_admin' &&
             canAccessModule(effectiveRole, effectiveApproval, 'super_admin') &&
             !isImpersonating && (
-              <SuperAdminDashboard
+              <DeveloperControlPlane
                 schoolId={props.settings.schoolId}
                 currentUserEmail={props.user?.email}
                 activeImpersonation={props.impersonation}

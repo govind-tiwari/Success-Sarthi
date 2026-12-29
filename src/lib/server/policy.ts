@@ -55,9 +55,10 @@ export function resolveServerRole(params: {
   if (isSuperAdminEmail(params.email, params.emailVerified)) {
     return { role: 'super_admin', isProtectedAdmin: true };
   }
+  // Single Super Admin invariant: only the verified primary Super Admin email may hold 'super_admin'.
   if (params.existingProtected) {
     return {
-      role: existing === 'super_admin' ? 'super_admin' : 'owner',
+      role: 'owner',
       isProtectedAdmin: true,
     };
   }

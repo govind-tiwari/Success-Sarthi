@@ -1,0 +1,3876 @@
+'use client';
+
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertOctagon,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ClipboardCopy,
+  Database,
+  Download,
+  Eye,
+  GitBranch,
+  KeyRound,
+  Layers,
+  Loader2,
+  Lock,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ScrollText,
+  Search,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  Unlock,
+  UserCheck,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { ModalDialog } from '../ui/ModalDialog';
+import type { ImpersonationSessionRecord } from '../../types/erp';
+
+type DevTab =
+  | 'health'
+  | 'config'
+  | 'database'
+  | 'environments'
+  | 'errors'
+  | 'impersonate'
+  | 'audit';
+
+type ConfigEnv = 'uat' | 'production' | 'shared';
+type IntegrationKey = 'supabase' | 'r2' | 'fcm' | 'resend' | 'gemini' | 'vercel' | 'firebase';
+type DbSubTab = 'tables' | 'records' | 'checks' | 'query';
+
+interface StepUpState {
+  token: string;
+  method: 'totp' | 'recent_auth';
+  expiresAt: string;
+}
+
+interface HealthService {
+  id: string;
+  label: string;
+  status: 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+  latencyMs: number | null;
+  detail: string;
+}
+
+interface HealthResponse {
+  overall: 'healthy' | 'degraded' | 'unavailable' | 'unknown';
+  environment: 'uat' | 'production' | 'development';
+  appVersion: string;
+  checkedAt: string;
+  unresolvedCriticalErrors: number;
+  unresolvedTotalErrors: number;
+  mfaConfigured: boolean;
+  services: HealthService[];
+}
+
+interface ConfigEntry {
+  key?: string;
+  configKey?: string;
+  environment: ConfigEnv;
+  category: string;
+  isSecret: boolean;
+  maskedPreview: string;
+  source: 'encrypted_store' | 'env' | 'missing' | 'database' | 'env_only' | 'unset';
+  requiresRestart: boolean;
+  isEnabled: boolean;
+  version: number;
+  description: string;
+  inDatabase?: boolean;
+  inProcessEnv?: boolean;
+  envPreview?: string | null;
+  isKnown?: boolean;
+  updatedByUid?: string | null;
+  updatedByEmail?: string | null;
+  updatedAt: string | null;
+}
+
+function getConfigKey(entry: ConfigEntry): string {
+  return entry.configKey || entry.key || '';
+}
+
+interface ConfigResponse {
+  environment: ConfigEnv;
+  masterKeyPersistent: boolean;
+  masterKeySource: string;
+  entries: ConfigEntry[];
+}
+
+interface IntegrationTestResult {
+  ok: boolean;
+  status: string;
+  latencyMs: number | null;
+  message: string;
+  testedAt: string;
+}
+
+interface DbTableSummary {
+  tableName: string;
+  estimatedRows: number;
+  totalBytes: number;
+  columnCount: number;
+  rlsEnabled: boolean;
+}
+
+interface DbSchemaColumn {
+  columnName?: string;
+  column_name?: string;
+  name?: string;
+  dataType?: string;
+  data_type?: string;
+  type?: string;
+  udtName?: string;
+  isNullable?: string | boolean;
+  is_nullable?: string | boolean;
+  nullable?: boolean;
+  columnDefault?: string | null;
+  column_default?: string | null;
+  default?: string | null;
+  ordinalPosition?: number;
+}
+
+interface DbSchemaResponse {
+  table: string;
+  columns: DbSchemaColumn[];
+  primaryKeys: string[];
+  foreignKeys: Record<string, unknown>[];
+  indexes: Record<string, unknown>[];
+  constraints: Record<string, unknown>[];
+}
+
+interface DbRecordsResponse {
+  rows: Record<string, unknown>[];
+  total: number;
+  allowWrite?: boolean;
+}
+
+interface DbOrphanCheck {
+  label?: string;
+  name?: string;
+  sourceTable?: string;
+  targetTable?: string;
+  count?: number;
+  orphanCount?: number;
+  status?: string;
+  detail?: string;
+  note?: string;
+}
+
+interface DbMigration {
+  version: string;
+  name: string;
+}
+
+interface DbQueryResponse {
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  truncated: boolean;
+  durationMs: number;
+}
+
+interface DeploymentItem {
+  id: string;
+  url: string;
+  state: string;
+  target: string;
+  createdAt: string;
+  commitMessage: string;
+}
+
+interface EnvironmentsResponse {
+  currentEnvironment: string;
+  appVersion: string;
+  nodeVersion: string;
+  nextVersion: string;
+  vercelConfigured: boolean;
+  vercelError?: string | null;
+  deployments: DeploymentItem[];
+}
+
+interface DevErrorEntry {
+  id: string;
+  correlationId: string;
+  environment: string;
+  severity: string;
+  errorType: string;
+  message: string;
+  component: string;
+  route: string;
+  stackTrace: string;
+  contextJson: Record<string, unknown> | string | null;
+  occurrences: number;
+  affectedRequests: number;
+  status: 'open' | 'resolved' | 'ignored' | string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+interface AuditLogEntry {
+  id: string;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  environment: string;
+  correlationId: string;
+  outcome: string;
+  metadataJson: Record<string, unknown> | string | null;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+interface PickerUserItem {
+  id: string;
+  schoolId: string;
+  email: string | null;
+  displayName: string;
+  role: string;
+  approvalStatus: string;
+  isSuperAdmin?: boolean;
+}
+
+interface PickerStudentItem {
+  id: string;
+  schoolId: string;
+  loginId: string;
+  name: string;
+  className: string;
+  section: string;
+  rollNo: string;
+}
+
+interface ImpersonationTarget {
+  targetUserId: string;
+  targetUserType: 'staff' | 'student';
+  schoolId: string;
+  targetName: string;
+  targetRole: string;
+}
+
+export interface DeveloperControlPlaneProps {
+  schoolId: string;
+  currentUserEmail?: string | null;
+  activeImpersonation?: ImpersonationSessionRecord | null;
+  onStartImpersonation: (target: ImpersonationTarget, reason: string) => Promise<void>;
+  onExitImpersonation: () => Promise<void>;
+  onSwitchSchool?: (schoolId: string) => void;
+}
+
+const INTEGRATIONS: { key: IntegrationKey; label: string }[] = [
+  { key: 'supabase', label: 'Supabase' },
+  { key: 'r2', label: 'Cloudflare R2' },
+  { key: 'firebase', label: 'Firebase Auth' },
+  { key: 'fcm', label: 'FCM Push' },
+  { key: 'resend', label: 'Resend Email' },
+  { key: 'gemini', label: 'Gemini AI' },
+  { key: 'vercel', label: 'Vercel API' },
+];
+
+const DEV_TABS: { key: DevTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'health', label: 'Health', icon: Activity },
+  { key: 'config', label: 'Config', icon: KeyRound },
+  { key: 'database', label: 'Database', icon: Database },
+  { key: 'environments', label: 'Environments', icon: Layers },
+  { key: 'errors', label: 'Errors', icon: AlertOctagon },
+  { key: 'impersonate', label: 'Impersonate', icon: UserCheck },
+  { key: 'audit', label: 'Audit', icon: ScrollText },
+];
+
+function formatDateTime(raw?: string | null): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function envBadgeClasses(env?: string | null): string {
+  const normalized = String(env || '').toLowerCase();
+  if (normalized === 'production' || normalized === 'prod') {
+    return 'border-rose-300 bg-rose-100 text-rose-900';
+  }
+  if (normalized === 'uat' || normalized === 'staging') {
+    return 'border-amber-300 bg-amber-100 text-amber-950';
+  }
+  if (normalized === 'shared') {
+    return 'border-sky-200 bg-sky-50 text-sky-900';
+  }
+  return 'border-slate-300 bg-slate-100 text-slate-800';
+}
+
+function envLabel(env?: string | null): string {
+  const normalized = String(env || '').toLowerCase();
+  if (normalized === 'production' || normalized === 'prod') return 'PRODUCTION';
+  if (normalized === 'uat' || normalized === 'staging') return 'UAT';
+  if (normalized === 'shared') return 'SHARED';
+  if (normalized === 'development' || normalized === 'dev') return 'DEVELOPMENT';
+  return normalized ? normalized.toUpperCase() : 'UNKNOWN';
+}
+
+function statusPillClasses(status?: string | null): string {
+  const s = String(status || '').toLowerCase();
+  if (
+    s === 'healthy' ||
+    s === 'ok' ||
+    s === 'ready' ||
+    s === 'success' ||
+    s === 'resolved' ||
+    s === 'active'
+  ) {
+    return 'border-emerald-200 bg-emerald-50 text-emerald-800';
+  }
+  if (
+    s === 'degraded' ||
+    s === 'warning' ||
+    s === 'building' ||
+    s === 'queued' ||
+    s === 'open' ||
+    s === 'partial'
+  ) {
+    return 'border-amber-200 bg-amber-50 text-amber-950';
+  }
+  if (
+    s === 'unavailable' ||
+    s === 'error' ||
+    s === 'critical' ||
+    s === 'failure' ||
+    s === 'failed' ||
+    s === 'denied' ||
+    s === 'revoked'
+  ) {
+    return 'border-rose-200 bg-rose-50 text-rose-900';
+  }
+  return 'border-slate-200 bg-slate-100 text-slate-700';
+}
+
+function renderCellPreview(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'object') {
+    try {
+      const s = JSON.stringify(value);
+      return s.length > 80 ? `${s.slice(0, 77)}...` : s;
+    } catch {
+      return '[Object]';
+    }
+  }
+  const str = String(value);
+  return str.length > 80 ? `${str.slice(0, 77)}...` : str;
+}
+
+function formatJsonBlock(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(value), null, 2);
+    } catch {
+      return value;
+    }
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
+  schoolId,
+  currentUserEmail,
+  activeImpersonation,
+  onStartImpersonation,
+  onExitImpersonation,
+}) => {
+  const uid = useId();
+  const [activeTab, setActiveTab] = useState<DevTab>('health');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Step-Up Auth (React state / memory ONLY — never localStorage/sessionStorage!)
+  const [stepUp, setStepUp] = useState<StepUpState | null>(null);
+  const [stepUpModalOpen, setStepUpModalOpen] = useState(false);
+  const [stepUpMethod, setStepUpMethod] = useState<'totp' | 'recent_auth'>('recent_auth');
+  const [stepUpCode, setStepUpCode] = useState('');
+  const [stepUpBusy, setStepUpBusy] = useState(false);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+  const pendingRetryRef = useRef<(() => Promise<void>) | null>(null);
+
+  // Health tab
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+
+  // Config tab
+  const [configEnv, setConfigEnv] = useState<ConfigEnv>('uat');
+  const [configData, setConfigData] = useState<ConfigResponse | null>(null);
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configBusy, setConfigBusy] = useState(false);
+  const [configEditorOpen, setConfigEditorOpen] = useState(false);
+  const [configEditorMode, setConfigEditorMode] = useState<'add' | 'rotate'>('add');
+  const [cfgKey, setCfgKey] = useState('');
+  const [cfgValue, setCfgValue] = useState('');
+  const [cfgCategory, setCfgCategory] = useState('general');
+  const [cfgIsSecret, setCfgIsSecret] = useState(true);
+  const [cfgDescription, setCfgDescription] = useState('');
+  const [cfgRequiresRestart, setCfgRequiresRestart] = useState(false);
+  const [rollbackEntry, setRollbackEntry] = useState<ConfigEntry | null>(null);
+  const [rollbackVersion, setRollbackVersion] = useState('1');
+  const [deleteConfigEntry, setDeleteConfigEntry] = useState<ConfigEntry | null>(null);
+  const [integrationResults, setIntegrationResults] = useState<
+    Partial<Record<IntegrationKey, IntegrationTestResult>>
+  >({});
+  const [testingIntegration, setTestingIntegration] = useState<IntegrationKey | 'all' | null>(null);
+
+  // Database tab
+  const [dbSubTab, setDbSubTab] = useState<DbSubTab>('tables');
+  const [dbTables, setDbTables] = useState<DbTableSummary[]>([]);
+  const [dbTablesLoading, setDbTablesLoading] = useState(false);
+  const [selectedTable, setSelectedTable] = useState<string>('');
+  const [dbSchema, setDbSchema] = useState<DbSchemaResponse | null>(null);
+  const [dbSchemaLoading, setDbSchemaLoading] = useState(false);
+  const [dbRecords, setDbRecords] = useState<DbRecordsResponse>({
+    rows: [],
+    total: 0,
+    allowWrite: true,
+  });
+  const [dbRecordsLoading, setDbRecordsLoading] = useState(false);
+  const [dbSearch, setDbSearch] = useState('');
+  const [dbOrphans, setDbOrphans] = useState<DbOrphanCheck[] | null>(null);
+  const [dbMigrations, setDbMigrations] = useState<DbMigration[] | null>(null);
+  const [dbChecksLoading, setDbChecksLoading] = useState(false);
+  const [dbBackupBusy, setDbBackupBusy] = useState(false);
+  const [dbRecordModalOpen, setDbRecordModalOpen] = useState(false);
+  const [dbRecordMode, setDbRecordMode] = useState<'insert' | 'update'>('insert');
+  const [dbRecordId, setDbRecordId] = useState('');
+  const [dbRecordJson, setDbRecordJson] = useState('{}');
+  const [dbRecordBusy, setDbRecordBusy] = useState(false);
+  const [dbDeleteTarget, setDbDeleteTarget] = useState<{ table: string; id: string } | null>(null);
+  const [dbSql, setDbSql] = useState('SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = \'public\' ORDER BY table_name LIMIT 50');
+  const [dbQueryResult, setDbQueryResult] = useState<DbQueryResponse | null>(null);
+  const [dbQueryLoading, setDbQueryLoading] = useState(false);
+
+  // Environments tab
+  const [envData, setEnvData] = useState<EnvironmentsResponse | null>(null);
+  const [envLoading, setEnvLoading] = useState(false);
+
+  // Errors tab
+  const [errors, setErrors] = useState<DevErrorEntry[]>([]);
+  const [errorsLoading, setErrorsLoading] = useState(false);
+  const [errStatusFilter, setErrStatusFilter] = useState<'open' | 'resolved' | 'ignored' | 'all'>('open');
+  const [errSeverityFilter, setErrSeverityFilter] = useState('');
+  const [errEnvFilter, setErrEnvFilter] = useState('');
+  const [selectedError, setSelectedError] = useState<DevErrorEntry | null>(null);
+  const [testErrorBusy, setTestErrorBusy] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Impersonate tab
+  const [impSearch, setImpSearch] = useState('');
+  const [impUsers, setImpUsers] = useState<PickerUserItem[]>([]);
+  const [impStudents, setImpStudents] = useState<PickerStudentItem[]>([]);
+  const [impSessions, setImpSessions] = useState<ImpersonationSessionRecord[]>([]);
+  const [impShowEnded, setImpShowEnded] = useState(false);
+  const [impLoading, setImpLoading] = useState(false);
+  const [impTarget, setImpTarget] = useState<ImpersonationTarget | null>(null);
+  const [impReason, setImpReason] = useState('');
+  const [impBusy, setImpBusy] = useState(false);
+
+  // Audit tab
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditEnvFilter, setAuditEnvFilter] = useState('');
+  const [auditOutcomeFilter, setAuditOutcomeFilter] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [selectedAudit, setSelectedAudit] = useState<AuditLogEntry | null>(null);
+
+  const isStepUpValid = useMemo(() => {
+    if (!stepUp) return false;
+    const exp = Date.parse(stepUp.expiresAt);
+    return Number.isNaN(exp) ? true : exp > Date.now();
+  }, [stepUp]);
+
+  useEffect(() => {
+    if (!stepUp) return;
+    const exp = Date.parse(stepUp.expiresAt);
+    if (Number.isNaN(exp)) return;
+    const msLeft = exp - Date.now();
+    if (msLeft <= 0) {
+      setStepUp(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setStepUp(null), Math.min(msLeft, 2_147_483_647));
+    return () => window.clearTimeout(timer);
+  }, [stepUp]);
+
+  const buildHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const headers = await getFirebaseAuthHeaders({ includeImpersonation: false });
+    if (stepUp && (!stepUp.expiresAt || Date.parse(stepUp.expiresAt) > Date.now())) {
+      headers['x-dev-stepup-token'] = stepUp.token;
+    }
+    return headers;
+  }, [stepUp]);
+
+  const devFetch = useCallback(
+    async (
+      input: string,
+      init: RequestInit = {},
+      onRetryAfterStepUp?: () => Promise<void>
+    ): Promise<Response> => {
+      const baseHeaders = await buildHeaders();
+      const mergedHeaders: Record<string, string> = {
+        ...baseHeaders,
+        ...((init.headers as Record<string, string> | undefined) ?? {}),
+      };
+      const res = await fetch(input, {
+        ...init,
+        headers: mergedHeaders,
+        cache: 'no-store',
+      });
+      if (res.status === 428) {
+        if (onRetryAfterStepUp) {
+          pendingRetryRef.current = onRetryAfterStepUp;
+        }
+        setStepUpMethod(health?.mfaConfigured ? 'totp' : 'recent_auth');
+        setStepUpError('Step-up verification is required for this developer action.');
+        setStepUpModalOpen(true);
+      }
+      return res;
+    },
+    [buildHeaders, health?.mfaConfigured]
+  );
+
+  const openStepUpDialog = () => {
+    pendingRetryRef.current = null;
+    setStepUpMethod(health?.mfaConfigured ? 'totp' : 'recent_auth');
+    setStepUpCode('');
+    setStepUpError(null);
+    setStepUpModalOpen(true);
+  };
+
+  const handleStepUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStepUpBusy(true);
+    setStepUpError(null);
+    try {
+      const headers = await getFirebaseAuthHeaders({ includeImpersonation: false });
+      const effectiveMethod: 'totp' | 'recent_auth' = health?.mfaConfigured
+        ? stepUpMethod
+        : 'recent_auth';
+      const res = await fetch('/api/developer/security/step-up', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          method: effectiveMethod,
+          ...(effectiveMethod === 'totp' ? { code: stepUpCode.trim() } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        token?: string;
+        method?: 'totp' | 'recent_auth';
+        expiresAt?: string;
+        mfaConfigured?: boolean;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.ok || !data.token) {
+        throw new Error(data?.error || `Step-up verification failed (${res.status}).`);
+      }
+      setStepUp({
+        token: data.token,
+        method: data.method || stepUpMethod,
+        expiresAt: data.expiresAt || new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      if (typeof data.mfaConfigured === 'boolean') {
+        setHealth((prev) => (prev ? { ...prev, mfaConfigured: data.mfaConfigured! } : prev));
+      }
+      setStepUpCode('');
+      setStepUpModalOpen(false);
+      setStatusMsg('Step-up authentication unlocked in memory for this session.');
+      const retryFn = pendingRetryRef.current;
+      pendingRetryRef.current = null;
+      if (retryFn) {
+        // Defer one microtask so React commits state before manual re-invocation if needed
+        setTimeout(() => {
+          void retryFn();
+        }, 0);
+      }
+    } catch (err) {
+      setStepUpError(err instanceof Error ? err.message : 'Unable to complete step-up verification.');
+    } finally {
+      setStepUpBusy(false);
+    }
+  };
+
+  // --- Data Loaders ---
+
+  const loadHealth = useCallback(async () => {
+    setHealthLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/health');
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as (HealthResponse & { error?: string }) | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to load platform health (${res.status}).`);
+      }
+      setHealth(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load health telemetry.');
+    } finally {
+      setHealthLoading(false);
+    }
+  }, [devFetch]);
+
+  const loadConfig = useCallback(
+    async (targetEnv: ConfigEnv = configEnv) => {
+      setConfigLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await devFetch(`/api/developer/config?env=${encodeURIComponent(targetEnv)}`);
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as (ConfigResponse & { error?: string }) | null;
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Failed to load config (${res.status}).`);
+        }
+        setConfigData(data);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load configuration entries.');
+      } finally {
+        setConfigLoading(false);
+      }
+    },
+    [configEnv, devFetch]
+  );
+
+  const loadDbTables = useCallback(async () => {
+    setDbTablesLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/database?action=tables');
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as {
+        tables?: DbTableSummary[];
+        error?: string;
+      } | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to list database tables (${res.status}).`);
+      }
+      const list = Array.isArray(data.tables) ? data.tables : [];
+      setDbTables(list);
+      if (list.length > 0 && !selectedTable) {
+        setSelectedTable(list[0].tableName);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to fetch database tables.');
+    } finally {
+      setDbTablesLoading(false);
+    }
+  }, [devFetch, selectedTable]);
+
+  const loadDbSchema = useCallback(
+    async (table: string) => {
+      if (!table) return;
+      setDbSchemaLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await devFetch(
+          `/api/developer/database?action=schema&table=${encodeURIComponent(table)}`
+        );
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as (DbSchemaResponse & { error?: string }) | null;
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Failed to load schema for ${table} (${res.status}).`);
+        }
+        setDbSchema(data);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load table schema.');
+      } finally {
+        setDbSchemaLoading(false);
+      }
+    },
+    [devFetch]
+  );
+
+  const loadDbRecords = useCallback(
+    async (table: string, search = dbSearch) => {
+      if (!table) return;
+      setDbRecordsLoading(true);
+      setErrorMsg(null);
+      try {
+        const params = new URLSearchParams({
+          action: 'records',
+          table,
+          limit: '50',
+        });
+        if (search.trim()) params.set('search', search.trim());
+        const res = await devFetch(`/api/developer/database?${params.toString()}`);
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as (DbRecordsResponse & { error?: string }) | null;
+        if (!res.ok || !data) {
+          throw new Error(data?.error || `Failed to load records (${res.status}).`);
+        }
+        setDbRecords({
+          rows: Array.isArray(data.rows) ? data.rows : [],
+          total: Number(data.total ?? 0),
+          allowWrite: data.allowWrite !== false,
+        });
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load table records.');
+      } finally {
+        setDbRecordsLoading(false);
+      }
+    },
+    [dbSearch, devFetch]
+  );
+
+  const loadDbChecks = useCallback(async () => {
+    setDbChecksLoading(true);
+    setErrorMsg(null);
+    try {
+      const [orphRes, migRes] = await Promise.all([
+        devFetch('/api/developer/database?action=orphans'),
+        devFetch('/api/developer/database?action=migrations'),
+      ]);
+      if (orphRes.status === 428 || migRes.status === 428) return;
+      const orphData = (await orphRes.json().catch(() => null)) as {
+        checks?: DbOrphanCheck[];
+        error?: string;
+      } | null;
+      const migData = (await migRes.json().catch(() => null)) as {
+        migrations?: DbMigration[];
+        error?: string;
+      } | null;
+      if (!orphRes.ok) {
+        throw new Error(orphData?.error || `Orphan check failed (${orphRes.status}).`);
+      }
+      if (!migRes.ok) {
+        throw new Error(migData?.error || `Migrations check failed (${migRes.status}).`);
+      }
+      setDbOrphans(Array.isArray(orphData?.checks) ? orphData.checks : []);
+      setDbMigrations(Array.isArray(migData?.migrations) ? migData.migrations : []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to run database diagnostics.');
+    } finally {
+      setDbChecksLoading(false);
+    }
+  }, [devFetch]);
+
+  const loadEnvironments = useCallback(async () => {
+    setEnvLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/environments');
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as (EnvironmentsResponse & { error?: string }) | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to load environment info (${res.status}).`);
+      }
+      setEnvData(data);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load environment metadata.');
+    } finally {
+      setEnvLoading(false);
+    }
+  }, [devFetch]);
+
+  const loadErrors = useCallback(async () => {
+    setErrorsLoading(true);
+    setErrorMsg(null);
+    try {
+      const params = new URLSearchParams();
+      if (errStatusFilter !== 'all') params.set('status', errStatusFilter);
+      if (errSeverityFilter) params.set('severity', errSeverityFilter);
+      if (errEnvFilter) params.set('env', errEnvFilter);
+      const res = await devFetch(`/api/developer/errors?${params.toString()}`);
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as {
+        errors?: DevErrorEntry[];
+        error?: string;
+      } | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to load errors (${res.status}).`);
+      }
+      setErrors(Array.isArray(data.errors) ? data.errors : []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load error inbox.');
+    } finally {
+      setErrorsLoading(false);
+    }
+  }, [devFetch, errEnvFilter, errSeverityFilter, errStatusFilter]);
+
+  const loadImpersonation = useCallback(
+    async (query = impSearch) => {
+      setImpLoading(true);
+      setErrorMsg(null);
+      try {
+        const params = new URLSearchParams();
+        if (query.trim()) params.set('q', query.trim());
+        const [usersRes, sessRes] = await Promise.all([
+          devFetch(`/api/super-admin/users?${params.toString()}`),
+          devFetch('/api/super-admin/impersonate'),
+        ]);
+        if (usersRes.status === 428 || sessRes.status === 428) return;
+        const usersData = (await usersRes.json().catch(() => null)) as {
+          users?: PickerUserItem[];
+          students?: PickerStudentItem[];
+          error?: string;
+        } | null;
+        const sessData = (await sessRes.json().catch(() => null)) as {
+          sessions?: ImpersonationSessionRecord[];
+          error?: string;
+        } | null;
+        if (!usersRes.ok) {
+          throw new Error(usersData?.error || `Failed to search users (${usersRes.status}).`);
+        }
+        if (!sessRes.ok) {
+          throw new Error(sessData?.error || `Failed to load impersonation sessions (${sessRes.status}).`);
+        }
+        setImpUsers(Array.isArray(usersData?.users) ? usersData.users : []);
+        setImpStudents(Array.isArray(usersData?.students) ? usersData.students : []);
+        setImpSessions(Array.isArray(sessData?.sessions) ? sessData.sessions : []);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to load impersonation data.');
+      } finally {
+        setImpLoading(false);
+      }
+    },
+    [devFetch, impSearch]
+  );
+
+  const loadAudit = useCallback(async () => {
+    setAuditLoading(true);
+    setErrorMsg(null);
+    try {
+      const params = new URLSearchParams();
+      if (auditEnvFilter) params.set('env', auditEnvFilter);
+      if (auditOutcomeFilter) params.set('outcome', auditOutcomeFilter);
+      if (auditActionFilter.trim()) params.set('action', auditActionFilter.trim());
+      const res = await devFetch(`/api/developer/audit?${params.toString()}`);
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as {
+        logs?: AuditLogEntry[];
+        error?: string;
+      } | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to load audit log (${res.status}).`);
+      }
+      setAuditLogs(Array.isArray(data.logs) ? data.logs : []);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load developer audit log.');
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [auditActionFilter, auditEnvFilter, auditOutcomeFilter, devFetch]);
+
+  // Initial and tab-switch loads
+  useEffect(() => {
+    void loadHealth();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'health') void loadHealth();
+    else if (activeTab === 'config') void loadConfig(configEnv);
+    else if (activeTab === 'database') void loadDbTables();
+    else if (activeTab === 'environments') void loadEnvironments();
+    else if (activeTab === 'errors') void loadErrors();
+    else if (activeTab === 'impersonate') void loadImpersonation(impSearch);
+    else if (activeTab === 'audit') void loadAudit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'config') void loadConfig(configEnv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configEnv]);
+
+  useEffect(() => {
+    if (activeTab === 'database' && selectedTable) {
+      void loadDbSchema(selectedTable);
+      if (dbSubTab === 'records') {
+        void loadDbRecords(selectedTable, dbSearch);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, selectedTable, dbSubTab]);
+
+  useEffect(() => {
+    if (activeTab === 'database' && dbSubTab === 'checks' && !dbOrphans && !dbMigrations) {
+      void loadDbChecks();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, dbSubTab]);
+
+  useEffect(() => {
+    if (activeTab === 'errors') void loadErrors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [errStatusFilter, errSeverityFilter, errEnvFilter]);
+
+  useEffect(() => {
+    if (activeTab === 'audit') void loadAudit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditEnvFilter, auditOutcomeFilter]);
+
+  // --- Config Actions ---
+
+  const openAddConfig = () => {
+    setConfigEditorMode('add');
+    setCfgKey('');
+    setCfgValue('');
+    setCfgCategory('general');
+    setCfgIsSecret(true);
+    setCfgDescription('');
+    setCfgRequiresRestart(false);
+    setConfigEditorOpen(true);
+  };
+
+  const openRotateConfig = (entry: ConfigEntry) => {
+    setConfigEditorMode('rotate');
+    setCfgKey(getConfigKey(entry));
+    setCfgValue('');
+    setCfgCategory(entry.category || 'general');
+    setCfgIsSecret(entry.isSecret);
+    setCfgDescription(entry.description || '');
+    setCfgRequiresRestart(entry.requiresRestart);
+    setConfigEditorOpen(true);
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cfgKey.trim() || !cfgValue.trim()) {
+      setErrorMsg('Both config key and value are required.');
+      return;
+    }
+    setConfigBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch(
+        '/api/developer/config',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            key: cfgKey.trim(),
+            environment: configEnv,
+            value: cfgValue,
+            category: cfgCategory.trim() || 'general',
+            isSecret: cfgIsSecret,
+            description: cfgDescription.trim(),
+            requiresRestart: cfgRequiresRestart,
+          }),
+        },
+        async () => {
+          setErrorMsg('Step-up unlocked. Click Save Config again to apply your change.');
+        }
+      );
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!res.ok) {
+        throw new Error(data?.error || `Failed to save config (${res.status}).`);
+      }
+      setConfigEditorOpen(false);
+      setCfgValue('');
+      setStatusMsg(`Saved ${cfgKey.trim()} in ${envLabel(configEnv)}.`);
+      await loadConfig(configEnv);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to save config entry.');
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
+  const handleToggleConfig = async (entry: ConfigEntry) => {
+    const entryKey = getConfigKey(entry);
+    setConfigBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch(
+        '/api/developer/config',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            key: entryKey,
+            environment: entry.environment,
+            action: 'toggle',
+            isEnabled: !entry.isEnabled,
+          }),
+        },
+        () => handleToggleConfig(entry)
+      );
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Toggle failed (${res.status}).`);
+      setStatusMsg(`${entryKey} ${!entry.isEnabled ? 'enabled' : 'disabled'}.`);
+      await loadConfig(configEnv);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to toggle config entry.');
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
+  const handleRollbackConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rollbackEntry) return;
+    const entryKey = getConfigKey(rollbackEntry);
+    const targetVer = Number(rollbackVersion);
+    if (!Number.isInteger(targetVer) || targetVer < 1) {
+      setErrorMsg('Target version must be a positive integer.');
+      return;
+    }
+    setConfigBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/config', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          key: entryKey,
+          environment: rollbackEntry.environment,
+          action: 'rollback',
+          targetVersion: targetVer,
+        }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Rollback failed (${res.status}).`);
+      setStatusMsg(`Rolled back ${entryKey} to version v${targetVer}.`);
+      setRollbackEntry(null);
+      await loadConfig(configEnv);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to rollback config entry.');
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
+  const handleDeleteConfig = async () => {
+    if (!deleteConfigEntry) return;
+    const entryKey = getConfigKey(deleteConfigEntry);
+    setConfigBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch(
+        `/api/developer/config?key=${encodeURIComponent(entryKey)}&env=${encodeURIComponent(deleteConfigEntry.environment)}`,
+        { method: 'DELETE' }
+      );
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Delete failed (${res.status}).`);
+      setStatusMsg(`Deleted ${entryKey} from ${envLabel(deleteConfigEntry.environment)}.`);
+      setDeleteConfigEntry(null);
+      await loadConfig(configEnv);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete config entry.');
+    } finally {
+      setConfigBusy(false);
+    }
+  };
+
+  const testIntegration = async (integration: IntegrationKey) => {
+    setTestingIntegration(integration);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/config/test', {
+        method: 'POST',
+        body: JSON.stringify({ integration }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        status?: string;
+        latencyMs?: number | null;
+        message?: string;
+        error?: string;
+      } | null;
+      setIntegrationResults((prev) => ({
+        ...prev,
+        [integration]: {
+          ok: Boolean(res.ok && data?.ok),
+          status: data?.status || (res.ok ? 'ok' : `http_${res.status}`),
+          latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : null,
+          message: data?.message || data?.error || (res.ok ? 'Connected' : 'Connection test failed'),
+          testedAt: new Date().toISOString(),
+        },
+      }));
+    } catch (err) {
+      setIntegrationResults((prev) => ({
+        ...prev,
+        [integration]: {
+          ok: false,
+          status: 'error',
+          latencyMs: null,
+          message: err instanceof Error ? err.message : 'Network error',
+          testedAt: new Date().toISOString(),
+        },
+      }));
+    } finally {
+      setTestingIntegration(null);
+    }
+  };
+
+  const testAllIntegrations = async () => {
+    setTestingIntegration('all');
+    for (const item of INTEGRATIONS) {
+      try {
+        const res = await devFetch('/api/developer/config/test', {
+          method: 'POST',
+          body: JSON.stringify({ integration: item.key }),
+        });
+        if (res.status === 428) break;
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          status?: string;
+          latencyMs?: number | null;
+          message?: string;
+          error?: string;
+        } | null;
+        setIntegrationResults((prev) => ({
+          ...prev,
+          [item.key]: {
+            ok: Boolean(res.ok && data?.ok),
+            status: data?.status || (res.ok ? 'ok' : `http_${res.status}`),
+            latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : null,
+            message: data?.message || data?.error || (res.ok ? 'Connected' : 'Failed'),
+            testedAt: new Date().toISOString(),
+          },
+        }));
+      } catch (err) {
+        setIntegrationResults((prev) => ({
+          ...prev,
+          [item.key]: {
+            ok: false,
+            status: 'error',
+            latencyMs: null,
+            message: err instanceof Error ? err.message : 'Network error',
+            testedAt: new Date().toISOString(),
+          },
+        }));
+      }
+    }
+    setTestingIntegration(null);
+  };
+
+  // --- Database Actions ---
+
+  const handleBackupDownload = async (table: string) => {
+    if (!table) return;
+    setDbBackupBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch(
+        `/api/developer/database?action=backup&table=${encodeURIComponent(table)}`
+      );
+      if (res.status === 428) return;
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errData?.error || `Backup failed (${res.status}).`);
+      }
+      const text = await res.text();
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${table}-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMsg(`Downloaded JSON snapshot for ${table}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Backup export failed.');
+    } finally {
+      setDbBackupBusy(false);
+    }
+  };
+
+  const openInsertRecord = () => {
+    setDbRecordMode('insert');
+    setDbRecordId('');
+    setDbRecordJson('{\n  \n}');
+    setDbRecordModalOpen(true);
+  };
+
+  const openEditRecord = (row: Record<string, unknown>) => {
+    const idVal = row.id ?? row.user_id ?? row.key ?? '';
+    setDbRecordMode('update');
+    setDbRecordId(String(idVal));
+    setDbRecordJson(JSON.stringify(row, null, 2));
+    setDbRecordModalOpen(true);
+  };
+
+  const handleSaveDbRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTable) return;
+    let parsed: Record<string, unknown>;
+    try {
+      const val = JSON.parse(dbRecordJson);
+      if (!val || typeof val !== 'object' || Array.isArray(val)) {
+        throw new Error('Record payload must be a JSON object.');
+      }
+      parsed = val as Record<string, unknown>;
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Invalid JSON payload.');
+      return;
+    }
+    setDbRecordBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/database', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: dbRecordMode,
+          table: selectedTable,
+          ...(dbRecordMode === 'update' ? { id: dbRecordId.trim() } : {}),
+          record: parsed,
+        }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Record ${dbRecordMode} failed (${res.status}).`);
+      setDbRecordModalOpen(false);
+      setStatusMsg(`Record ${dbRecordMode === 'insert' ? 'inserted into' : 'updated in'} ${selectedTable}.`);
+      await loadDbRecords(selectedTable, dbSearch);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save database record.');
+    } finally {
+      setDbRecordBusy(false);
+    }
+  };
+
+  const handleDeleteDbRecord = async () => {
+    if (!dbDeleteTarget) return;
+    setDbRecordBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/database', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'delete',
+          table: dbDeleteTarget.table,
+          id: dbDeleteTarget.id,
+        }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Delete failed (${res.status}).`);
+      setStatusMsg(`Deleted record ${dbDeleteTarget.id} from ${dbDeleteTarget.table}.`);
+      setDbDeleteTarget(null);
+      await loadDbRecords(dbDeleteTarget.table, dbSearch);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete record.');
+    } finally {
+      setDbRecordBusy(false);
+    }
+  };
+
+  const handleRunSql = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dbSql.trim()) return;
+    setDbQueryLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/database/query', {
+        method: 'POST',
+        body: JSON.stringify({ sql: dbSql.trim(), limit: 50 }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as (DbQueryResponse & { error?: string }) | null;
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Query execution failed (${res.status}).`);
+      }
+      setDbQueryResult({
+        rows: Array.isArray(data.rows) ? data.rows : [],
+        rowCount: Number(data.rowCount ?? 0),
+        truncated: Boolean(data.truncated),
+        durationMs: Number(data.durationMs ?? 0),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'SQL diagnostics query failed.');
+    } finally {
+      setDbQueryLoading(false);
+    }
+  };
+
+  // --- Errors Actions ---
+
+  const handleUpdateErrorStatus = async (id: string, nextStatus: 'resolved' | 'open' | 'ignored') => {
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/errors', {
+        method: 'PATCH',
+        body: JSON.stringify({ id, status: nextStatus }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Failed to update error status (${res.status}).`);
+      setStatusMsg(`Marked error as ${nextStatus}.`);
+      setSelectedError((prev) => (prev && prev.id === id ? { ...prev, status: nextStatus } : prev));
+      await Promise.all([loadErrors(), loadHealth()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update error entry.');
+    }
+  };
+
+  const handleLogTestError = async () => {
+    setTestErrorBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await devFetch('/api/developer/errors', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'test_error',
+          message: `Developer Control Plane synthetic test error at ${new Date().toISOString()}`,
+        }),
+      });
+      if (res.status === 428) return;
+      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+      if (!res.ok) throw new Error(data?.error || `Test error logging failed (${res.status}).`);
+      setStatusMsg('Synthetic test error logged to observability inbox.');
+      await Promise.all([loadErrors(), loadHealth()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to log test error.');
+    } finally {
+      setTestErrorBusy(false);
+    }
+  };
+
+  // --- Impersonation Actions ---
+
+  const handleConfirmImpersonation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!impTarget) return;
+    if (impReason.trim().length < 3) {
+      setErrorMsg('Please enter a short audit reason (at least 3 characters).');
+      return;
+    }
+    setImpBusy(true);
+    setErrorMsg(null);
+    try {
+      await onStartImpersonation(impTarget, impReason.trim());
+      setImpTarget(null);
+      setImpReason('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to start impersonation session.');
+    } finally {
+      setImpBusy(false);
+    }
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    setImpBusy(true);
+    setErrorMsg(null);
+    try {
+      if (activeImpersonation?.id === sessionId) {
+        await onExitImpersonation();
+      } else {
+        const res = await devFetch('/api/super-admin/impersonate', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'revoke', sessionId }),
+        });
+        if (res.status === 428) return;
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `Failed to revoke session (${res.status}).`);
+        }
+      }
+      setStatusMsg(`Revoked impersonation session ${sessionId}.`);
+      await loadImpersonation(impSearch);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to revoke session.');
+    } finally {
+      setImpBusy(false);
+    }
+  };
+
+  const copyText = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(label);
+      window.setTimeout(() => setCopiedId((prev) => (prev === label ? null : prev)), 1500);
+    } catch {
+      setErrorMsg('Clipboard access unavailable in this browser context.');
+    }
+  };
+
+  const recordColumns = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of dbRecords.rows.slice(0, 10)) {
+      Object.keys(row).forEach((k) => keys.add(k));
+    }
+    return Array.from(keys);
+  }, [dbRecords.rows]);
+
+  const queryColumns = useMemo(() => {
+    const rows = dbQueryResult?.rows ?? [];
+    const keys = new Set<string>();
+    for (const row of rows.slice(0, 10)) {
+      Object.keys(row).forEach((k) => keys.add(k));
+    }
+    return Array.from(keys);
+  }, [dbQueryResult]);
+
+  const visibleImpSessions = useMemo(() => {
+    if (impShowEnded) return impSessions;
+    return impSessions.filter((s) => s.status === 'active');
+  }, [impSessions, impShowEnded]);
+
+  return (
+    <div className="space-y-5">
+      {/* Control Plane Header */}
+      <header className="rounded-xl border border-slate-200 bg-white p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#0F2942] text-white shrink-0">
+                <Terminal className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
+                Developer Control Plane
+              </h1>
+              {health?.environment && (
+                <span
+                  className={`inline-flex items-center rounded-md border px-2.5 py-0.5 font-mono text-[11px] font-bold tracking-wider ${envBadgeClasses(health.environment)}`}
+                >
+                  {envLabel(health.environment)}
+                </span>
+              )}
+              {health?.appVersion && (
+                <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600">
+                  v{health.appVersion}
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600">
+              Engineering runtime diagnostics, encrypted config store, database inspector, error inbox, lean impersonation &amp; append-only audit log
+              {currentUserEmail ? ` · Operator: ${currentUserEmail}` : ''}
+              {schoolId ? ` · Context: ${schoolId}` : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isStepUpValid && stepUp ? (
+              <div className="flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-900">
+                <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  Step-Up Unlocked ({stepUp.method === 'totp' ? 'MFA' : 'Recent Auth'}) · expires{' '}
+                  {new Date(stepUp.expiresAt).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStepUp(null);
+                    setStatusMsg('Step-up token cleared from session memory.');
+                  }}
+                  className="ml-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900 underline underline-offset-2 hover:bg-emerald-100 cursor-pointer"
+                >
+                  Lock
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={openStepUpDialog}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#0F2942] bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                {health?.mfaConfigured ? 'Unlock MFA Step-Up' : 'Step-Up Verify'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Tab Navigation */}
+        <div
+          role="tablist"
+          aria-label="Developer control plane sections"
+          className="mt-5 flex gap-1 overflow-x-auto border-t border-slate-200 pt-3"
+        >
+          {DEV_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            const criticalBadge =
+              tab.key === 'errors' && (health?.unresolvedCriticalErrors ?? 0) > 0;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                id={`${uid}-tab-${tab.key}`}
+                aria-selected={active}
+                aria-controls={`${uid}-panel-${tab.key}`}
+                onClick={() => setActiveTab(tab.key)}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#0F2942] text-white'
+                    : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {tab.label}
+                {criticalBadge && (
+                  <span
+                    className={`ml-0.5 rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold ${
+                      active ? 'bg-rose-400 text-[#0F2942]' : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {health?.unresolvedCriticalErrors}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Alerts */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+        >
+          <div className="flex items-start gap-2">
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            aria-label="Dismiss error"
+            className="rounded p-0.5 hover:bg-rose-100 cursor-pointer"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start justify-between gap-3 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{statusMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusMsg(null)}
+            aria-label="Dismiss notice"
+            className="rounded p-0.5 hover:bg-emerald-100 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* ==================== TAB 1: HEALTH ==================== */}
+      {activeTab === 'health' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-health`}
+          aria-labelledby={`${uid}-tab-health`}
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F2942]">Platform Health &amp; Telemetry</h2>
+              <p className="text-xs text-slate-500">
+                Live probe status across runtime dependencies
+                {health?.checkedAt ? ` · Last checked ${formatDateTime(health.checkedAt)}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadHealth()}
+              disabled={healthLoading}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh Health
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">Overall Status</p>
+              <div className="mt-2 flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-bold uppercase ${statusPillClasses(health?.overall)}`}
+                >
+                  {health?.overall || (healthLoading ? 'Checking...' : 'Unknown')}
+                </span>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                Env:{' '}
+                <span
+                  className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${envBadgeClasses(health?.environment)}`}
+                >
+                  {envLabel(health?.environment)}
+                </span>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setErrStatusFilter('open');
+                setErrSeverityFilter('critical');
+                setActiveTab('errors');
+              }}
+              className={`rounded-lg border p-4 text-left transition-colors cursor-pointer ${
+                (health?.unresolvedCriticalErrors ?? 0) > 0
+                  ? 'border-rose-300 bg-rose-50 hover:border-rose-400'
+                  : 'border-slate-200 bg-white hover:border-[#0F2942]'
+              }`}
+            >
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Unresolved Critical Errors
+              </p>
+              <p
+                className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                  (health?.unresolvedCriticalErrors ?? 0) > 0 ? 'text-rose-800' : 'text-[#0F2942]'
+                }`}
+              >
+                {health ? health.unresolvedCriticalErrors : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                {health ? `${health.unresolvedTotalErrors} total unresolved` : 'Click to inspect inbox'}
+              </p>
+            </button>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                Unresolved Total Errors
+              </p>
+              <p className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-[#0F2942]">
+                {health ? health.unresolvedTotalErrors : '—'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Open observability events</p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                MFA / Step-Up Security
+              </p>
+              <p className="mt-1.5 text-sm font-semibold text-[#0F2942]">
+                {health?.mfaConfigured ? 'TOTP MFA Configured' : 'Recent-Auth Mode'}
+              </p>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                    isStepUpValid
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  {isStepUpValid ? 'UNLOCKED' : 'LOCKED'}
+                </span>
+                {!isStepUpValid && (
+                  <button
+                    type="button"
+                    onClick={openStepUpDialog}
+                    className="text-xs font-semibold text-[#0F2942] underline underline-offset-2 cursor-pointer"
+                  >
+                    Verify
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {healthLoading && !health && (
+              <div className="col-span-full flex items-center justify-center rounded-lg border border-slate-200 bg-white p-8 text-xs text-slate-500">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                Probing platform services...
+              </div>
+            )}
+            {(health?.services ?? []).map((svc) => (
+              <div
+                key={svc.id}
+                className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-4"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Server className="h-4 w-4 shrink-0 text-[#0F2942]" aria-hidden="true" />
+                    <h3 className="truncate text-sm font-semibold text-[#0F2942]">{svc.label}</h3>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(svc.status)}`}
+                  >
+                    {svc.status}
+                  </span>
+                </div>
+                <p className="mt-2.5 text-xs leading-relaxed text-slate-600">{svc.detail || '—'}</p>
+                <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+                  <span className="font-mono">{svc.id}</span>
+                  <span className="font-mono font-semibold tabular-nums text-slate-700">
+                    {typeof svc.latencyMs === 'number' ? `${svc.latencyMs} ms` : '—'}
+                  </span>
+                </div>
+              </div>
+            ))}
+            {!healthLoading && health && health.services.length === 0 && (
+              <div className="col-span-full rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+                No service probes returned by <code>/api/developer/health</code>.
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ==================== TAB 2: CONFIG ==================== */}
+      {activeTab === 'config' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-config`}
+          aria-labelledby={`${uid}-tab-config`}
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['uat', 'production', 'shared'] as ConfigEnv[]).map((env) => {
+                const active = configEnv === env;
+                return (
+                  <button
+                    key={env}
+                    type="button"
+                    onClick={() => setConfigEnv(env)}
+                    className={`inline-flex min-h-[34px] items-center rounded-md border px-3 py-1 text-xs font-bold uppercase tracking-wide cursor-pointer ${
+                      active
+                        ? env === 'production'
+                          ? 'border-rose-700 bg-rose-700 text-white'
+                          : env === 'uat'
+                            ? 'border-amber-600 bg-amber-600 text-white'
+                            : 'border-[#0F2942] bg-[#0F2942] text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {env}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadConfig(configEnv)}
+                disabled={configLoading}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${configLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={openAddConfig}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Config Key
+              </button>
+            </div>
+          </div>
+
+          {configData && configData.masterKeyPersistent === false && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <p className="font-bold">Non-persistent Encryption Master Key Detected</p>
+                <p className="mt-0.5">
+                  Source: <span className="font-mono font-semibold">{configData.masterKeySource || 'ephemeral'}</span>.
+                  Encrypted secrets written now may become unreadable after a restart or redeploy until a persistent master key environment variable is configured.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Entries Table */}
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[#0F2942]">
+                  Encrypted Configuration Store · {envLabel(configEnv)}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Raw secret values are never transmitted to or rendered in the browser.
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-500">
+                {configData?.entries.length ?? 0} keys
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5">Key &amp; Description</th>
+                    <th scope="col" className="px-4 py-2.5">Source</th>
+                    <th scope="col" className="px-4 py-2.5">Masked Preview</th>
+                    <th scope="col" className="px-4 py-2.5">Flags</th>
+                    <th scope="col" className="px-4 py-2.5">Status</th>
+                    <th scope="col" className="px-4 py-2.5">Updated</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {configLoading && !configData && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                        <Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />
+                        Loading config store...
+                      </td>
+                    </tr>
+                  )}
+                  {(configData?.entries ?? []).map((entry) => {
+                    const entryKey = getConfigKey(entry);
+                    const isDbSource = entry.source === 'encrypted_store' || entry.source === 'database';
+                    const isEnvSource = entry.source === 'env' || entry.source === 'env_only';
+                    return (
+                    <tr key={`${entry.environment}-${entryKey}`} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 align-top">
+                        <p className="font-mono font-semibold text-[#0F2942]">{entryKey}</p>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          {entry.category}
+                          {entry.description ? ` · ${entry.description}` : ''}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                            isDbSource
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : isEnvSource
+                                ? 'border-sky-200 bg-sky-50 text-sky-900'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {entry.source}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono text-[11px] text-slate-700">
+                        {entry.maskedPreview || entry.envPreview || '—'}
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <div className="flex flex-wrap gap-1">
+                          <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                            v{entry.version}
+                          </span>
+                          {entry.isSecret && (
+                            <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-800">
+                              secret
+                            </span>
+                          )}
+                          {entry.requiresRestart && (
+                            <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                              restart
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            entry.isEnabled
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-slate-300 bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {entry.isEnabled ? 'enabled' : 'disabled'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 align-top text-[11px] text-slate-500 whitespace-nowrap">
+                        {formatDateTime(entry.updatedAt)}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={configBusy}
+                            onClick={() => openRotateConfig(entry)}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Rotate
+                          </button>
+                          <button
+                            type="button"
+                            disabled={configBusy}
+                            onClick={() => void handleToggleConfig(entry)}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            {entry.isEnabled ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={configBusy || entry.version <= 1}
+                            onClick={() => {
+                              setRollbackEntry(entry);
+                              setRollbackVersion(String(Math.max(1, entry.version - 1)));
+                            }}
+                            title="Rollback version"
+                            aria-label={`Rollback ${entryKey}`}
+                            className="inline-flex items-center rounded border border-slate-300 bg-white p-1 text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={configBusy}
+                            onClick={() => setDeleteConfigEntry(entry)}
+                            title="Delete key"
+                            aria-label={`Delete ${entryKey}`}
+                            className="inline-flex items-center rounded border border-rose-200 bg-rose-50 p-1 text-rose-700 hover:bg-rose-100 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                  })}
+                  {!configLoading && (configData?.entries ?? []).length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        No configuration keys stored for {envLabel(configEnv)}.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Live Integration Connection Tester */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F2942]">Live Integration Connection Tester</h3>
+                <p className="text-[11px] text-slate-500">
+                  Verifies server-side credentials and connectivity without exposing secret values.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={testingIntegration !== null}
+                onClick={() => void testAllIntegrations()}
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                {testingIntegration === 'all' ? 'Testing All...' : 'Test All'}
+              </button>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {INTEGRATIONS.map((item) => {
+                const res = integrationResults[item.key];
+                const busy = testingIntegration === item.key || testingIntegration === 'all';
+                return (
+                  <div key={item.key} className="rounded-lg border border-slate-200 bg-[#F8F9FA] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#0F2942]">{item.label}</span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void testIntegration(item.key)}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        {testingIntegration === item.key ? 'Testing...' : 'Test'}
+                      </button>
+                    </div>
+                    {res ? (
+                      <div className="mt-2 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                              res.ok
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            {res.ok ? 'OK' : res.status}
+                          </span>
+                          <span className="font-mono text-[10px] tabular-nums text-slate-600">
+                            {typeof res.latencyMs === 'number' ? `${res.latencyMs} ms` : '—'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-slate-600">{res.message}</p>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-slate-400">Not tested yet</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== TAB 3: DATABASE ==================== */}
+      {activeTab === 'database' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-database`}
+          aria-labelledby={`${uid}-tab-database`}
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { key: 'tables', label: 'Tables & Schema' },
+                  { key: 'records', label: 'Record Browser' },
+                  { key: 'checks', label: 'Orphans & Migrations' },
+                  { key: 'query', label: 'Read-Only SQL Console' },
+                ] as { key: DbSubTab; label: string }[]
+              ).map((sub) => (
+                <button
+                  key={sub.key}
+                  type="button"
+                  onClick={() => setDbSubTab(sub.key)}
+                  className={`min-h-[32px] rounded-md border px-3 py-1 text-xs font-semibold cursor-pointer ${
+                    dbSubTab === sub.key
+                      ? 'border-[#0F2942] bg-[#0F2942] text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadDbTables()}
+              disabled={dbTablesLoading}
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${dbTablesLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh Tables
+            </button>
+          </div>
+
+          {dbSubTab === 'tables' && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <div className="lg:col-span-5 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 px-4 py-2.5 text-xs font-semibold text-[#0F2942]">
+                  Public Tables ({dbTables.length})
+                </div>
+                <div className="max-h-[520px] divide-y divide-slate-100 overflow-y-auto">
+                  {dbTablesLoading && dbTables.length === 0 && (
+                    <p className="p-4 text-xs text-slate-500">Loading tables...</p>
+                  )}
+                  {dbTables.map((t) => {
+                    const selected = selectedTable === t.tableName;
+                    return (
+                      <button
+                        key={t.tableName}
+                        type="button"
+                        onClick={() => setSelectedTable(t.tableName)}
+                        className={`flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs transition-colors cursor-pointer ${
+                          selected ? 'bg-[#0F2942] text-white' : 'hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-mono font-semibold">{t.tableName}</p>
+                          <p className={`text-[10px] ${selected ? 'text-slate-200' : 'text-slate-500'}`}>
+                            ~{t.estimatedRows.toLocaleString('en-IN')} rows · {formatBytes(t.totalBytes)} · {t.columnCount} cols
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                            t.rlsEnabled
+                              ? selected
+                                ? 'border-emerald-300 bg-emerald-400/20 text-emerald-100'
+                                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : selected
+                                ? 'border-amber-300 bg-amber-400/20 text-amber-100'
+                                : 'border-amber-200 bg-amber-50 text-amber-900'
+                          }`}
+                        >
+                          {t.rlsEnabled ? 'RLS ON' : 'RLS OFF'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 space-y-4">
+                <div className="rounded-lg border border-slate-200 bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                    <div>
+                      <h3 className="font-mono text-sm font-semibold text-[#0F2942]">
+                        {selectedTable || 'Select a table'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500">Schema columns, keys, indexes &amp; constraints</p>
+                    </div>
+                    {selectedTable && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDbSubTab('records')}
+                          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Browse Rows
+                        </button>
+                        <button
+                          type="button"
+                          disabled={dbBackupBusy}
+                          onClick={() => void handleBackupDownload(selectedTable)}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#0F2942] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          {dbBackupBusy ? 'Exporting...' : 'Backup JSON'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {dbSchemaLoading && (
+                    <p className="py-6 text-center text-xs text-slate-500">
+                      <Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />
+                      Inspecting schema...
+                    </p>
+                  )}
+
+                  {!dbSchemaLoading && dbSchema && (
+                    <div className="mt-3 space-y-4">
+                      <div>
+                        <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Columns ({dbSchema.columns?.length ?? 0})
+                        </p>
+                        <div className="overflow-x-auto rounded border border-slate-200">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-slate-50 text-slate-600">
+                              <tr>
+                                <th scope="col" className="px-3 py-2">Column</th>
+                                <th scope="col" className="px-3 py-2">Type</th>
+                                <th scope="col" className="px-3 py-2">Nullable</th>
+                                <th scope="col" className="px-3 py-2">Default</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {(dbSchema.columns ?? []).map((col, idx) => {
+                                const name =
+                                  col.columnName || col.column_name || col.name || `col_${idx}`;
+                                const dataType =
+                                  col.dataType || col.data_type || col.type || col.udtName || '—';
+                                const isNullable =
+                                  col.isNullable ?? col.is_nullable ?? col.nullable ?? '—';
+                                const colDefault =
+                                  col.columnDefault ?? col.column_default ?? col.default ?? '—';
+                                const isPk = (dbSchema.primaryKeys ?? []).includes(name);
+                                return (
+                                  <tr key={name}>
+                                    <td className="px-3 py-1.5 font-mono font-semibold text-[#0F2942]">
+                                      {name}{' '}
+                                      {isPk && (
+                                        <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-900">
+                                          PK
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-1.5 font-mono text-slate-700">
+                                      {dataType}
+                                    </td>
+                                    <td className="px-3 py-1.5 text-slate-600">
+                                      {String(isNullable)}
+                                    </td>
+                                    <td className="px-3 py-1.5 font-mono text-slate-500">
+                                      {colDefault}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                            Primary Keys ({dbSchema.primaryKeys?.length ?? 0})
+                          </p>
+                          <p className="mt-1 font-mono text-xs text-[#0F2942]">
+                            {(dbSchema.primaryKeys ?? []).join(', ') || 'None'}
+                          </p>
+                        </div>
+                        <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                            Foreign Keys ({dbSchema.foreignKeys?.length ?? 0})
+                          </p>
+                          <pre className="mt-1 max-h-28 overflow-auto font-mono text-[10px] text-slate-700">
+                            {(dbSchema.foreignKeys ?? []).length > 0
+                              ? formatJsonBlock(dbSchema.foreignKeys)
+                              : 'None'}
+                          </pre>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                            Indexes ({dbSchema.indexes?.length ?? 0})
+                          </p>
+                          <pre className="mt-1 max-h-36 overflow-auto font-mono text-[10px] text-slate-700">
+                            {(dbSchema.indexes ?? []).length > 0
+                              ? formatJsonBlock(dbSchema.indexes)
+                              : 'None'}
+                          </pre>
+                        </div>
+                        <div className="rounded border border-slate-200 bg-slate-50 p-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                            Constraints ({dbSchema.constraints?.length ?? 0})
+                          </p>
+                          <pre className="mt-1 max-h-36 overflow-auto font-mono text-[10px] text-slate-700">
+                            {(dbSchema.constraints ?? []).length > 0
+                              ? formatJsonBlock(dbSchema.constraints)
+                              : 'None'}
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {dbSubTab === 'records' && (
+            <div className="rounded-lg border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label htmlFor={`${uid}-db-table`} className="sr-only">
+                    Select table
+                  </label>
+                  <select
+                    id={`${uid}-db-table`}
+                    value={selectedTable}
+                    onChange={(e) => setSelectedTable(e.target.value)}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  >
+                    {dbTables.map((t) => (
+                      <option key={t.tableName} value={t.tableName}>
+                        {t.tableName}
+                      </option>
+                    ))}
+                  </select>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void loadDbRecords(selectedTable, dbSearch);
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <label htmlFor={`${uid}-db-search`} className="sr-only">
+                      Search table records
+                    </label>
+                    <input
+                      id={`${uid}-db-search`}
+                      type="text"
+                      value={dbSearch}
+                      onChange={(e) => setDbSearch(e.target.value)}
+                      placeholder="Filter rows..."
+                      className="rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      Search
+                    </button>
+                  </form>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] text-slate-500">
+                    Showing {dbRecords.rows.length} / {dbRecords.total}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!selectedTable || dbRecords.allowWrite === false}
+                    title={
+                      dbRecords.allowWrite === false
+                        ? 'This table is read-only from the Developer Control Plane'
+                        : undefined
+                    }
+                    onClick={openInsertRecord}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Insert Row
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 sticky left-0 bg-slate-50">Actions</th>
+                      {recordColumns.map((col) => (
+                        <th key={col} scope="col" className="px-3 py-2 font-mono whitespace-nowrap">
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {dbRecordsLoading && (
+                      <tr>
+                        <td colSpan={recordColumns.length + 1} className="px-4 py-6 text-center text-slate-500">
+                          <Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />
+                          Loading records...
+                        </td>
+                      </tr>
+                    )}
+                    {!dbRecordsLoading &&
+                      dbRecords.rows.map((row, idx) => {
+                        const rowId = String(row.id ?? row.user_id ?? row.key ?? idx);
+                        return (
+                          <tr key={rowId} className="hover:bg-slate-50">
+                            <td className="px-3 py-1.5 whitespace-nowrap">
+                              <div className="inline-flex gap-1">
+                                <button
+                                  type="button"
+                                  disabled={dbRecords.allowWrite === false}
+                                  title={
+                                    dbRecords.allowWrite === false
+                                      ? 'This table is read-only'
+                                      : undefined
+                                  }
+                                  onClick={() => openEditRecord(row)}
+                                  className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={dbRecords.allowWrite === false}
+                                  title={
+                                    dbRecords.allowWrite === false
+                                      ? 'This table is read-only'
+                                      : undefined
+                                  }
+                                  onClick={() => setDbDeleteTarget({ table: selectedTable, id: rowId })}
+                                  className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </td>
+                            {recordColumns.map((col) => (
+                              <td
+                                key={col}
+                                className="max-w-[240px] truncate px-3 py-1.5 font-mono text-slate-700"
+                                title={typeof row[col] === 'object' ? formatJsonBlock(row[col]) : String(row[col] ?? '')}
+                              >
+                                {renderCellPreview(row[col])}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                    {!dbRecordsLoading && dbRecords.rows.length === 0 && (
+                      <tr>
+                        <td colSpan={recordColumns.length + 1} className="px-4 py-8 text-center text-slate-500">
+                          No matching records found in {selectedTable || 'selected table'}.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {dbSubTab === 'checks' && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                  <h3 className="text-sm font-semibold text-[#0F2942]">Orphan &amp; Consistency Checks</h3>
+                  <button
+                    type="button"
+                    disabled={dbChecksLoading}
+                    onClick={() => void loadDbChecks()}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${dbChecksLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    Re-run Checks
+                  </button>
+                </div>
+                <div className="mt-3 divide-y divide-slate-100">
+                  {(dbOrphans ?? []).map((chk, idx) => {
+                    const label = chk.label || chk.name || `Check #${idx + 1}`;
+                    const count = Number(chk.orphanCount ?? chk.count ?? 0);
+                    const detail =
+                      chk.detail ||
+                      chk.note ||
+                      (chk.sourceTable && chk.targetTable
+                        ? `${chk.sourceTable} → ${chk.targetTable}`
+                        : chk.status || '—');
+                    return (
+                    <div key={label} className="flex items-start justify-between gap-3 py-2.5 text-xs">
+                      <div>
+                        <p className="font-semibold text-[#0F2942]">{label}</p>
+                        <p className="text-[11px] text-slate-500">{detail}</p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums ${
+                          count > 0
+                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                            : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </div>
+                  );
+                  })}
+                  {!dbChecksLoading && (dbOrphans ?? []).length === 0 && (
+                    <p className="py-6 text-center text-xs text-slate-500">No consistency check results yet.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                  <h3 className="text-sm font-semibold text-[#0F2942]">Applied Migrations</h3>
+                  <span className="font-mono text-xs text-slate-500">{dbMigrations?.length ?? 0} total</span>
+                </div>
+                <div className="mt-3 max-h-[420px] overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                      <tr>
+                        <th scope="col" className="px-3 py-2">Version</th>
+                        <th scope="col" className="px-3 py-2">Migration Name</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(dbMigrations ?? []).map((mig) => (
+                        <tr key={mig.version}>
+                          <td className="px-3 py-2 font-mono text-[11px] font-semibold text-[#0F2942]">
+                            {mig.version}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">{mig.name}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {!dbChecksLoading && (dbMigrations ?? []).length === 0 && (
+                    <p className="py-6 text-center text-xs text-slate-500">No migration records returned.</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {dbSubTab === 'query' && (
+            <div className="space-y-4">
+              <form onSubmit={handleRunSql} className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <label htmlFor={`${uid}-sql-input`} className="text-sm font-semibold text-[#0F2942]">
+                      Read-Only SQL / EXPLAIN Diagnostics Console
+                    </label>
+                    <p className="text-[11px] text-slate-500">
+                      Server-enforced read-only SELECT / EXPLAIN queries only (max 50 rows returned).
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={dbQueryLoading}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                    {dbQueryLoading ? 'Running...' : 'Run Query'}
+                  </button>
+                </div>
+                <textarea
+                  id={`${uid}-sql-input`}
+                  rows={5}
+                  value={dbSql}
+                  onChange={(e) => setDbSql(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100 focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/30"
+                  spellCheck={false}
+                />
+              </form>
+
+              {dbQueryResult && (
+                <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5 text-xs">
+                    <span className="font-semibold text-[#0F2942]">
+                      {dbQueryResult.rowCount} row{dbQueryResult.rowCount === 1 ? '' : 's'} returned
+                      {dbQueryResult.truncated && (
+                        <span className="ml-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                          TRUNCATED
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-600">
+                      {dbQueryResult.durationMs} ms
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-[420px]">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 sticky top-0">
+                        <tr>
+                          {queryColumns.map((col) => (
+                            <th key={col} scope="col" className="px-3 py-2 font-mono whitespace-nowrap">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {dbQueryResult.rows.map((row, idx) => (
+                          <tr key={idx} className="hover:bg-slate-50">
+                            {queryColumns.map((col) => (
+                              <td key={col} className="px-3 py-1.5 font-mono text-slate-800 whitespace-nowrap">
+                                {renderCellPreview(row[col])}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== TAB 4: ENVIRONMENTS ==================== */}
+      {activeTab === 'environments' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-environments`}
+          aria-labelledby={`${uid}-tab-environments`}
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-[#0F2942]">Environments &amp; Deployments</h2>
+              <p className="text-xs text-slate-500">Strict separation between UAT and Production runtimes</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadEnvironments()}
+              disabled={envLoading}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${envLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div
+              className={`rounded-lg border-2 p-5 ${
+                String(envData?.currentEnvironment || '').toLowerCase() === 'uat'
+                  ? 'border-amber-500 bg-amber-50'
+                  : 'border-amber-200 bg-white'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex rounded-md border border-amber-300 bg-amber-100 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-950">
+                  UAT
+                </span>
+                {String(envData?.currentEnvironment || '').toLowerCase() === 'uat' && (
+                  <span className="rounded-full bg-amber-600 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                    Active Runtime
+                  </span>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-slate-700">
+                Pre-production verification environment. Isolated encrypted config scope, safe for synthetic error tests and diagnostics.
+              </p>
+            </div>
+
+            <div
+              className={`rounded-lg border-2 p-5 ${
+                String(envData?.currentEnvironment || '').toLowerCase() === 'production'
+                  ? 'border-rose-600 bg-rose-50'
+                  : 'border-rose-200 bg-white'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="inline-flex rounded-md border border-rose-300 bg-rose-100 px-2.5 py-0.5 font-mono text-xs font-bold text-rose-900">
+                  PRODUCTION
+                </span>
+                {String(envData?.currentEnvironment || '').toLowerCase() === 'production' && (
+                  <span className="rounded-full bg-rose-700 px-2 py-0.5 text-[10px] font-bold uppercase text-white">
+                    Active Runtime
+                  </span>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-slate-700">
+                Live customer environment. Step-up verification and append-only auditing are strictly enforced for mutating operations.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] text-slate-500">Current Environment</p>
+              <p className="mt-1 font-mono text-sm font-bold text-[#0F2942]">
+                {envData ? envLabel(envData.currentEnvironment) : '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] text-slate-500">App Version</p>
+              <p className="mt-1 font-mono text-sm font-bold text-[#0F2942]">
+                {envData?.appVersion || '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] text-slate-500">Node.js Runtime</p>
+              <p className="mt-1 font-mono text-sm font-bold text-[#0F2942]">
+                {envData?.nodeVersion || '—'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <p className="text-[11px] text-slate-500">Next.js Version</p>
+              <p className="mt-1 font-mono text-sm font-bold text-[#0F2942]">
+                {envData?.nextVersion || '—'}
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <GitBranch className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+                <h3 className="text-sm font-semibold text-[#0F2942]">Vercel Deployment History</h3>
+              </div>
+              {envData && (
+                <span
+                  className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    envData.vercelConfigured
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  {envData.vercelConfigured ? 'API Connected' : 'Not Configured'}
+                </span>
+              )}
+            </div>
+
+            {envData?.vercelError && (
+              <div
+                role="alert"
+                className="mx-4 mt-3 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+                <span>{envData.vercelError}</span>
+              </div>
+            )}
+
+            {envData && !envData.vercelConfigured ? (
+              <div className="p-6 text-center text-xs text-slate-600">
+                Vercel API token not configured — add a Vercel token in the Config tab to inspect deployment history.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                    <tr>
+                      <th scope="col" className="px-4 py-2.5">State</th>
+                      <th scope="col" className="px-4 py-2.5">Target</th>
+                      <th scope="col" className="px-4 py-2.5">Commit Message</th>
+                      <th scope="col" className="px-4 py-2.5">Created</th>
+                      <th scope="col" className="px-4 py-2.5">Deployment</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(envData?.deployments ?? []).map((dep) => (
+                      <tr key={dep.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${statusPillClasses(dep.state)}`}
+                          >
+                            {dep.state}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[11px]">{dep.target || 'preview'}</td>
+                        <td className="max-w-md truncate px-4 py-2.5 text-slate-700">
+                          {dep.commitMessage || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 text-[11px] text-slate-500 whitespace-nowrap">
+                          {formatDateTime(dep.createdAt)}
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[11px]">
+                          {dep.url ? (
+                            <a
+                              href={dep.url.startsWith('http') ? dep.url : `https://${dep.url}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[#0F2942] underline underline-offset-2 hover:text-[#1A3D5C]"
+                            >
+                              {dep.id.slice(0, 10)}
+                            </a>
+                          ) : (
+                            dep.id
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {!envLoading && (envData?.deployments ?? []).length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
+                          No deployments returned.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ==================== TAB 5: ERRORS ==================== */}
+      {activeTab === 'errors' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-errors`}
+          aria-labelledby={`${uid}-tab-errors`}
+          className="space-y-4"
+        >
+          <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor={`${uid}-err-status`} className="block text-[11px] font-medium text-slate-600">
+                  Status
+                </label>
+                <select
+                  id={`${uid}-err-status`}
+                  value={errStatusFilter}
+                  onChange={(e) =>
+                    setErrStatusFilter(e.target.value as 'open' | 'resolved' | 'ignored' | 'all')
+                  }
+                  className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="open">Open</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="ignored">Ignored</option>
+                  <option value="all">All</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor={`${uid}-err-severity`} className="block text-[11px] font-medium text-slate-600">
+                  Severity
+                </label>
+                <select
+                  id={`${uid}-err-severity`}
+                  value={errSeverityFilter}
+                  onChange={(e) => setErrSeverityFilter(e.target.value)}
+                  className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="">All severities</option>
+                  <option value="critical">Critical</option>
+                  <option value="error">Error</option>
+                  <option value="warning">Warning</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor={`${uid}-err-env`} className="block text-[11px] font-medium text-slate-600">
+                  Environment
+                </label>
+                <select
+                  id={`${uid}-err-env`}
+                  value={errEnvFilter}
+                  onChange={(e) => setErrEnvFilter(e.target.value)}
+                  className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="">All environments</option>
+                  <option value="uat">UAT</option>
+                  <option value="production">Production</option>
+                  <option value="development">Development</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void loadErrors()}
+                disabled={errorsLoading}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${errorsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                Refresh
+              </button>
+              <button
+                type="button"
+                disabled={testErrorBusy}
+                onClick={() => void handleLogTestError()}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                {testErrorBusy ? 'Logging...' : 'Log Test Error'}
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5">Severity</th>
+                    <th scope="col" className="px-4 py-2.5">Error &amp; Message</th>
+                    <th scope="col" className="px-4 py-2.5">Env</th>
+                    <th scope="col" className="px-4 py-2.5">Source</th>
+                    <th scope="col" className="px-4 py-2.5">Count</th>
+                    <th scope="col" className="px-4 py-2.5">Last Seen</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {errorsLoading && errors.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
+                        <Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />
+                        Loading error inbox...
+                      </td>
+                    </tr>
+                  )}
+                  {errors.map((err) => (
+                    <tr key={err.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-3 align-top">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(err.severity)}`}
+                        >
+                          {err.severity}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 align-top max-w-sm">
+                        <p className="font-mono font-semibold text-[#0F2942]">{err.errorType}</p>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">{err.message}</p>
+                      </td>
+                      <td className="px-4 py-3 align-top">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${envBadgeClasses(err.environment)}`}
+                        >
+                          {envLabel(err.environment)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 align-top text-[11px] text-slate-600">
+                        <p className="font-medium">{err.component || '—'}</p>
+                        <p className="font-mono text-[10px] text-slate-500">{err.route || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3 align-top font-mono text-[11px] tabular-nums text-slate-700">
+                        {err.occurrences}x
+                        <p className="text-[10px] text-slate-500">{err.affectedRequests} req</p>
+                      </td>
+                      <td className="px-4 py-3 align-top text-[11px] text-slate-500 whitespace-nowrap">
+                        {formatDateTime(err.lastSeenAt)}
+                      </td>
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedError(err)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" aria-hidden="true" />
+                            Inspect
+                          </button>
+                          {err.status !== 'resolved' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleUpdateErrorStatus(err.id, 'resolved')}
+                              className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                            >
+                              Resolve
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void handleUpdateErrorStatus(err.id, 'open')}
+                              className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+                            >
+                              Reopen
+                            </button>
+                          )}
+                          {err.status !== 'ignored' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleUpdateErrorStatus(err.id, 'ignored')}
+                              className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Ignore
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!errorsLoading && errors.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        No error records match the active filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== TAB 6: IMPERSONATE ==================== */}
+      {activeTab === 'impersonate' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-impersonate`}
+          aria-labelledby={`${uid}-tab-impersonate`}
+          className="space-y-5"
+        >
+          {activeImpersonation && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+              <div>
+                <p className="font-bold">Active Impersonation Session</p>
+                <p className="mt-0.5">
+                  Viewing as <strong>{activeImpersonation.targetUserName}</strong> ({activeImpersonation.targetUserRole}) · School{' '}
+                  <span className="font-mono">{activeImpersonation.schoolId}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={impBusy}
+                onClick={() => void handleRevokeSession(activeImpersonation.id)}
+                className="rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                Exit Active Session
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void loadImpersonation(impSearch);
+              }}
+              className="flex flex-wrap items-end gap-2.5"
+            >
+              <div className="flex-1 min-w-[220px]">
+                <label htmlFor={`${uid}-imp-search`} className="block text-[11px] font-medium text-slate-600">
+                  Search User or Student to Impersonate
+                </label>
+                <input
+                  id={`${uid}-imp-search`}
+                  type="text"
+                  value={impSearch}
+                  onChange={(e) => setImpSearch(e.target.value)}
+                  placeholder="Name, email, login ID, school ID..."
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={impLoading}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                {impLoading ? 'Searching...' : 'Search'}
+              </button>
+            </form>
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="overflow-hidden rounded-md border border-slate-200">
+                <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase text-slate-600">
+                  Staff / Portal Users ({impUsers.filter((u) => !u.isSuperAdmin).length})
+                </div>
+                <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                  {impUsers
+                    .filter((u) => !u.isSuperAdmin)
+                    .map((u) => (
+                      <div key={u.id} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-[#0F2942]">{u.displayName}</p>
+                          <p className="truncate text-[11px] text-slate-500">
+                            {u.email || u.id} · <span className="font-mono">{u.role}</span> · {u.schoolId}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImpTarget({
+                              targetUserId: u.id,
+                              targetUserType: 'staff',
+                              schoolId: u.schoolId,
+                              targetName: u.displayName,
+                              targetRole: u.role,
+                            });
+                            setImpReason('');
+                          }}
+                          className="shrink-0 rounded border border-[#0F2942] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                        >
+                          Impersonate
+                        </button>
+                      </div>
+                    ))}
+                  {!impLoading && impUsers.filter((u) => !u.isSuperAdmin).length === 0 && (
+                    <p className="p-4 text-center text-xs text-slate-500">No matching staff accounts.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="overflow-hidden rounded-md border border-slate-200">
+                <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase text-slate-600">
+                  Students ({impStudents.length})
+                </div>
+                <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                  {impStudents.map((s) => (
+                    <div key={`${s.schoolId}-${s.id}`} className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-[#0F2942]">{s.name}</p>
+                        <p className="truncate text-[11px] text-slate-500">
+                          <span className="font-mono">{s.loginId}</span> · Class {s.className}
+                          {s.section ? `-${s.section}` : ''} · {s.schoolId}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImpTarget({
+                            targetUserId: s.id,
+                            targetUserType: 'student',
+                            schoolId: s.schoolId,
+                            targetName: s.name,
+                            targetRole: 'student',
+                          });
+                          setImpReason('');
+                        }}
+                        className="shrink-0 rounded border border-[#0F2942] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                      >
+                        Impersonate
+                      </button>
+                    </div>
+                  ))}
+                  {!impLoading && impStudents.length === 0 && (
+                    <p className="p-4 text-center text-xs text-slate-500">No matching student accounts.</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+              <h3 className="text-sm font-semibold text-[#0F2942]">
+                {impShowEnded ? 'All Recent Sessions' : 'Active Impersonation Sessions'} ({visibleImpSessions.length})
+              </h3>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={impShowEnded}
+                  onChange={(e) => setImpShowEnded(e.target.checked)}
+                />
+                Show ended/revoked
+              </label>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5">Target</th>
+                    <th scope="col" className="px-4 py-2.5">School</th>
+                    <th scope="col" className="px-4 py-2.5">Reason</th>
+                    <th scope="col" className="px-4 py-2.5">Status</th>
+                    <th scope="col" className="px-4 py-2.5">Expires</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleImpSessions.map((sess) => (
+                    <tr key={sess.id}>
+                      <td className="px-4 py-2.5">
+                        <p className="font-semibold text-[#0F2942]">{sess.targetUserName}</p>
+                        <p className="font-mono text-[10px] text-slate-500">{sess.targetUserRole}</p>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px]">{sess.schoolId}</td>
+                      <td className="max-w-xs truncate px-4 py-2.5 text-slate-600">{sess.reason}</td>
+                      <td className="px-4 py-2.5">
+                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(sess.status)}`}>
+                          {sess.status}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-[11px] text-slate-500 whitespace-nowrap">
+                        {formatDateTime(sess.expiresAt)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        {sess.status === 'active' ? (
+                          <button
+                            type="button"
+                            disabled={impBusy}
+                            onClick={() => void handleRevokeSession(sess.id)}
+                            className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                          >
+                            Revoke
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {visibleImpSessions.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                        No {impShowEnded ? '' : 'active '}impersonation sessions.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== TAB 7: AUDIT ==================== */}
+      {activeTab === 'audit' && (
+        <section
+          role="tabpanel"
+          id={`${uid}-panel-audit`}
+          aria-labelledby={`${uid}-tab-audit`}
+          className="space-y-4"
+        >
+          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[#0F2942]" aria-hidden="true" />
+            <span>
+              Tamper-resistant append-only developer audit log — entries are immutable and cannot be edited or deleted.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor={`${uid}-audit-env`} className="block text-[11px] font-medium text-slate-600">
+                  Environment
+                </label>
+                <select
+                  id={`${uid}-audit-env`}
+                  value={auditEnvFilter}
+                  onChange={(e) => setAuditEnvFilter(e.target.value)}
+                  className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="">All</option>
+                  <option value="uat">UAT</option>
+                  <option value="production">Production</option>
+                  <option value="shared">Shared</option>
+                  <option value="development">Development</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor={`${uid}-audit-outcome`} className="block text-[11px] font-medium text-slate-600">
+                  Outcome
+                </label>
+                <select
+                  id={`${uid}-audit-outcome`}
+                  value={auditOutcomeFilter}
+                  onChange={(e) => setAuditOutcomeFilter(e.target.value)}
+                  className="mt-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="">All</option>
+                  <option value="success">Success</option>
+                  <option value="failure">Failure</option>
+                  <option value="denied">Denied</option>
+                </select>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void loadAudit();
+                }}
+                className="flex items-end gap-1.5"
+              >
+                <div>
+                  <label htmlFor={`${uid}-audit-action`} className="block text-[11px] font-medium text-slate-600">
+                    Action Filter
+                  </label>
+                  <input
+                    id={`${uid}-audit-action`}
+                    type="text"
+                    value={auditActionFilter}
+                    onChange={(e) => setAuditActionFilter(e.target.value)}
+                    placeholder="config.update, db.query..."
+                    className="mt-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[34px] items-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Apply
+                </button>
+              </form>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAudit()}
+              disabled={auditLoading}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${auditLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh
+            </button>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-4 py-2.5">Timestamp</th>
+                    <th scope="col" className="px-4 py-2.5">Actor</th>
+                    <th scope="col" className="px-4 py-2.5">Action</th>
+                    <th scope="col" className="px-4 py-2.5">Target</th>
+                    <th scope="col" className="px-4 py-2.5">Env</th>
+                    <th scope="col" className="px-4 py-2.5">Outcome</th>
+                    <th scope="col" className="px-4 py-2.5">Correlation / IP</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Meta</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {auditLoading && auditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                        <Loader2 className="mr-2 inline h-4 w-4 animate-spin" aria-hidden="true" />
+                        Loading audit entries...
+                      </td>
+                    </tr>
+                  )}
+                  {auditLogs.map((entry) => (
+                    <tr key={entry.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 text-[11px] text-slate-500 whitespace-nowrap">
+                        {formatDateTime(entry.createdAt)}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-800">
+                        {entry.actorEmail || '—'}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[11px] font-semibold text-[#0F2942]">
+                        {entry.action}
+                      </td>
+                      <td className="px-4 py-2.5 text-[11px] text-slate-700">
+                        <span className="text-slate-500">{entry.targetType}:</span>{' '}
+                        <span className="font-mono">{entry.targetId || '—'}</span>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${envBadgeClasses(entry.environment)}`}>
+                          {envLabel(entry.environment)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(entry.outcome)}`}>
+                          {entry.outcome}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-[10px] text-slate-500">
+                        <p>{entry.correlationId || '—'}</p>
+                        <p>{entry.ipAddress || '—'}</p>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAudit(entry)}
+                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {!auditLoading && auditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                        No audit entries match the active filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* ==================== MODALS ==================== */}
+
+      {/* Step-Up Auth Dialog */}
+      <ModalDialog
+        open={stepUpModalOpen}
+        onClose={() => setStepUpModalOpen(false)}
+        title="Developer Step-Up Authentication"
+        showCloseButton
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleStepUpSubmit} className="space-y-4">
+          <p className="text-xs leading-relaxed text-slate-600">
+            Sensitive developer operations require a short-lived step-up token stored strictly in session memory (never persisted to browser storage).
+          </p>
+          {stepUpError && (
+            <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+              {stepUpError}
+            </div>
+          )}
+          <div className="space-y-2">
+            <label htmlFor={`${uid}-stepup-method`} className="block text-xs font-semibold text-[#0F2942]">
+              Verification Method
+            </label>
+            <select
+              id={`${uid}-stepup-method`}
+              value={health?.mfaConfigured ? stepUpMethod : 'recent_auth'}
+              onChange={(e) => setStepUpMethod(e.target.value as 'totp' | 'recent_auth')}
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
+            >
+              {health?.mfaConfigured && (
+                <option value="totp">Authenticator TOTP Code (MFA)</option>
+              )}
+              <option value="recent_auth">Recent Authenticated Session</option>
+            </select>
+            {!health?.mfaConfigured && (
+              <p className="text-[11px] text-slate-500">
+                TOTP MFA is not configured on this server; using recent authenticated session verification.
+              </p>
+            )}
+          </div>
+          {health?.mfaConfigured && stepUpMethod === 'totp' && (
+            <div>
+              <label htmlFor={`${uid}-stepup-code`} className="block text-xs font-semibold text-[#0F2942]">
+                6-Digit TOTP Code
+              </label>
+              <input
+                id={`${uid}-stepup-code`}
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                value={stepUpCode}
+                onChange={(e) => setStepUpCode(e.target.value)}
+                placeholder="123456"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tracking-widest"
+              />
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setStepUpModalOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={stepUpBusy}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+            >
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+              {stepUpBusy ? 'Verifying...' : 'Verify & Unlock'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Add / Rotate Config Modal */}
+      <ModalDialog
+        open={configEditorOpen}
+        onClose={() => setConfigEditorOpen(false)}
+        title={configEditorMode === 'add' ? `Add Config Key (${envLabel(configEnv)})` : `Rotate ${cfgKey}`}
+        showCloseButton
+        maxWidthClass="max-w-lg"
+      >
+        <form onSubmit={handleSaveConfig} className="space-y-3.5">
+          <div>
+            <label htmlFor={`${uid}-cfg-key`} className="block text-xs font-semibold text-[#0F2942]">
+              Key Name
+            </label>
+            <input
+              id={`${uid}-cfg-key`}
+              type="text"
+              required
+              readOnly={configEditorMode === 'rotate'}
+              value={cfgKey}
+              onChange={(e) => setCfgKey(e.target.value)}
+              placeholder="RESEND_API_KEY"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs read-only:bg-slate-100"
+            />
+          </div>
+          <div>
+            <label htmlFor={`${uid}-cfg-val`} className="block text-xs font-semibold text-[#0F2942]">
+              {configEditorMode === 'rotate' ? 'New Secret / Value' : 'Value'}
+            </label>
+            <input
+              id={`${uid}-cfg-val`}
+              type={cfgIsSecret ? 'password' : 'text'}
+              required
+              autoComplete="new-password"
+              value={cfgValue}
+              onChange={(e) => setCfgValue(e.target.value)}
+              placeholder="Enter new value (encrypted server-side)"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor={`${uid}-cfg-cat`} className="block text-xs font-semibold text-[#0F2942]">
+                Category
+              </label>
+              <input
+                id={`${uid}-cfg-cat`}
+                type="text"
+                value={cfgCategory}
+                onChange={(e) => setCfgCategory(e.target.value)}
+                placeholder="email, storage, auth..."
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor={`${uid}-cfg-desc`} className="block text-xs font-semibold text-[#0F2942]">
+                Description
+              </label>
+              <input
+                id={`${uid}-cfg-desc`}
+                type="text"
+                value={cfgDescription}
+                onChange={(e) => setCfgDescription(e.target.value)}
+                placeholder="Optional engineering note"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-5 pt-1 text-xs">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfgIsSecret}
+                onChange={(e) => setCfgIsSecret(e.target.checked)}
+              />
+              Mark as secret (mask preview)
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfgRequiresRestart}
+                onChange={(e) => setCfgRequiresRestart(e.target.checked)}
+              />
+              Requires restart
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setConfigEditorOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={configBusy}
+              className="rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+            >
+              {configBusy ? 'Saving...' : 'Save Config'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Rollback Config Modal */}
+      <ModalDialog
+        open={Boolean(rollbackEntry)}
+        onClose={() => setRollbackEntry(null)}
+        title={`Rollback ${rollbackEntry ? getConfigKey(rollbackEntry) : ''}`}
+        showCloseButton
+        maxWidthClass="max-w-sm"
+      >
+        <form onSubmit={handleRollbackConfig} className="space-y-4">
+          <p className="text-xs text-slate-600">
+            Current version: <strong className="font-mono">v{rollbackEntry?.version}</strong>. Enter an earlier version number to restore.
+          </p>
+          <div>
+            <label htmlFor={`${uid}-rollback-ver`} className="block text-xs font-semibold text-[#0F2942]">
+              Target Version
+            </label>
+            <input
+              id={`${uid}-rollback-ver`}
+              type="number"
+              min={1}
+              max={Math.max(1, (rollbackEntry?.version ?? 2) - 1)}
+              required
+              value={rollbackVersion}
+              onChange={(e) => setRollbackVersion(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRollbackEntry(null)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={configBusy}
+              className="rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+            >
+              {configBusy ? 'Rolling back...' : 'Rollback'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Delete Config Confirm Modal */}
+      <ModalDialog
+        open={Boolean(deleteConfigEntry)}
+        onClose={() => setDeleteConfigEntry(null)}
+        title="Confirm Config Deletion"
+        showCloseButton
+        maxWidthClass="max-w-sm"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-slate-700">
+            Delete config key <strong className="font-mono text-[#0F2942]">{deleteConfigEntry ? getConfigKey(deleteConfigEntry) : ''}</strong> from{' '}
+            <strong>{envLabel(deleteConfigEntry?.environment)}</strong>? This action is recorded in the developer audit log.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeleteConfigEntry(null)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={configBusy}
+              onClick={() => void handleDeleteConfig()}
+              className="rounded-md bg-rose-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
+            >
+              {configBusy ? 'Deleting...' : 'Delete Key'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* DB Insert / Edit Modal */}
+      <ModalDialog
+        open={dbRecordModalOpen}
+        onClose={() => setDbRecordModalOpen(false)}
+        title={`${dbRecordMode === 'insert' ? 'Insert' : 'Update'} Record · ${selectedTable}`}
+        showCloseButton
+        maxWidthClass="max-w-xl"
+      >
+        <form onSubmit={handleSaveDbRecord} className="space-y-3.5">
+          {dbRecordMode === 'update' && (
+            <div>
+              <label htmlFor={`${uid}-db-rec-id`} className="block text-xs font-semibold text-[#0F2942]">
+                Record ID
+              </label>
+              <input
+                id={`${uid}-db-rec-id`}
+                type="text"
+                required
+                value={dbRecordId}
+                onChange={(e) => setDbRecordId(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+              />
+            </div>
+          )}
+          <div>
+            <label htmlFor={`${uid}-db-rec-json`} className="block text-xs font-semibold text-[#0F2942]">
+              JSON Record Payload
+            </label>
+            <textarea
+              id={`${uid}-db-rec-json`}
+              rows={12}
+              required
+              value={dbRecordJson}
+              onChange={(e) => setDbRecordJson(e.target.value)}
+              spellCheck={false}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-slate-950 p-3 font-mono text-xs text-slate-100"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDbRecordModalOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={dbRecordBusy}
+              className="rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+            >
+              {dbRecordBusy ? 'Saving...' : dbRecordMode === 'insert' ? 'Insert Record' : 'Save Update'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* DB Delete Confirmation Modal */}
+      <ModalDialog
+        open={Boolean(dbDeleteTarget)}
+        onClose={() => setDbDeleteTarget(null)}
+        title="Confirm Record Deletion"
+        showCloseButton
+        maxWidthClass="max-w-sm"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-slate-700">
+            Permanently delete record <strong className="font-mono text-rose-800">{dbDeleteTarget?.id}</strong> from table{' '}
+            <strong className="font-mono text-[#0F2942]">{dbDeleteTarget?.table}</strong>?
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDbDeleteTarget(null)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={dbRecordBusy}
+              onClick={() => void handleDeleteDbRecord()}
+              className="rounded-md bg-rose-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 cursor-pointer"
+            >
+              {dbRecordBusy ? 'Deleting...' : 'Confirm Delete'}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
+      {/* Error Detail Drawer / Modal */}
+      <ModalDialog
+        open={Boolean(selectedError)}
+        onClose={() => setSelectedError(null)}
+        title={selectedError?.errorType || 'Error Detail'}
+        showCloseButton
+        maxWidthClass="max-w-2xl"
+      >
+        {selectedError && (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(selectedError.severity)}`}>
+                {selectedError.severity}
+              </span>
+              <span className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${envBadgeClasses(selectedError.environment)}`}>
+                {envLabel(selectedError.environment)}
+              </span>
+              <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${statusPillClasses(selectedError.status)}`}>
+                {selectedError.status}
+              </span>
+              <span className="font-mono text-[11px] text-slate-600">
+                {selectedError.occurrences} occurrences · {selectedError.affectedRequests} affected req
+              </span>
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+              <p className="font-medium text-slate-900">{selectedError.message}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                <span>Component: <strong className="font-mono">{selectedError.component || '—'}</strong></span>
+                <span>Route: <strong className="font-mono">{selectedError.route || '—'}</strong></span>
+                <span>First: {formatDateTime(selectedError.firstSeenAt)}</span>
+                <span>Last: {formatDateTime(selectedError.lastSeenAt)}</span>
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <span className="text-[11px] text-slate-500">Correlation ID:</span>
+                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F2942] border border-slate-200">
+                  {selectedError.correlationId || '—'}
+                </code>
+                {selectedError.correlationId && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText('corr', selectedError.correlationId)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {copiedId === 'corr' ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <ClipboardCopy className="h-3 w-3" aria-hidden="true" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                Stack Trace
+              </p>
+              <pre className="max-h-52 overflow-auto rounded-md bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
+                {selectedError.stackTrace || 'No stack trace captured.'}
+              </pre>
+            </div>
+
+            <div>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                Redacted Context
+              </p>
+              <pre className="max-h-40 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800">
+                {formatJsonBlock(selectedError.contextJson) || '{}'}
+              </pre>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
+              {selectedError.status !== 'resolved' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleUpdateErrorStatus(selectedError.id, 'resolved')}
+                  className="rounded-md bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                >
+                  Mark Resolved
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleUpdateErrorStatus(selectedError.id, 'open')}
+                  className="rounded-md bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  Reopen
+                </button>
+              )}
+              {selectedError.status !== 'ignored' && (
+                <button
+                  type="button"
+                  onClick={() => void handleUpdateErrorStatus(selectedError.id, 'ignored')}
+                  className="rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Ignore
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Start Impersonation Modal */}
+      <ModalDialog
+        open={Boolean(impTarget)}
+        onClose={() => setImpTarget(null)}
+        title="Start Audited Impersonation Session"
+        showCloseButton
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleConfirmImpersonation} className="space-y-4 text-xs">
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950">
+            <p>
+              Target: <strong>{impTarget?.targetName}</strong> ({impTarget?.targetRole})
+            </p>
+            <p className="mt-0.5 font-mono text-[11px]">
+              {impTarget?.targetUserType} · {impTarget?.schoolId} · {impTarget?.targetUserId}
+            </p>
+          </div>
+          <div>
+            <label htmlFor={`${uid}-imp-reason`} className="block text-xs font-semibold text-[#0F2942]">
+              Required Audit Reason
+            </label>
+            <textarea
+              id={`${uid}-imp-reason`}
+              rows={3}
+              required
+              minLength={3}
+              value={impReason}
+              onChange={(e) => setImpReason(e.target.value)}
+              placeholder="e.g. Investigating reported fee receipt rendering bug (ticket #142)"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setImpTarget(null)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={impBusy}
+              className="rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+            >
+              {impBusy ? 'Starting...' : 'Start Impersonation'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Audit Metadata Modal */}
+      <ModalDialog
+        open={Boolean(selectedAudit)}
+        onClose={() => setSelectedAudit(null)}
+        title={`Audit Entry · ${selectedAudit?.action ?? ''}`}
+        showCloseButton
+        maxWidthClass="max-w-lg"
+      >
+        {selectedAudit && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-[11px]">
+              <div><span className="text-slate-500">Actor:</span> <strong className="font-mono">{selectedAudit.actorEmail}</strong></div>
+              <div><span className="text-slate-500">Outcome:</span> <strong>{selectedAudit.outcome}</strong></div>
+              <div><span className="text-slate-500">Target:</span> <strong className="font-mono">{selectedAudit.targetType}:{selectedAudit.targetId}</strong></div>
+              <div><span className="text-slate-500">IP:</span> <strong className="font-mono">{selectedAudit.ipAddress || '—'}</strong></div>
+              <div className="col-span-2"><span className="text-slate-500">Correlation ID:</span> <strong className="font-mono">{selectedAudit.correlationId || '—'}</strong></div>
+            </div>
+            <div>
+              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                Metadata JSON
+              </p>
+              <pre className="max-h-60 overflow-auto rounded-md bg-slate-950 p-3 font-mono text-[11px] text-slate-100">
+                {formatJsonBlock(selectedAudit.metadataJson) || '{}'}
+              </pre>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+    </div>
+  );
+};

@@ -98,7 +98,7 @@ test('existing role assignments across the 5 roles are preserved', () => {
   );
 });
 
-test('existingProtected flag protects owner and super_admin accounts against demotion', () => {
+test('existingProtected flag protects owner accounts and enforces Single Super Admin invariant', () => {
   assert.deepEqual(
     resolveServerRole({
       email: 'someone@example.com',
@@ -115,7 +115,7 @@ test('existingProtected flag protects owner and super_admin accounts against dem
       existingRole: 'super_admin',
       existingProtected: true,
     }),
-    { role: 'super_admin', isProtectedAdmin: true }
+    { role: 'owner', isProtectedAdmin: true }
   );
 });
 
