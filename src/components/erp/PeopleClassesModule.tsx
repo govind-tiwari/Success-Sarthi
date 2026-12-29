@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { SafeImage } from '../SafeImage';
 import { ModalDialog } from '../ui/ModalDialog';
+import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import type {
@@ -410,6 +411,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
       return matchStatus && matchQ;
     });
   }, [admissions, admSearch, admStatusFilter]);
+
+  const admissionsPagination = useClientPagination(
+    filteredAdmissions,
+    10,
+    `${admSearch}|${admStatusFilter}`
+  );
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2183,7 +2190,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredAdmissions.map((a) => {
+                  {admissionsPagination.pageItems.map((a) => {
                     const delKey = `adm:${a.id}`;
                     return (
                       <tr key={a.id}>
@@ -2299,6 +2306,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </tbody>
               </table>
             </div>
+            <ClientPaginationBar
+              page={admissionsPagination.page}
+              pageSize={admissionsPagination.pageSize}
+              totalItems={admissionsPagination.totalItems}
+              totalPages={admissionsPagination.totalPages}
+              startIndex={admissionsPagination.startIndex}
+              endIndex={admissionsPagination.endIndex}
+              label="enquiries"
+              onPageSizeChange={admissionsPagination.setPageSize}
+              onPrev={admissionsPagination.prevPage}
+              onNext={admissionsPagination.nextPage}
+            />
           </div>
         </div>
       )}

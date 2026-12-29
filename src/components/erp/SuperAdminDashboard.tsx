@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
+import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import {
   ASSIGNABLE_ROLES,
   ROLE_LABELS,
@@ -238,6 +239,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
   const [impersonationData, setImpersonationData] = useState<ImpersonationDataResponse | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
+
+  const impersonationAuditItems = impersonationData?.auditLogs ?? overview?.recentImpersonationAudits ?? [];
+  const accountAuditItems = overview?.recentAccountAudits ?? [];
+  const impersonationAuditPagination = useClientPagination(impersonationAuditItems, 10, schoolId);
+  const accountAuditPagination = useClientPagination(accountAuditItems, 10, schoolId);
 
   const [imageErrors, setImageErrors] = useState<ImageErrorEntry[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -1557,62 +1563,94 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </div>
 
           {/* Impersonation Audit Trail */}
-          <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[#0F2942]">Impersonation Audit Trail</h2>
-            {(impersonationData?.auditLogs ?? overview?.recentImpersonationAudits ?? []).length === 0 ? (
-              <p className="text-xs text-slate-500">No impersonation audit events recorded yet.</p>
+          <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+            <div className="p-5 pb-3">
+              <h2 className="text-sm font-semibold text-[#0F2942]">Impersonation Audit Trail</h2>
+            </div>
+            {impersonationAuditItems.length === 0 ? (
+              <p className="px-5 pb-5 text-xs text-slate-500">No impersonation audit events recorded yet.</p>
             ) : (
-              <div className="divide-y divide-slate-100 text-xs">
-                {(impersonationData?.auditLogs ?? overview?.recentImpersonationAudits ?? []).map((log) => (
-                  <div key={log.id} className="flex flex-wrap items-start justify-between gap-3 py-2.5">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-medium text-slate-900">
-                        {log.action} ·{' '}
-                        <span className="font-mono text-[11px] text-[#0F2942]">{log.targetUserId}</span> ({log.targetUserRole})
-                      </p>
-                      <p className="text-[11px] text-slate-600">
-                        School: <span className="font-mono">{log.schoolId}</span> · Admin: {log.superAdminEmail}
-                        {log.ipAddress ? ` · IP: ${log.ipAddress}` : ''}
-                      </p>
-                      {log.details && Object.keys(log.details).length > 0 && (
-                        <p className="font-mono text-[11px] text-slate-500 break-all">
-                          {JSON.stringify(log.details)}
+              <>
+                <div className="divide-y divide-slate-100 px-5 text-xs">
+                  {impersonationAuditPagination.pageItems.map((log) => (
+                    <div key={log.id} className="flex flex-wrap items-start justify-between gap-3 py-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-medium text-slate-900">
+                          {log.action} ·{' '}
+                          <span className="font-mono text-[11px] text-[#0F2942]">{log.targetUserId}</span> ({log.targetUserRole})
                         </p>
-                      )}
+                        <p className="text-[11px] text-slate-600">
+                          School: <span className="font-mono">{log.schoolId}</span> · Admin: {log.superAdminEmail}
+                          {log.ipAddress ? ` · IP: ${log.ipAddress}` : ''}
+                        </p>
+                        {log.details && Object.keys(log.details).length > 0 && (
+                          <p className="font-mono text-[11px] text-slate-500 break-all">
+                            {JSON.stringify(log.details)}
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                        {formatDateTimeShort(log.createdAt)}
+                      </span>
                     </div>
-                    <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                      {formatDateTimeShort(log.createdAt)}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+                <ClientPaginationBar
+                  page={impersonationAuditPagination.page}
+                  pageSize={impersonationAuditPagination.pageSize}
+                  totalItems={impersonationAuditPagination.totalItems}
+                  totalPages={impersonationAuditPagination.totalPages}
+                  startIndex={impersonationAuditPagination.startIndex}
+                  endIndex={impersonationAuditPagination.endIndex}
+                  label="impersonation logs"
+                  onPageSizeChange={impersonationAuditPagination.setPageSize}
+                  onPrev={impersonationAuditPagination.prevPage}
+                  onNext={impersonationAuditPagination.nextPage}
+                />
+              </>
             )}
           </div>
 
           {/* Account & System Audit Logs + Outbox/Error Logs */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-[#0F2942]">Account &amp; Role Audit Logs</h2>
-              {(overview?.recentAccountAudits ?? []).length === 0 ? (
-                <p className="text-xs text-slate-500">No account audit entries found.</p>
+            <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+              <div className="p-5 pb-3">
+                <h2 className="text-sm font-semibold text-[#0F2942]">Account &amp; Role Audit Logs</h2>
+              </div>
+              {accountAuditItems.length === 0 ? (
+                <p className="px-5 pb-5 text-xs text-slate-500">No account audit entries found.</p>
               ) : (
-                <div className="divide-y divide-slate-100 text-xs">
-                  {(overview?.recentAccountAudits ?? []).map((a) => (
-                    <div key={a.id} className="py-2.5 space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-900">
-                          {a.action} ({a.schoolId})
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-400">
-                          {formatDateTimeShort(a.createdAt)}
-                        </span>
+                <>
+                  <div className="divide-y divide-slate-100 px-5 text-xs">
+                    {accountAuditPagination.pageItems.map((a) => (
+                      <div key={a.id} className="py-2.5 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900">
+                            {a.action} ({a.schoolId})
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {formatDateTimeShort(a.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Actor: {a.actorEmail || a.actorUid} → Target: {a.targetEmail || a.targetUid}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-600">
-                        Actor: {a.actorEmail || a.actorUid} → Target: {a.targetEmail || a.targetUid}
-                      </p>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                  <ClientPaginationBar
+                    page={accountAuditPagination.page}
+                    pageSize={accountAuditPagination.pageSize}
+                    totalItems={accountAuditPagination.totalItems}
+                    totalPages={accountAuditPagination.totalPages}
+                    startIndex={accountAuditPagination.startIndex}
+                    endIndex={accountAuditPagination.endIndex}
+                    label="account audit logs"
+                    onPageSizeChange={accountAuditPagination.setPageSize}
+                    onPrev={accountAuditPagination.prevPage}
+                    onNext={accountAuditPagination.nextPage}
+                  />
+                </>
               )}
             </div>
 

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
+import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import {
@@ -370,6 +371,11 @@ export const OperationsModule: React.FC<Props> = ({
         a.reason.toLowerCase().includes(q)
     );
   }, [auditLogs, auditSearch]);
+
+  const usersPagination = useClientPagination(displayedUsers, 10, schoolId);
+  const notificationsPagination = useClientPagination(notifications, 10, schoolId);
+  const accountAuditPagination = useClientPagination(accountAudit, 10, schoolId);
+  const auditPagination = useClientPagination(filteredAudit, 25, auditSearch);
 
   if (section === 'academics') {
     const activeMkClassTag = classTagOptions.includes(mkClassTag) ? mkClassTag : (classTagOptions[0] || mkClassTag);
@@ -1735,7 +1741,7 @@ export const OperationsModule: React.FC<Props> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {displayedUsers.map((u) => {
+                {usersPagination.pageItems.map((u) => {
                   const locked = Boolean(u.isProtectedAdmin);
                   return (
                     <tr key={u.id}>
@@ -1810,6 +1816,18 @@ export const OperationsModule: React.FC<Props> = ({
             </table>
           )}
         </div>
+        <ClientPaginationBar
+          page={usersPagination.page}
+          pageSize={usersPagination.pageSize}
+          totalItems={usersPagination.totalItems}
+          totalPages={usersPagination.totalPages}
+          startIndex={usersPagination.startIndex}
+          endIndex={usersPagination.endIndex}
+          label="users"
+          onPageSizeChange={usersPagination.setPageSize}
+          onPrev={usersPagination.prevPage}
+          onNext={usersPagination.nextPage}
+        />
       </div>
 
       {canViewAdminData && (notifications.length > 0 || accountAudit.length > 0) && (
@@ -1825,7 +1843,7 @@ export const OperationsModule: React.FC<Props> = ({
               {notifications.length === 0 ? (
                 <p className="p-4 text-slate-500">No notification events queued yet.</p>
               ) : (
-                notifications.map((n) => (
+                notificationsPagination.pageItems.map((n) => (
                   <div key={n.id} className="flex items-start justify-between gap-2 p-3">
                     <div className="min-w-0">
                       <p className="font-medium text-slate-900 truncate">{n.subject || n.eventType}</p>
@@ -1847,6 +1865,18 @@ export const OperationsModule: React.FC<Props> = ({
                 ))
               )}
             </div>
+            <ClientPaginationBar
+              page={notificationsPagination.page}
+              pageSize={notificationsPagination.pageSize}
+              totalItems={notificationsPagination.totalItems}
+              totalPages={notificationsPagination.totalPages}
+              startIndex={notificationsPagination.startIndex}
+              endIndex={notificationsPagination.endIndex}
+              label="notifications"
+              onPageSizeChange={notificationsPagination.setPageSize}
+              onPrev={notificationsPagination.prevPage}
+              onNext={notificationsPagination.nextPage}
+            />
           </div>
 
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
@@ -1860,7 +1890,7 @@ export const OperationsModule: React.FC<Props> = ({
               {accountAudit.length === 0 ? (
                 <p className="p-4 text-slate-500">No account or role changes recorded yet.</p>
               ) : (
-                accountAudit.map((a) => (
+                accountAuditPagination.pageItems.map((a) => (
                   <div key={a.id} className="p-3">
                     <p className="font-mono text-[11px] font-medium text-[#0F2942]">{a.action}</p>
                     <p className="text-[11px] text-slate-600">
@@ -1873,6 +1903,18 @@ export const OperationsModule: React.FC<Props> = ({
                 ))
               )}
             </div>
+            <ClientPaginationBar
+              page={accountAuditPagination.page}
+              pageSize={accountAuditPagination.pageSize}
+              totalItems={accountAuditPagination.totalItems}
+              totalPages={accountAuditPagination.totalPages}
+              startIndex={accountAuditPagination.startIndex}
+              endIndex={accountAuditPagination.endIndex}
+              label="account audit logs"
+              onPageSizeChange={accountAuditPagination.setPageSize}
+              onPrev={accountAuditPagination.prevPage}
+              onNext={accountAuditPagination.nextPage}
+            />
           </div>
         </div>
       )}
@@ -1890,7 +1932,7 @@ export const OperationsModule: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredAudit.map((a) => (
+              {auditPagination.pageItems.map((a) => (
                 <tr key={a.id}>
                   <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">{a.createdAt}</td>
                   <td className="px-4 py-2.5 font-medium">{a.actorName} <span className="text-slate-400">· {a.actorRole}</span></td>
@@ -1913,6 +1955,18 @@ export const OperationsModule: React.FC<Props> = ({
             </tbody>
           </table>
         </div>
+        <ClientPaginationBar
+          page={auditPagination.page}
+          pageSize={auditPagination.pageSize}
+          totalItems={auditPagination.totalItems}
+          totalPages={auditPagination.totalPages}
+          startIndex={auditPagination.startIndex}
+          endIndex={auditPagination.endIndex}
+          label="audit logs"
+          onPageSizeChange={auditPagination.setPageSize}
+          onPrev={auditPagination.prevPage}
+          onNext={auditPagination.nextPage}
+        />
       </div>
     </div>
   );
