@@ -35,6 +35,12 @@ object SarthiColors {
     val DangerText = Color(0xFF9F1239)
     val WarningBg = Color(0xFFFFFBEB)
     val WarningText = Color(0xFF92400E)
+    val WarningAltBg = Color(0xFFFFEDD5)
+    val WarningAltText = Color(0xFFC2410C)
+    val InfoBg = Color(0xFFE0F2FE)
+    val InfoText = Color(0xFF0369A1)
+    val CoachingBg = Color(0xFFEEF2FF)
+    val CoachingText = Color(0xFF3730A3)
 }
 
 private val SarthiLightColorScheme = lightColorScheme(

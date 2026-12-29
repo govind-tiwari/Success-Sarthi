@@ -124,6 +124,7 @@ private object DevPalette {
     val Ink = Color(0xFFF1F5F9)
     val InkMuted = Color(0xFF94A3B8)
     val Accent = Color(0xFF38BDF8)
+    val OnAccent = Color(0xFF082F49)
     val HealthyBg = Color(0xFF064E3B)
     val HealthyFg = Color(0xFF6EE7B7)
     val WarnBg = Color(0xFF78350F)
@@ -889,7 +890,7 @@ fun DeveloperControlPlaneScreen(
                             configData = repository.listConfig(idToken, configEnv, stepUpToken)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
                 ) { Text("Rollback") }
             },
             dismissButton = {
@@ -1171,7 +1172,7 @@ private fun ConfigTabContent(
                 }
                 Button(
                     onClick = onAddKey,
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1475,7 +1476,7 @@ private fun DatabaseTabContent(
                             }
                             Button(
                                 onClick = onRunQuery,
-                                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
                             ) {
                                 Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1783,7 +1784,7 @@ private fun ImpersonateTabContent(
                     )
                     Button(
                         onClick = onSearch,
-                        colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                        colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
                     ) {
                         Icon(Icons.Outlined.Search, contentDescription = "Search", modifier = Modifier.size(18.dp))
                     }
@@ -2088,10 +2089,10 @@ private fun StepUpDialog(
                 onClick = {
                     if (mfaConfigured) onSubmit("totp", code) else onSubmit("recent_auth", null)
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
             ) {
                 if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF082F49))
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DevPalette.OnAccent)
                 } else {
                     Text(if (mfaConfigured) "Verify TOTP" else "Confirm Recent Sign-In")
                 }
@@ -2201,7 +2202,7 @@ private fun UpsertConfigDialog(
                         )
                     )
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = Color(0xFF082F49)),
+                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
             ) { Text("Save") }
         },
         dismissButton = {
@@ -2314,8 +2315,8 @@ private fun DevBanner(text: String, isError: Boolean, onDismiss: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(text, style = MaterialTheme.typography.bodySmall, color = DevPalette.Ink, modifier = Modifier.weight(1f))
-            IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = DevPalette.InkMuted, modifier = Modifier.size(14.dp))
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Outlined.Close, contentDescription = "Dismiss", tint = DevPalette.InkMuted, modifier = Modifier.size(16.dp))
             }
         }
     }

@@ -62,10 +62,10 @@ private fun outcomeVisual(result: AttendanceProcessResult): OutcomeVisual = when
     AttendanceOutcome.MARKED -> when (result.attendanceStatus?.uppercase(Locale.US)) {
         "TAP_OUT" -> OutcomeVisual(
             icon = Icons.Outlined.CheckCircle,
-            bannerBg = Color(0xFF0369A1),
-            softBg = Color(0xFFE0F2FE),
-            fg = Color(0xFF0369A1),
-            border = Color(0xFF0369A1).copy(alpha = 0.25f),
+            bannerBg = SarthiColors.InfoText,
+            softBg = SarthiColors.InfoBg,
+            fg = SarthiColors.InfoText,
+            border = SarthiColors.InfoText.copy(alpha = 0.25f),
             badgeText = "TAPPED OUT",
         )
         "LATE" -> OutcomeVisual(

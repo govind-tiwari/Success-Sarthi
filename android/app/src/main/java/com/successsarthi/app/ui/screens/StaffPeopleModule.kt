@@ -736,7 +736,7 @@ private fun StudentsSubSection(
                             onClick = { streamFilter = key },
                             label = { Text(label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (key == "coaching") Color(0xFF3730A3) else SarthiColors.Navy,
+                                selectedContainerColor = if (key == "coaching") SarthiColors.CoachingText else SarthiColors.Navy,
                                 selectedLabelColor = Color.White,
                             ),
                         )
@@ -782,7 +782,7 @@ private fun StudentsSubSection(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
-                                    StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
+                                    StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
                                 }
                             }
                             Text(

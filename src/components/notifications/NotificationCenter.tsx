@@ -299,7 +299,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   onClick={() => void handleMarkAllRead()}
                   aria-label="Mark all notifications as read"
                   title="Mark all as read"
-                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
                 >
                   <CheckCheck className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -309,7 +309,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 onClick={() => void fetchList({ reset: true })}
                 aria-label="Refresh notifications"
                 title="Refresh"
-                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
+                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-[#0F2942] cursor-pointer"
               >
                 <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               </button>
@@ -321,7 +321,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 }}
                 aria-label="Close notifications"
                 title="Close"
-                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-md p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded-md p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>

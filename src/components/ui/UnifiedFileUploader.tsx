@@ -860,7 +860,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                         type="button"
                         onClick={() => handleCancelTask(task.id)}
                         aria-label={`Dismiss failed upload ${task.file.name}`}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800 cursor-pointer"
+                        className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800 cursor-pointer"
                       >
                         <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>

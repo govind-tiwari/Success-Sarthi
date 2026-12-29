@@ -450,7 +450,7 @@ fun StudentPortalScreen(
                                             color = SarthiColors.Navy,
                                         )
                                         if (student.enrollmentType.equals("coaching", ignoreCase = true)) {
-                                            StatusPill("Coaching", Color(0xFFEEF2FF), Color(0xFF3730A3))
+                                            StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
                                         }
                                     }
                                     Text(

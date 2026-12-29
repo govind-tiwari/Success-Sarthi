@@ -279,13 +279,13 @@ fun NfcAttendanceModule(
                                 badgeText,
                                 when {
                                     evt.eventType.startsWith("rejected") -> SarthiColors.DangerBg
-                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> Color(0xFFE0F2FE)
+                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoBg
                                     evt.attendanceStatus == "LATE" -> SarthiColors.WarningBg
                                     else -> SarthiColors.SuccessBg
                                 },
                                 when {
                                     evt.eventType.startsWith("rejected") -> SarthiColors.DangerText
-                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> Color(0xFF0369A1)
+                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoText
                                     evt.attendanceStatus == "LATE" -> SarthiColors.WarningText
                                     else -> SarthiColors.SuccessText
                                 },
@@ -1554,7 +1554,7 @@ fun CloudScopeSettingsModule(
                     Text(
                         "Coaching Student ID Sequence · Next: $previewCoachingId",
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF3730A3),
+                        color = SarthiColors.CoachingText,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = coachingPrefix, onValueChange = { coachingPrefix = it }, label = { Text("Coaching Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
