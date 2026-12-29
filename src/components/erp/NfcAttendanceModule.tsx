@@ -1479,7 +1479,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         setRdrGate(r.gate);
                         setRdrKind(r.kind);
                       }}
-                      className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       aria-label={`Edit ${r.name}`}
                     >
                       <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1515,7 +1515,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteKey(delKey)}
-                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                        className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                         aria-label={`Delete ${r.name}`}
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1640,7 +1640,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => setEditingEvent({ ...evt })}
-                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                           aria-label={`Edit attendance entry for ${evt.personName}`}
                         >
                           <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1675,7 +1675,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteKey(delKey)}
-                            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             aria-label={`Delete attendance entry for ${evt.personName}`}
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

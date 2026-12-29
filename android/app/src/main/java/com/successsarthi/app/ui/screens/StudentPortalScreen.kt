@@ -448,6 +448,9 @@ fun StudentPortalScreen(
                                             text = "Guardian: ${student.guardianName}",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = SarthiColors.Navy,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (student.enrollmentType.equals("coaching", ignoreCase = true)) {
                                             StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
@@ -971,7 +974,11 @@ private fun StudentAcademicItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     StatusPill(item.kind.uppercase(Locale.US), SarthiColors.GoldSoft, SarthiColors.GoldDark)
                     if (item.dueDate.isNotBlank()) {
                         StatusPill("Due ${item.dueDate}", SarthiColors.WarningBg, SarthiColors.WarningText)

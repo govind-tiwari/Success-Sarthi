@@ -414,7 +414,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
             <p className="text-[11px] text-slate-500">Total Students</p>
             <p className="font-mono text-xl font-bold text-[#0F2942]">{summary.total}</p>

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -292,7 +293,7 @@ fun NfcReaderScreen(
                         }
                         OutlinedButton(
                             onClick = onTestVoiceAlert,
-                            modifier = Modifier.height(48.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("Test")
                         }
@@ -349,7 +350,7 @@ fun NfcReaderScreen(
                                 OutlinedButton(
                                     onClick = onSyncPendingQueue,
                                     enabled = !state.isSyncingOffline,
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("sync_offline_button"),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("sync_offline_button"),
                                 ) {
                                     if (state.isSyncingOffline) {
                                         CircularProgressIndicator(
@@ -510,7 +511,7 @@ fun NfcReaderScreen(
                                 },
                                 enabled = !state.nfcProcessingTap && manualCredential.trim().isNotBlank(),
                                 colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("diagnostic_tap_button"),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("diagnostic_tap_button"),
                             ) {
                                 if (state.nfcProcessingTap) {
                                     CircularProgressIndicator(
@@ -715,7 +716,7 @@ private fun ScanningStatusCard(
                 OutlinedButton(
                     onClick = onOpenNfcSettings,
                     border = BorderStroke(1.dp, SarthiColors.Gold),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.Settings, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))

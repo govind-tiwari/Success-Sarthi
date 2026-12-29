@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -223,7 +224,7 @@ fun SignInDialog(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("student_login_submit"),
                         ) {
                             if (authLoading) {
@@ -281,7 +282,7 @@ fun SignInDialog(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("google_signin_button"),
                         ) {
                             if (authLoading) {
@@ -467,7 +468,7 @@ fun PasswordResetScreen(
                         onClick = onCancelOrSignOut,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(if (forced) "Sign Out" else "Cancel")
                     }
@@ -480,7 +481,7 @@ fun PasswordResetScreen(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Text(if (saving) "Saving..." else "Save", fontWeight = FontWeight.SemiBold)
                     }

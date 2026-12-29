@@ -2649,7 +2649,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                                     <td className="px-3 py-1.5 font-mono font-semibold text-[#0F2942]">
                                       {name}{' '}
                                       {isPk && (
-                                        <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-900">
+                                        <span className="ml-1 rounded bg-sky-100 px-1 text-[10px] font-bold text-sky-900">
                                           PK
                                         </span>
                                       )}
@@ -2801,7 +2801,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                         <th key={col} scope="col" className="px-3 py-2 font-mono whitespace-nowrap">
                           {col}
                           {dbRecords.primaryKeys.includes(col) && (
-                            <span className="ml-1 rounded bg-sky-100 px-1 text-[9px] font-bold text-sky-900">
+                            <span className="ml-1 rounded bg-sky-100 px-1 text-[10px] font-bold text-sky-900">
                               PK
                             </span>
                           )}
@@ -2950,7 +2950,7 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
                   <h3 className="text-sm font-semibold text-[#0F2942]">Applied Migrations</h3>
                   <span className="font-mono text-xs text-slate-500">{dbMigrations?.length ?? 0} total</span>
                 </div>
-                <div className="mt-3 max-h-[420px] overflow-y-auto">
+                <div className="mt-3 max-h-[420px] overflow-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
                       <tr>

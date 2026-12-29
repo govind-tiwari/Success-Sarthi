@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -980,7 +981,10 @@ fun DeveloperControlPlaneScreen(
             containerColor = DevPalette.SurfaceElevated,
             title = { Text("Start Impersonation", color = DevPalette.WarnFg) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("${target.label} (${target.targetUserType})", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
                     Text(target.subtitle, style = MaterialTheme.typography.labelSmall, color = DevPalette.InkMuted)
                     OutlinedTextField(
@@ -2056,7 +2060,10 @@ private fun StepUpDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = if (mfaConfigured) {
                         "Enter your 6-digit TOTP authenticator code to unlock privileged developer operations."
@@ -2124,7 +2131,10 @@ private fun UpsertConfigDialog(
         containerColor = DevPalette.SurfaceElevated,
         title = { Text(if (existing == null) "Add Config Key" else "Rotate ${existing.effectiveKey}", color = DevPalette.Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it.trim().uppercase() },
@@ -2169,20 +2179,27 @@ private fun UpsertConfigDialog(
                     colors = devTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = isSecret,
-                        onCheckedChange = { isSecret = it },
-                        colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
-                    )
-                    Text("Secret (masked)", color = DevPalette.Ink, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Checkbox(
-                        checked = requiresRestart,
-                        onCheckedChange = { requiresRestart = it },
-                        colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
-                    )
-                    Text("Restart", color = DevPalette.Ink, fontSize = 12.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = isSecret,
+                            onCheckedChange = { isSecret = it },
+                            colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
+                        )
+                        Text("Secret (masked)", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = requiresRestart,
+                            onCheckedChange = { requiresRestart = it },
+                            colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
+                        )
+                        Text("Restart", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         },

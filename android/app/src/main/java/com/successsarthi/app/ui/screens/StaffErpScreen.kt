@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -533,7 +534,7 @@ fun StaffErpScreen(
                                             containerColor = SarthiColors.Navy,
                                             contentColor = Color.White,
                                         ),
-                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     ) {
                                         Text("Open Smart Card Scanner")
                                     }
@@ -703,7 +704,7 @@ fun StaffErpScreen(
                                     activeModule = PortalModuleKey.ATTENDANCE
                                     onDismissAttendancePopup()
                                 },
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                             ) {
                                 Text("View Report")
                             }
@@ -711,7 +712,7 @@ fun StaffErpScreen(
                         Button(
                             onClick = onDismissAttendancePopup,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.weight(1f).height(48.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
                             Text("OK", fontWeight = FontWeight.SemiBold)
                         }

@@ -583,7 +583,7 @@ export const OperationsModule: React.FC<Props> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
               <div>
                 <label className="block font-medium text-slate-600 mb-1">Exam</label>
                 <select
@@ -784,7 +784,7 @@ export const OperationsModule: React.FC<Props> = ({
             }}
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
           >
-            <div className={`grid grid-cols-2 gap-3 ${sectionsEnabled ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}>
+            <div className={`grid grid-cols-2 gap-3 sm:grid-cols-3 ${sectionsEnabled ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}>
               <select aria-label="Academic item type" value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 <option value="homework">Homework</option>
                 <option value="timetable">Timetable</option>
@@ -814,7 +814,7 @@ export const OperationsModule: React.FC<Props> = ({
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <input
                 aria-label="Homework, period, or exam title"
                 value={acTitle}
@@ -939,7 +939,7 @@ export const OperationsModule: React.FC<Props> = ({
                   >
                     {ac.published ? 'Published' : 'Draft'}
                   </button>
-                  <button type="button" aria-label={`Edit ${ac.title}`} onClick={() => setEditingAc({ ...ac })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                  <button type="button" aria-label={`Edit ${ac.title}`} onClick={() => setEditingAc({ ...ac })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
                     <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   {confirmDeleteKey === delKey ? (
@@ -960,7 +960,7 @@ export const OperationsModule: React.FC<Props> = ({
                       </button>
                     </span>
                   ) : (
-                    <button type="button" aria-label={`Delete ${ac.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                    <button type="button" aria-label={`Delete ${ac.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   )}
@@ -1163,7 +1163,7 @@ export const OperationsModule: React.FC<Props> = ({
           }}
           className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
         >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <input aria-label="Notice title" required value={ntTitle} onChange={(e) => setNtTitle(e.target.value)} placeholder="Notice title" className="rounded-md border border-slate-300 px-3 py-2 text-xs" />
             <select aria-label="Notice audience" value={effectiveNtAudience} onChange={(e) => setNtAudience(e.target.value as NoticeRecord['audience'])} className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs">
               <option value="everyone">Everyone (Whole School)</option>
@@ -1307,7 +1307,7 @@ export const OperationsModule: React.FC<Props> = ({
                   >
                     {n.status}
                   </button>
-                  <button type="button" aria-label={`Edit notice ${n.title}`} onClick={() => setEditingNt({ ...n })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                  <button type="button" aria-label={`Edit notice ${n.title}`} onClick={() => setEditingNt({ ...n })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
                     <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   {confirmDeleteKey === delKey ? (
@@ -1326,7 +1326,7 @@ export const OperationsModule: React.FC<Props> = ({
                       <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
                     </span>
                   ) : (
-                    <button type="button" aria-label={`Delete notice ${n.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                    <button type="button" aria-label={`Delete notice ${n.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   )}
@@ -1406,7 +1406,7 @@ export const OperationsModule: React.FC<Props> = ({
                 setInvPrice('');
                 setInvStock('10');
               }}
-              className="rounded-lg border border-slate-200 bg-white p-4 grid grid-cols-2 gap-2 sm:grid-cols-6 text-xs"
+              className="rounded-lg border border-slate-200 bg-white p-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6 text-xs"
             >
               <select aria-label="Item category" value={invKind} onChange={(e) => setInvKind(e.target.value as InventoryItem['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
                 <option value="book_set">Book Set</option>
@@ -1455,9 +1455,9 @@ export const OperationsModule: React.FC<Props> = ({
                             )}
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
-                            <button type="button" aria-label={`Decrease stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: Math.max(0, it.stock - 1) })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">−</button>
+                            <button type="button" aria-label={`Decrease stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: Math.max(0, it.stock - 1) })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">−</button>
                             <span className="px-1">{it.stock}</span>
-                            <button type="button" aria-label={`Increase stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: it.stock + 1 })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">+</button>
+                            <button type="button" aria-label={`Increase stock for ${it.title}`} onClick={() => onUpdateInventory({ ...it, stock: it.stock + 1 })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer">+</button>
                           </td>
                           <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{it.price.toLocaleString('en-IN')}</td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
@@ -1484,7 +1484,7 @@ export const OperationsModule: React.FC<Props> = ({
                                   </button>
                                 )
                               )}
-                              <button type="button" aria-label={`Edit ${it.title}`} onClick={() => setEditingInv({ ...it })} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                              <button type="button" aria-label={`Edit ${it.title}`} onClick={() => setEditingInv({ ...it })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
                                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                               {confirmDeleteKey === delKey ? (
@@ -1503,7 +1503,7 @@ export const OperationsModule: React.FC<Props> = ({
                                   <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">No</button>
                                 </span>
                               ) : (
-                                <button type="button" aria-label={`Delete ${it.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                                <button type="button" aria-label={`Delete ${it.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                               )}
@@ -1572,7 +1572,7 @@ export const OperationsModule: React.FC<Props> = ({
                           setHolDate(h.date);
                           setHolKind(h.kind);
                         }}
-                        className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                        className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                       >
                         <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -1588,7 +1588,7 @@ export const OperationsModule: React.FC<Props> = ({
                           Del
                         </button>
                       ) : (
-                        <button type="button" aria-label={`Delete event ${h.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
+                        <button type="button" aria-label={`Delete event ${h.title}`} onClick={() => setConfirmDeleteKey(delKey)} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer">
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       )}

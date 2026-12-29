@@ -894,7 +894,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 Next Auto ID: <strong>{livePreviewId}</strong>
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
               <div>
                 <label htmlFor="seq-prefix" className="block text-[11px] font-medium text-slate-600">Prefix / Words</label>
                 <input
@@ -1327,7 +1327,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                     setEditingStudent(structuredClone(s));
                                   }}
                                   aria-label={`Edit ${s.name}`}
-                                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                                   title="Edit student"
                                 >
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1359,7 +1359,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => setConfirmDeleteKey(delKey)}
                                     aria-label={`Delete ${s.name}`}
-                                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                                     title="Delete student"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1576,7 +1576,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   setEditingStudent(null);
                   setResetPasswordFeedback(null);
                 }}
-                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -1895,7 +1895,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           achievements: editingStudent.achievements.filter((_, i) => i !== idx),
                         })
                       }
-                      className="inline-flex min-h-6 min-w-6 items-center justify-center text-slate-500 hover:text-rose-600 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center text-slate-500 hover:text-rose-600 cursor-pointer"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
                     </button>
@@ -1971,7 +1971,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           marks: editingStudent.marks.filter((_, i) => i !== idx),
                         })
                       }
-                      className="inline-flex min-h-7 min-w-7 items-center justify-center text-rose-600 hover:bg-rose-50 rounded p-1 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center text-rose-600 hover:bg-rose-50 rounded p-1 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2267,7 +2267,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               type="button"
                               aria-label={`Edit enquiry for ${a.applicantName}`}
                               onClick={() => setEditingAdm({ ...a })}
-                              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                             >
                               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
@@ -2293,7 +2293,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 type="button"
                                 aria-label={`Delete enquiry for ${a.applicantName}`}
                                 onClick={() => setConfirmDeleteKey(delKey)}
-                                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
@@ -2401,7 +2401,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           type="button"
                           onClick={() => startEditClass(c)}
                           aria-label={`Edit class ${c.name}`}
-                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                           title="Edit class & teacher"
                         >
                           <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2428,7 +2428,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             type="button"
                             onClick={() => setConfirmDeleteKey(delKey)}
                             aria-label={`Delete class ${c.name}`}
-                            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete class"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2614,7 +2614,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 type="button"
                                 aria-label={`Edit ${st.name}`}
                                 onClick={() => startEditStaff(st)}
-                                className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                               >
                                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
@@ -2640,7 +2640,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   type="button"
                                   aria-label={`Delete ${st.name}`}
                                   onClick={() => setConfirmDeleteKey(delKey)}
-                                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
@@ -2911,7 +2911,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   type="button"
                   aria-label="Close"
                   onClick={() => setPayslipStaff(null)}
-                  className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 hover:bg-slate-100 cursor-pointer"
+                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 hover:bg-slate-100 cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>

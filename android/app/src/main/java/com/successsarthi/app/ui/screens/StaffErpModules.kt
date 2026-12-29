@@ -164,7 +164,7 @@ fun NfcAttendanceModule(
                 )
                 OutlinedButton(
                     onClick = onTestVoiceAlert,
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Test Voice")
                 }
@@ -201,7 +201,7 @@ fun NfcAttendanceModule(
                     Button(
                         onClick = onOpenReaderMode,
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.NavyDeep),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) { Text("Open Smart Card Scanner", fontWeight = FontWeight.SemiBold) }
                 }
             }
@@ -226,7 +226,7 @@ fun NfcAttendanceModule(
                         onClick = { onRecordTap(manualCode, "tap_in") },
                         enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         if (isProcessingTap) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -373,7 +373,7 @@ fun BillingModule(
                         },
                         enabled = !isSaving && (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && billLabel.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         if (isSaving) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -688,7 +688,7 @@ fun AcademicsModule(
                             },
                             enabled = !isSubmittingMarks,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isSubmittingMarks) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -897,7 +897,7 @@ fun AcademicsModule(
                             },
                             enabled = !isPublishingAcademic && title.isNotBlank() && pubSubject.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isPublishingAcademic) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -1171,7 +1171,7 @@ fun NoticesModule(
                         },
                         enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         if (isPublishing) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -1642,7 +1642,7 @@ fun CloudScopeSettingsModule(
                     },
                     enabled = !isSaving && schoolName.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     if (isSaving) {
                         CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -1677,7 +1677,7 @@ fun CloudScopeSettingsModule(
                     color = SarthiColors.InkMuted,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                OutlinedButton(onClick = onPingHealth, modifier = Modifier.height(48.dp)) {
+                OutlinedButton(onClick = onPingHealth, modifier = Modifier.heightIn(min = 48.dp)) {
                     Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Check Server Health (/api/health)")

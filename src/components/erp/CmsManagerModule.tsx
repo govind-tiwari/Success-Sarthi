@@ -579,7 +579,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                           onClick={() => moveSectionByStep(sec.id, -1)}
                           disabled={idx === 0}
                           aria-label={`Move ${sec.label} up`}
-                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
                         >
                           <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -588,7 +588,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                           onClick={() => moveSectionByStep(sec.id, 1)}
                           disabled={idx === sortedSections.length - 1}
                           aria-label={`Move ${sec.label} down`}
-                          className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
+                          className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-white disabled:opacity-30 cursor-pointer"
                         >
                           <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -893,7 +893,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     type="button"
                     onClick={() => reorder(item.id, -1)}
                     disabled={idx === 0}
-                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
                     aria-label={`Move ${item.title} up`}
                   >
                     <ArrowUp className="h-4 w-4" aria-hidden="true" />
@@ -902,7 +902,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     type="button"
                     onClick={() => reorder(item.id, 1)}
                     disabled={idx === filtered.length - 1}
-                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
                     aria-label={`Move ${item.title} down`}
                   >
                     <ArrowDown className="h-4 w-4" aria-hidden="true" />
@@ -922,7 +922,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => duplicateItem(item)}
-                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                     aria-label={`Duplicate ${item.title}`}
                     title="Duplicate Item"
                   >
@@ -931,7 +931,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setEditing({ ...item })}
-                    className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                     aria-label={`Edit ${item.title}`}
                   >
                     <Edit3 className="h-4 w-4" aria-hidden="true" />
@@ -954,7 +954,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(item.id)}
-                      className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
                       aria-label={`Delete ${item.title}`}
                     >
                       <Trash2 className="h-4 w-4" aria-hidden="true" />

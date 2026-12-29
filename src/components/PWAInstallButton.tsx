@@ -59,7 +59,7 @@ export const PWAInstallButton: React.FC<{ compact?: boolean }> = ({ compact = fa
               type="button"
               onClick={() => setShowIOSGuide(false)}
               aria-label="Close install instructions"
-              className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -189,7 +189,7 @@ export const OfflineIndicator: React.FC = () => {
           setToastMode(null);
         }}
         aria-label={isOfflineToast ? 'Dismiss offline notification' : 'Dismiss online notification'}
-        className={`ml-1 inline-flex min-h-7 min-w-7 h-7 w-7 shrink-0 items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 cursor-pointer ${
+        className={`ml-1 inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 shrink-0 items-center justify-center rounded transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 cursor-pointer ${
           isOfflineToast
             ? 'text-amber-800 hover:bg-amber-200/70 focus-visible:outline-amber-700'
             : 'text-emerald-800 hover:bg-emerald-200/70 focus-visible:outline-emerald-700'

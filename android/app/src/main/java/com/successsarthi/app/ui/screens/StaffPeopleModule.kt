@@ -242,7 +242,7 @@ private fun NfcRegisterStrip(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(
                 onClick = { scanning = !scanning },
-                modifier = Modifier.weight(1f).height(48.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -255,7 +255,7 @@ private fun NfcRegisterStrip(
                         onUidCaptured(normLast, cardCode.ifBlank { normLast })
                         statusMsg = "Applied last scanned code."
                     },
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("Use Last", maxLines = 1)
                 }
@@ -404,7 +404,7 @@ private fun StudentsSubSection(
                                 formOpen = true
                             }
                         },
-                        modifier = Modifier.height(48.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -706,7 +706,7 @@ private fun StudentsSubSection(
                             },
                             enabled = !isSavingStudent && duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() && phone.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isSavingStudent) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -780,7 +780,14 @@ private fun StudentsSubSection(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    stu.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SarthiColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
                                 if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
                                     StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
                                 }
@@ -825,7 +832,7 @@ private fun StudentsSubSection(
                             OutlinedButton(
                                 onClick = { pendingResetStudent = stu },
                                 enabled = !isResetting,
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 if (isResetting) {
                                     CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
@@ -919,12 +926,12 @@ private fun AdmissionsSubSection(
                                 OutlinedButton(
                                     onClick = { onUpdateAdmissionStatus(adm, "approved") },
                                     enabled = !isUpdating,
-                                    modifier = Modifier.height(48.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text(if (isUpdating) "Saving..." else "Approve") }
                                 OutlinedButton(
                                     onClick = { pendingRejectAdmission = adm },
                                     enabled = !isUpdating,
-                                    modifier = Modifier.height(48.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text("Reject") }
                             }
                         }
@@ -992,14 +999,19 @@ private fun ClassesSubSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Classes & Class Teachers (${snapshot.classes.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                Text(
+                    "Classes & Class Teachers (${snapshot.classes.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SarthiColors.Navy,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
                 if (canWriteClasses) {
                     OutlinedButton(
                         onClick = {
                             editing = null; name = ""; section = if (sectionsEnabled) "A" else ""; teacherId = ""; monthlyFee = ""
                             formOpen = !formOpen
                         },
-                        modifier = Modifier.height(48.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1091,7 +1103,7 @@ private fun ClassesSubSection(
                             },
                             enabled = !isSaving && name.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isSaving) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -1211,7 +1223,7 @@ private fun StaffSubSection(
                             selectedClasses = emptyList(); selectedSubjects = emptyList()
                             formOpen = !formOpen
                         },
-                        modifier = Modifier.height(48.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1286,7 +1298,7 @@ private fun StaffSubSection(
                                     }
                                     customSubject = ""
                                 },
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("Add") }
                         }
                         NfcRegisterStrip(
@@ -1324,7 +1336,7 @@ private fun StaffSubSection(
                             },
                             enabled = !isSaving && name.isNotBlank() && staffDuplicateOwner == null,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isSaving) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -206,7 +207,7 @@ private fun CmsContentItemsSection(
                         consentVerified = true
                         formOpen = !formOpen
                     },
-                    modifier = Modifier.height(48.dp),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -326,7 +327,7 @@ private fun CmsContentItemsSection(
                             },
                             enabled = !isSavingCms && title.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             if (isSavingCms) {
                                 CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
@@ -628,7 +629,7 @@ private fun WebsiteBuilderSection(
                 OutlinedButton(
                     onClick = { onSaveDraft(draft) },
                     enabled = !isSavingSettings && !isPublishing,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Text(if (isSavingSettings) "Saving..." else "Save Draft")
                 }
@@ -639,7 +640,7 @@ private fun WebsiteBuilderSection(
                     },
                     enabled = !isPublishing,
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                    modifier = Modifier.weight(1.2f).height(48.dp),
+                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp),
                 ) {
                     if (isPublishing) {
                         CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))

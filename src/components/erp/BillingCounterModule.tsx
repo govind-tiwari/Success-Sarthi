@@ -607,7 +607,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                             type="button"
                             onClick={() => setConfirmDeleteId(b.id)}
                             aria-label={`Delete bill ${b.billNumber}`}
-                            className="inline-flex min-h-7 min-w-7 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete bill"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

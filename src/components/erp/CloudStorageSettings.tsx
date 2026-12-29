@@ -376,7 +376,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
             Next School ID: <strong>{previewStudentId}</strong>
           </span>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label htmlFor="id-seq-prefix" className="block text-xs font-medium text-slate-700">Prefix / Words</label>
             <input
@@ -448,7 +448,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 Next Coaching ID: <strong>{previewCoachingId}</strong>
               </span>
             </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label htmlFor="coaching-seq-prefix" className="block text-xs font-medium text-slate-700">Coaching Prefix</label>
                 <input

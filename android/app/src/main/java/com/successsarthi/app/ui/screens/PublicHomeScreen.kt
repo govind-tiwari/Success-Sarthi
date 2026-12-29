@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -766,7 +767,7 @@ fun PublicHomeScreen(
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(48.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("admission_submit_button"),
                                             ) {
                                                 if (state.admissionSubmitting) {
@@ -971,7 +972,7 @@ private fun CampusCatalogCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp),
+                    .aspectRatio(16f / 9f),
             ) {
                 SmartSchoolImage(
                     url = mediaUrl,
