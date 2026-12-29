@@ -49,6 +49,23 @@ interface SafeImageProps {
   height?: number;
 }
 
+function hasLikelyAuthSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      window.localStorage.getItem('ss_has_staff_session') === '1' ||
+      Boolean(window.sessionStorage.getItem('ss_impersonation_token')) ||
+      document.cookie.includes('ss_student_session')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isUsableRemoteSrc(raw: string): boolean {
+  return raw.length > 0 && !raw.startsWith('blob:');
+}
+
 export const SafeImage: React.FC<SafeImageProps> = ({
   src,
   srcSet,
@@ -80,7 +97,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
     const trimmedSrc = typeof src === 'string' ? src.trim() : '';
     const trimmedKey = typeof r2Key === 'string' ? r2Key.trim() : '';
 
-    if (trimmedSrc && !trimmedSrc.startsWith('blob:')) {
+    if (isUsableRemoteSrc(trimmedSrc)) {
       setResolvedSrc(trimmedSrc);
       setResolving(false);
       return () => {
@@ -88,7 +105,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       };
     }
 
-    if (trimmedKey) {
+    if (trimmedKey && hasLikelyAuthSession()) {
       setAttemptedR2(true);
       setResolving(true);
       getPresignedDownloadUrl(trimmedKey)
@@ -99,13 +116,9 @@ export const SafeImage: React.FC<SafeImageProps> = ({
         })
         .catch(() => {
           if (!active) return;
-          if (trimmedSrc) {
-            setResolvedSrc(trimmedSrc);
-          } else {
-            recordImageError('', trimmedKey);
-            setResolvedSrc(undefined);
-            setFailed(true);
-          }
+          recordImageError('', trimmedKey);
+          setResolvedSrc(undefined);
+          setFailed(true);
           setResolving(false);
         });
       return () => {
@@ -113,7 +126,9 @@ export const SafeImage: React.FC<SafeImageProps> = ({
       };
     }
 
-    setResolvedSrc(trimmedSrc || undefined);
+    // Never pass stale persisted blob: URLs into <img src> (avoids net::ERR_FILE_NOT_FOUND)
+    // and skip presign-download calls for anonymous visitors (avoids guaranteed 401 console errors).
+    setResolvedSrc(undefined);
     setResolving(false);
     return () => {
       active = false;
@@ -122,7 +137,7 @@ export const SafeImage: React.FC<SafeImageProps> = ({
 
   const handleImageError = () => {
     const trimmedKey = typeof r2Key === 'string' ? r2Key.trim() : '';
-    if (trimmedKey && !attemptedR2) {
+    if (trimmedKey && !attemptedR2 && hasLikelyAuthSession()) {
       setAttemptedR2(true);
       setResolving(true);
       getPresignedDownloadUrl(trimmedKey)
