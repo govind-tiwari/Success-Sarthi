@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -53,7 +55,6 @@ import androidx.compose.material.icons.outlined.SupervisorAccount
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -85,9 +86,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +117,10 @@ import com.successsarthi.app.data.model.StepUpRequiredException
 import com.successsarthi.app.data.model.SuperAdminUsersResponse
 import com.successsarthi.app.data.network.ApiClient
 import com.successsarthi.app.data.repository.DeveloperRepository
+import com.successsarthi.app.ui.components.ErpListSkeleton
+import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
+import com.successsarthi.app.ui.components.SarthiModalSheet
+import com.successsarthi.app.ui.components.leftEdgeSwipeBack
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -412,6 +420,7 @@ fun DeveloperControlPlaneScreen(
         .trim().lowercase().ifBlank { "uat" }
 
     Scaffold(
+        modifier = Modifier.leftEdgeSwipeBack(onBack = onClose),
         containerColor = DevPalette.Canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -845,215 +854,206 @@ fun DeveloperControlPlaneScreen(
 
     rollbackEntry?.let { entry ->
         var targetVer by remember(entry) { mutableStateOf((entry.version - 1).coerceAtLeast(1).toString()) }
-        AlertDialog(
-            onDismissRequest = { rollbackEntry = null },
+        val focusManager = LocalFocusManager.current
+        SarthiModalSheet(
+            onDismiss = { rollbackEntry = null },
+            title = "Rollback ${entry.effectiveKey}",
+            subtitle = "Current version: v${entry.version}. Enter target version to restore.",
             containerColor = DevPalette.SurfaceElevated,
-            title = { Text("Rollback ${entry.effectiveKey}", color = DevPalette.Ink, fontFamily = JetBrainsMonoFont) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Current version: v${entry.version}. Enter target version to restore:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = DevPalette.InkMuted,
-                    )
-                    OutlinedTextField(
-                        value = targetVer,
-                        onValueChange = { targetVer = it.filter(Char::isDigit) },
-                        label = { Text("Target Version") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        colors = devTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val ver = targetVer.toIntOrNull()
-                        if (ver == null || ver < 1) {
-                            setNotice("Enter a valid target version >= 1.", isError = true)
-                            return@Button
-                        }
-                        rollbackEntry = null
-                        runWithHandling {
-                            repository.patchConfig(
-                                idToken,
-                                stepUpToken,
-                                DevConfigPatchRequest(
-                                    key = entry.effectiveKey,
-                                    environment = entry.environment,
-                                    action = "rollback",
-                                    targetVersion = ver,
-                                ),
-                            )
-                            setNotice("Rolled back ${entry.effectiveKey} to v$ver.")
-                            configData = repository.listConfig(idToken, configEnv, stepUpToken)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
-                ) { Text("Rollback") }
-            },
-            dismissButton = {
-                TextButton(onClick = { rollbackEntry = null }) { Text("Cancel", color = DevPalette.InkMuted) }
-            },
-        )
+            titleColor = DevPalette.Ink,
+            subtitleColor = DevPalette.InkMuted,
+            handleColor = DevPalette.Border,
+        ) {
+            OutlinedTextField(
+                value = targetVer,
+                onValueChange = { targetVer = it.filter(Char::isDigit) },
+                label = { Text("Target Version") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                singleLine = true,
+                colors = devTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = {
+                    val ver = targetVer.toIntOrNull()
+                    if (ver == null || ver < 1) {
+                        setNotice("Enter a valid target version >= 1.", isError = true)
+                        return@Button
+                    }
+                    rollbackEntry = null
+                    runWithHandling {
+                        repository.patchConfig(
+                            idToken,
+                            stepUpToken,
+                            DevConfigPatchRequest(
+                                key = entry.effectiveKey,
+                                environment = entry.environment,
+                                action = "rollback",
+                                targetVersion = ver,
+                            ),
+                        )
+                        setNotice("Rolled back ${entry.effectiveKey} to v$ver.")
+                        configData = repository.listConfig(idToken, configEnv, stepUpToken)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Rollback", fontWeight = FontWeight.SemiBold) }
+            TextButton(
+                onClick = { rollbackEntry = null },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Cancel", color = DevPalette.InkMuted) }
+        }
     }
 
     deleteEntry?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { deleteEntry = null },
+        SarthiConfirmBottomSheet(
+            title = "Delete Config Key?",
+            message = "Remove ${entry.effectiveKey} from ${entry.environment} encrypted store?",
+            confirmLabel = "Delete Key",
+            isDestructive = true,
             containerColor = DevPalette.SurfaceElevated,
-            title = { Text("Delete Config Key?", color = DevPalette.ProdFg) },
-            text = {
-                Text(
-                    "Remove ${entry.effectiveKey} from ${entry.environment} encrypted store?",
-                    color = DevPalette.InkMuted,
-                )
+            titleColor = DevPalette.ProdFg,
+            bodyColor = DevPalette.InkMuted,
+            confirmColor = DevPalette.ProdBorder,
+            confirmContentColor = Color.White,
+            onConfirm = {
+                deleteEntry = null
+                runWithHandling {
+                    repository.deleteConfig(idToken, stepUpToken, entry.effectiveKey, entry.environment)
+                    setNotice("Deleted ${entry.effectiveKey}.")
+                    configData = repository.listConfig(idToken, configEnv, stepUpToken)
+                }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        deleteEntry = null
-                        runWithHandling {
-                            repository.deleteConfig(idToken, stepUpToken, entry.effectiveKey, entry.environment)
-                            setNotice("Deleted ${entry.effectiveKey}.")
-                            configData = repository.listConfig(idToken, configEnv, stepUpToken)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.ProdBorder, contentColor = Color.White),
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteEntry = null }) { Text("Cancel", color = DevPalette.InkMuted) }
-            },
+            onDismiss = { deleteEntry = null },
         )
     }
 
     if (showTestErrorDialog) {
         var msg by remember { mutableStateOf("Control plane diagnostic test error") }
-        AlertDialog(
-            onDismissRequest = { showTestErrorDialog = false },
+        val focusManager = LocalFocusManager.current
+        SarthiModalSheet(
+            onDismiss = { showTestErrorDialog = false },
+            title = "Emit Test Error",
             containerColor = DevPalette.SurfaceElevated,
-            title = { Text("Emit Test Error", color = DevPalette.Ink) },
-            text = {
-                OutlinedTextField(
-                    value = msg,
-                    onValueChange = { msg = it },
-                    label = { Text("Error message") },
-                    colors = devTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showTestErrorDialog = false
-                        runWithHandling {
-                            repository.sendTestError(idToken, stepUpToken, msg.trim().ifBlank { "Diagnostic test error" })
-                            setNotice("Test error recorded.")
-                            val resp = repository.getErrors(
-                                bearerToken = idToken,
-                                status = errorStatusFilter,
-                                severity = errorSeverityFilter,
-                                env = errorEnvFilter,
-                                limit = DEFAULT_PAGE_SIZE,
-                                offset = 0,
-                            )
-                            errorOffset = 0
-                            errorsList = resp.errors
-                            errorPageInfo = resp.page ?: errorPageInfo
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.WarnBorder, contentColor = Color.Black),
-                ) { Text("Send") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTestErrorDialog = false }) { Text("Cancel", color = DevPalette.InkMuted) }
-            },
-        )
+            titleColor = DevPalette.Ink,
+            subtitleColor = DevPalette.InkMuted,
+            handleColor = DevPalette.Border,
+        ) {
+            OutlinedTextField(
+                value = msg,
+                onValueChange = { msg = it },
+                label = { Text("Error message") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                colors = devTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = {
+                    showTestErrorDialog = false
+                    runWithHandling {
+                        repository.sendTestError(idToken, stepUpToken, msg.trim().ifBlank { "Diagnostic test error" })
+                        setNotice("Test error recorded.")
+                        val resp = repository.getErrors(
+                            bearerToken = idToken,
+                            status = errorStatusFilter,
+                            severity = errorSeverityFilter,
+                            env = errorEnvFilter,
+                            limit = DEFAULT_PAGE_SIZE,
+                            offset = 0,
+                        )
+                        errorOffset = 0
+                        errorsList = resp.errors
+                        errorPageInfo = resp.page ?: errorPageInfo
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.WarnBorder, contentColor = Color.Black),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Send Test Error", fontWeight = FontWeight.SemiBold) }
+            TextButton(
+                onClick = { showTestErrorDialog = false },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Cancel", color = DevPalette.InkMuted) }
+        }
     }
 
     pickerTarget?.let { target ->
         var reason by remember(target) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { pickerTarget = null },
+        val focusManager = LocalFocusManager.current
+        SarthiModalSheet(
+            onDismiss = { pickerTarget = null },
+            title = "Start Impersonation",
+            subtitle = "${target.label} (${target.targetUserType}) · ${target.subtitle}",
             containerColor = DevPalette.SurfaceElevated,
-            title = { Text("Start Impersonation", color = DevPalette.WarnFg) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text("${target.label} (${target.targetUserType})", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
-                    Text(target.subtitle, style = MaterialTheme.typography.labelSmall, color = DevPalette.InkMuted)
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
-                        label = { Text("Audit Reason (min 5 chars)") },
-                        placeholder = { Text("e.g. Support ticket #142 login check") },
-                        colors = devTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = reason.trim().length >= 5,
-                    onClick = {
-                        val trimmedReason = reason.trim()
-                        pickerTarget = null
-                        runWithHandling {
-                            impersonationState = repository.impersonateAction(
-                                idToken,
-                                stepUpToken,
-                                ImpersonationActionRequest(
-                                    action = "start",
-                                    targetUserId = target.targetUserId,
-                                    targetUserType = target.targetUserType,
-                                    schoolId = target.schoolId,
-                                    reason = trimmedReason,
-                                ),
-                            )
-                            setNotice("Impersonation started for ${target.label}.")
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.WarnBorder, contentColor = Color.Black),
-                ) { Text("Start Session") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pickerTarget = null }) { Text("Cancel", color = DevPalette.InkMuted) }
-            },
-        )
+            titleColor = DevPalette.WarnFg,
+            subtitleColor = DevPalette.InkMuted,
+            handleColor = DevPalette.Border,
+        ) {
+            OutlinedTextField(
+                value = reason,
+                onValueChange = { reason = it },
+                label = { Text("Audit Reason (min 5 chars)") },
+                placeholder = { Text("e.g. Support ticket #142 login check") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                colors = devTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                enabled = reason.trim().length >= 5,
+                onClick = {
+                    val trimmedReason = reason.trim()
+                    pickerTarget = null
+                    runWithHandling {
+                        impersonationState = repository.impersonateAction(
+                            idToken,
+                            stepUpToken,
+                            ImpersonationActionRequest(
+                                action = "start",
+                                targetUserId = target.targetUserId,
+                                targetUserType = target.targetUserType,
+                                schoolId = target.schoolId,
+                                reason = trimmedReason,
+                            ),
+                        )
+                        setNotice("Impersonation started for ${target.label}.")
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.WarnBorder, contentColor = Color.Black),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Start Session", fontWeight = FontWeight.SemiBold) }
+            TextButton(
+                onClick = { pickerTarget = null },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text("Cancel", color = DevPalette.InkMuted) }
+        }
     }
 
     if (showSignOutDialog && onSignOut != null) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
+        SarthiConfirmBottomSheet(
+            title = "Sign Out?",
+            message = "You will be signed out of the Developer Control Plane and your ephemeral step-up session will be cleared.",
+            confirmLabel = "Sign Out",
+            isDestructive = true,
             containerColor = DevPalette.SurfaceElevated,
-            title = { Text("Sign Out?", color = DevPalette.Ink) },
-            text = {
-                Text(
-                    "You will be signed out of the Developer Control Plane and your ephemeral step-up session will be cleared.",
-                    color = DevPalette.InkMuted,
-                )
+            titleColor = DevPalette.Ink,
+            bodyColor = DevPalette.InkMuted,
+            confirmColor = DevPalette.ProdBorder,
+            confirmContentColor = Color.White,
+            onConfirm = {
+                showSignOutDialog = false
+                stepUpToken = null
+                stepUpExpiresAt = null
+                onSignOut()
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutDialog = false
-                        stepUpToken = null
-                        stepUpExpiresAt = null
-                        onSignOut()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DevPalette.ProdBorder, contentColor = Color.White),
-                ) { Text("Sign Out") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel", color = DevPalette.InkMuted)
-                }
-            },
+            onDismiss = { showSignOutDialog = false },
         )
     }
 }
@@ -1067,9 +1067,11 @@ private fun HealthTabContent(health: DevHealthResponse?, isLoading: Boolean) {
     ) {
         if (health == null) {
             item {
-                DevEmptyState(
-                    if (isLoading) "Loading system health telemetry..." else "No health telemetry loaded yet. Tap refresh.",
-                )
+                if (isLoading) {
+                    ErpListSkeleton(rowCount = 4, darkSurface = true)
+                } else {
+                    DevEmptyState("No health telemetry loaded yet. Tap refresh above to check live status.")
+                }
             }
             return@LazyColumn
         }
@@ -1561,7 +1563,13 @@ private fun EnvsTabContent(envs: DevEnvironmentsResponse?, isLoading: Boolean) {
         modifier = Modifier.fillMaxSize(),
     ) {
         if (envs == null) {
-            item { DevEmptyState(if (isLoading) "Loading environment metadata..." else "No environment metadata loaded.") }
+            item {
+                if (isLoading) {
+                    ErpListSkeleton(rowCount = 3, darkSurface = true)
+                } else {
+                    DevEmptyState("No environment metadata loaded yet. Tap refresh above to retry.")
+                }
+            }
             return@LazyColumn
         }
         item {
@@ -2050,65 +2058,60 @@ private fun StepUpDialog(
     onSubmit: (method: String, code: String?) -> Unit,
 ) {
     var code by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    val focusManager = LocalFocusManager.current
+    SarthiModalSheet(
+        onDismiss = onDismiss,
+        title = "Step-Up Verification",
+        subtitle = if (mfaConfigured) {
+            "Enter your 6-digit TOTP authenticator code to unlock privileged developer operations."
+        } else {
+            "Confirm your recent Google sign-in to unlock privileged developer operations."
+        },
         containerColor = DevPalette.SurfaceElevated,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.Lock, contentDescription = null, tint = DevPalette.WarnFg)
-                Text("Step-Up Verification", color = DevPalette.Ink)
+        titleColor = DevPalette.WarnFg,
+        subtitleColor = DevPalette.InkMuted,
+        handleColor = DevPalette.Border,
+    ) {
+        if (mfaConfigured) {
+            OutlinedTextField(
+                value = code,
+                onValueChange = { if (it.length <= 6) code = it.filter(Char::isDigit) },
+                label = { Text("6-digit TOTP Code") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    focusManager.clearFocus()
+                    if (!busy && code.length == 6) onSubmit("totp", code)
+                }),
+                colors = devTextFieldColors(),
+                textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFont, color = DevPalette.Ink),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (!errorText.isNullOrBlank()) {
+            Text(errorText, style = MaterialTheme.typography.bodySmall, color = DevPalette.ProdFg)
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            enabled = !busy && (!mfaConfigured || code.length == 6),
+            onClick = {
+                if (mfaConfigured) onSubmit("totp", code) else onSubmit("recent_auth", null)
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            if (busy) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DevPalette.OnAccent)
+            } else {
+                Text(if (mfaConfigured) "Verify TOTP" else "Confirm Recent Sign-In", fontWeight = FontWeight.SemiBold)
             }
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = if (mfaConfigured) {
-                        "Enter your 6-digit TOTP authenticator code to unlock privileged developer operations."
-                    } else {
-                        "Confirm your recent Google sign-in to unlock privileged developer operations."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = DevPalette.InkMuted,
-                )
-                if (mfaConfigured) {
-                    OutlinedTextField(
-                        value = code,
-                        onValueChange = { if (it.length <= 6) code = it.filter(Char::isDigit) },
-                        label = { Text("6-digit TOTP Code") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        colors = devTextFieldColors(),
-                        textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFont, color = DevPalette.Ink),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (!errorText.isNullOrBlank()) {
-                    Text(errorText, style = MaterialTheme.typography.bodySmall, color = DevPalette.ProdFg)
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = !busy && (!mfaConfigured || code.length == 6),
-                onClick = {
-                    if (mfaConfigured) onSubmit("totp", code) else onSubmit("recent_auth", null)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = DevPalette.OnAccent)
-                } else {
-                    Text(if (mfaConfigured) "Verify TOTP" else "Confirm Recent Sign-In")
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel", color = DevPalette.InkMuted) }
-        },
-    )
+        }
+        TextButton(
+            enabled = !busy,
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Cancel", color = DevPalette.InkMuted) }
+    }
 }
 
 @Composable
@@ -2125,107 +2128,115 @@ private fun UpsertConfigDialog(
     var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
     var isSecret by remember(existing) { mutableStateOf(existing?.isSecret ?: true) }
     var requiresRestart by remember(existing) { mutableStateOf(existing?.requiresRestart ?: false) }
+    val focusManager = LocalFocusManager.current
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    SarthiModalSheet(
+        onDismiss = onDismiss,
+        title = if (existing == null) "Add Config Key" else "Rotate ${existing.effectiveKey}",
+        subtitle = "Swipe down to close",
         containerColor = DevPalette.SurfaceElevated,
-        title = { Text(if (existing == null) "Add Config Key" else "Rotate ${existing.effectiveKey}", color = DevPalette.Ink) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it.trim().uppercase() },
-                    enabled = existing == null,
-                    label = { Text("KEY_NAME") },
-                    singleLine = true,
-                    colors = devTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
+        titleColor = DevPalette.Ink,
+        subtitleColor = DevPalette.InkMuted,
+        handleColor = DevPalette.Border,
+    ) {
+        OutlinedTextField(
+            value = key,
+            onValueChange = { key = it.trim().uppercase() },
+            enabled = existing == null,
+            label = { Text("KEY_NAME") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+            colors = devTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("uat", "production", "shared").forEach { e ->
+                FilterChip(
+                    selected = env == e,
+                    onClick = { if (existing == null) env = e },
+                    label = { Text(e.uppercase(), fontSize = 10.sp) },
+                    colors = devChipColors(e == "production"),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("uat", "production", "shared").forEach { e ->
-                        FilterChip(
-                            selected = env == e,
-                            onClick = { if (existing == null) env = e },
-                            label = { Text(e.uppercase(), fontSize = 10.sp) },
-                            colors = devChipColors(e == "production"),
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    label = { Text("Value") },
-                    singleLine = true,
-                    visualTransformation = if (isSecret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-                    colors = devTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text("Category") },
-                    singleLine = true,
-                    colors = devTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description") },
-                    singleLine = true,
-                    colors = devTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = isSecret,
-                            onCheckedChange = { isSecret = it },
-                            colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
-                        )
-                        Text("Secret (masked)", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = requiresRestart,
-                            onCheckedChange = { requiresRestart = it },
-                            colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
-                        )
-                        Text("Restart", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
             }
-        },
-        confirmButton = {
-            Button(
-                enabled = key.isNotBlank() && value.isNotEmpty(),
-                onClick = {
-                    onSave(
-                        DevConfigUpsertRequest(
-                            key = key,
-                            environment = env,
-                            value = value,
-                            category = category.ifBlank { "integration" },
-                            isSecret = isSecret,
-                            description = description.trim(),
-                            requiresRestart = requiresRestart,
-                        )
+        }
+        OutlinedTextField(
+            value = value,
+            onValueChange = { value = it },
+            label = { Text("Value") },
+            singleLine = true,
+            visualTransformation = if (isSecret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+            colors = devTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = category,
+            onValueChange = { category = it },
+            label = { Text("Category") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+            colors = devTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = description,
+            onValueChange = { description = it },
+            label = { Text("Description") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            colors = devTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = isSecret,
+                    onCheckedChange = { isSecret = it },
+                    colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
+                )
+                Text("Secret (masked)", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = requiresRestart,
+                    onCheckedChange = { requiresRestart = it },
+                    colors = CheckboxDefaults.colors(checkedColor = DevPalette.Accent),
+                )
+                Text("Restart", color = DevPalette.Ink, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            enabled = key.isNotBlank() && value.isNotEmpty(),
+            onClick = {
+                onSave(
+                    DevConfigUpsertRequest(
+                        key = key,
+                        environment = env,
+                        value = value,
+                        category = category.ifBlank { "integration" },
+                        isSecret = isSecret,
+                        description = description.trim(),
+                        requiresRestart = requiresRestart,
                     )
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = DevPalette.InkMuted) }
-        },
-    )
+                )
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = DevPalette.Accent, contentColor = DevPalette.OnAccent),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Save", fontWeight = FontWeight.SemiBold) }
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Cancel", color = DevPalette.InkMuted) }
+    }
 }
 
 @Composable

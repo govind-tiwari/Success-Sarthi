@@ -1,5 +1,6 @@
 package com.successsarthi.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,11 +63,19 @@ import com.successsarthi.app.data.model.WebsiteConfig
 import com.successsarthi.app.data.model.WebsiteSectionConfig
 import com.successsarthi.app.data.model.defaultWebsiteConfig
 import com.successsarthi.app.data.model.defaultWebsiteSections
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.text.KeyboardActions
+import com.successsarthi.app.ui.components.GlidingSegmentedTabs
+import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiUndoBanner
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.components.UploadedMediaResult
+import com.successsarthi.app.ui.components.cardOriginTransition
+import com.successsarthi.app.ui.components.rememberSarthiHaptics
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
@@ -80,42 +91,19 @@ fun WebsiteCmsModule(
     var subTab by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = subTab == 0,
-                onClick = { subTab = 0 },
-                label = {
-                    Text(
-                        "Content (${snapshot.content.size})",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SarthiColors.Navy,
-                    selectedLabelColor = Color.White,
-                ),
-            )
-            FilterChip(
-                selected = subTab == 1,
-                onClick = { subTab = 1 },
-                label = {
-                    Text(
-                        "Website Builder",
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SarthiColors.Navy,
-                    selectedLabelColor = Color.White,
-                ),
-            )
-        }
+        GlidingSegmentedTabs(
+            tabs = listOf("Content (${snapshot.content.size})", "Website Builder"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            scrollable = false,
+        )
 
-        if (subTab == 0) {
+        AnimatedContent(
+            targetState = subTab,
+            transitionSpec = { cardOriginTransition() },
+            label = "cms_subtab_transition",
+        ) { activeSub ->
+        if (activeSub == 0) {
             CmsContentItemsSection(
                 snapshot = snapshot,
                 busyKeys = busyKeys,
@@ -145,6 +133,7 @@ fun WebsiteCmsModule(
                     vm?.rollbackWebsiteConfig(version)
                 },
             )
+        }
         }
     }
 }
@@ -177,10 +166,19 @@ private fun CmsContentItemsSection(
     var sortOrderText by remember { mutableStateOf("1") }
     var visible by remember { mutableStateOf(true) }
     var consentVerified by remember { mutableStateOf(true) }
-    var pendingDeleteItem by remember { mutableStateOf<PublicContentItem?>(null) }
+    val haptics = rememberSarthiHaptics()
+    var pendingUndoDelete by remember { mutableStateOf<PublicContentItem?>(null) }
 
-    val sortedItems = remember(snapshot.content) {
-        snapshot.content.sortedWith(compareBy<PublicContentItem> { it.section }.thenBy { it.sortOrder }.thenBy { it.title })
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingUndoDelete?.let { onDeleteItem(it) }
+        }
+    }
+
+    val sortedItems = remember(snapshot.content, pendingUndoDelete?.id) {
+        snapshot.content
+            .filterNot { it.id == pendingUndoDelete?.id }
+            .sortedWith(compareBy<PublicContentItem> { it.section }.thenBy { it.sortOrder }.thenBy { it.title })
     }
 
     fun swapOrder(item: PublicContentItem, delta: Int) {
@@ -251,16 +249,42 @@ private fun CmsContentItemsSection(
                             ),
                             onSelect = { section = it },
                         )
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = subtitle, onValueChange = { subtitle = it }, label = { Text("Description / Body") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                        val cmsFocus = LocalFocusManager.current
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = { Text("Title") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = subtitle,
+                            onValueChange = { subtitle = it },
+                            label = { Text("Description / Body") },
+                            minLines = 2,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Badge / Category") }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = category,
+                                onValueChange = { category = it },
+                                label = { Text("Badge / Category") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Right) }),
+                                modifier = Modifier.weight(1f),
+                            )
                             OutlinedTextField(
                                 value = sortOrderText,
                                 onValueChange = { sortOrderText = it.filter { ch -> ch.isDigit() } },
                                 label = { Text("Sort Order") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Down) }),
                                 modifier = Modifier.width(104.dp),
                             )
                         }
@@ -416,7 +440,14 @@ private fun CmsContentItemsSection(
                         Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
                     }
                     val isDeleting = "cms_del_${item.id}" in busyKeys
-                    IconButton(onClick = { pendingDeleteItem = item }, enabled = !isDeleting) {
+                    IconButton(
+                        onClick = {
+                            pendingUndoDelete?.let { previous -> onDeleteItem(previous) }
+                            pendingUndoDelete = item
+                            haptics.tap()
+                        },
+                        enabled = !isDeleting,
+                    ) {
                         if (isDeleting) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
                         } else {
@@ -426,31 +457,20 @@ private fun CmsContentItemsSection(
                 }
                 HorizontalDivider(color = SarthiColors.Border)
             }
-        }
-    }
 
-    pendingDeleteItem?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteItem = null },
-            title = { Text("Delete Content Item?", color = SarthiColors.Navy) },
-            text = { Text("Remove \"${target.title}\" from the school website and app? This action cannot be undone.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDeleteItem = null
+            SarthiUndoBanner(
+                visible = pendingUndoDelete != null,
+                message = "Removed \"${pendingUndoDelete?.title.orEmpty()}\"",
+                onUndo = { pendingUndoDelete = null },
+                onDismiss = {
+                    val target = pendingUndoDelete
+                    pendingUndoDelete = null
+                    if (target != null) {
                         onDeleteItem(target)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
-                ) {
-                    Text("Delete")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteItem = null }) {
-                    Text("Cancel")
-                }
-            },
-        )
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -789,26 +809,16 @@ private fun WebsiteBuilderSection(
     }
 
     pendingRollbackVersion?.let { verNum ->
-        AlertDialog(
-            onDismissRequest = { pendingRollbackVersion = null },
-            title = { Text("Restore Version v$verNum?", color = SarthiColors.Navy) },
-            text = { Text("This will replace the live school website layout and section copy with version v$verNum.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingRollbackVersion = null
-                        onRollbackWebsite(verNum)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                ) {
-                    Text("Restore")
-                }
+        SarthiConfirmBottomSheet(
+            title = "Restore Version v$verNum?",
+            message = "This will replace the live school website layout and section copy with version v$verNum.",
+            confirmLabel = "Restore v$verNum",
+            isDestructive = false,
+            onConfirm = {
+                pendingRollbackVersion = null
+                onRollbackWebsite(verNum)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingRollbackVersion = null }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { pendingRollbackVersion = null },
         )
     }
 }

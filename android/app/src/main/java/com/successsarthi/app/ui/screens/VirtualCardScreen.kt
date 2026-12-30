@@ -56,6 +56,8 @@ import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import com.successsarthi.app.ui.components.leftEdgeSwipeBack
+import com.successsarthi.app.ui.components.tiltAndGlowOnTouch
 
 /**
  * Mode B — Virtual Student Card (HCE Emulation) Screen (PRD Section 6 & Section 11 Screen 4).
@@ -80,6 +82,7 @@ fun VirtualCardScreen(
     }
 
     Scaffold(
+        modifier = Modifier.leftEdgeSwipeBack(onBack = onBack),
         containerColor = SarthiColors.Canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -157,6 +160,10 @@ fun VirtualCardScreen(
                 Surface(
                     color = SarthiColors.Navy,
                     shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.tiltAndGlowOnTouch(
+                        maxTiltDegrees = 8f,
+                        glowColor = SarthiColors.Gold.copy(alpha = 0.36f),
+                    ),
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(20.dp),

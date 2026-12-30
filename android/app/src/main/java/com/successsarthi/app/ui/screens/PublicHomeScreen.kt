@@ -3,6 +3,7 @@ package com.successsarthi.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +25,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.LocationOn
@@ -88,15 +90,24 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
 import com.successsarthi.app.ui.components.OfflineNoticeBanner
+import com.successsarthi.app.ui.components.PortalSkeletonScreen
 import com.successsarthi.app.ui.components.SchoolLogoLoader
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.TopperShowcaseBanner
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
+import com.successsarthi.app.ui.components.BackToTopButton
+import com.successsarthi.app.ui.components.HeartPopButton
+import com.successsarthi.app.ui.components.WordRevealText
+import com.successsarthi.app.ui.components.elasticListOverscroll
+import com.successsarthi.app.ui.components.pressScale
+import com.successsarthi.app.ui.components.rememberSarthiHaptics
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
+import com.successsarthi.app.ui.components.tiltAndGlowOnTouch
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import com.successsarthi.app.ui.theme.SarthiSpacing
 
 private data class DefaultCampusCard(
     val title: String,
@@ -250,16 +261,24 @@ fun PublicHomeScreen(
                                     maxLines = 1,
                                 )
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(SarthiSpacing.sm))
+                            val signInInteraction = remember { MutableInteractionSource() }
+                            val haptics = rememberSarthiHaptics()
                             Button(
-                                onClick = if (hasActivePortal) onOpenPortal else onOpenSignIn,
+                                onClick = {
+                                    haptics.tap()
+                                    if (hasActivePortal) onOpenPortal() else onOpenSignIn()
+                                },
+                                interactionSource = signInInteraction,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SarthiColors.Navy,
                                     contentColor = Color.White,
                                 ),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                modifier = Modifier.testTag("home_signin_button"),
+                                contentPadding = PaddingValues(horizontal = SarthiSpacing.md, vertical = SarthiSpacing.sm),
+                                modifier = Modifier
+                                    .pressScale(signInInteraction)
+                                    .testTag("home_signin_button"),
                             ) {
                                 Icon(
                                     imageVector = if (hasActivePortal) Icons.Outlined.School else Icons.AutoMirrored.Outlined.Login,
@@ -279,22 +298,16 @@ fun PublicHomeScreen(
             },
         ) { padding ->
             if (state.isLoading && state.publicContent.isEmpty()) {
-                Box(
+                PortalSkeletonScreen(
+                    showHero = true,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SchoolLogoLoader(
-                        logoUrl = state.publicSettings.schoolLogoUrl,
-                        schoolName = state.publicSettings.schoolName,
-                        size = 72.dp,
-                        label = "Loading campus portal...",
-                    )
-                }
+                )
                 return@Scaffold
             }
 
+            val listState = rememberLazyListState()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -302,12 +315,14 @@ fun PublicHomeScreen(
                 contentAlignment = Alignment.TopCenter,
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .elasticListOverscroll()
                         .widthIn(max = 680.dp)
                         .windowInsetsPadding(WindowInsets.navigationBars)
                         .imePadding(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 84.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     item {
@@ -843,6 +858,14 @@ fun PublicHomeScreen(
                         }
                     }
                 }
+                BackToTopButton(
+                    listState = listState,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding()
+                        .padding(end = 16.dp, bottom = 16.dp),
+                )
             }
         }
     }
@@ -862,6 +885,10 @@ private fun HeroSectionCard(
         shape = MaterialTheme.shapes.large,
         shadowElevation = 2.dp,
         border = BorderStroke(1.dp, SarthiColors.Border),
+        modifier = Modifier.tiltAndGlowOnTouch(
+            maxTiltDegrees = 5f,
+            glowColor = SarthiColors.Gold.copy(alpha = 0.28f),
+        ),
     ) {
         Box(
             modifier = Modifier
@@ -908,7 +935,7 @@ private fun HeroSectionCard(
                     contentColor = SarthiColors.NavyDeep,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(
+                WordRevealText(
                     text = heroItem?.title?.ifBlank { null }
                         ?: branding.schoolTagline?.ifBlank { null }
                         ?: section.heading?.ifBlank { null }
@@ -927,23 +954,31 @@ private fun HeroSectionCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm)) {
+                    val heroInteraction = remember { MutableInteractionSource() }
+                    val heroHaptics = rememberSarthiHaptics()
                     Button(
-                        onClick = if (hasActivePortal) onOpenPortal else onOpenSignIn,
+                        onClick = {
+                            heroHaptics.tap()
+                            if (hasActivePortal) onOpenPortal() else onOpenSignIn()
+                        },
+                        interactionSource = heroInteraction,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
                             contentColor = SarthiColors.Navy,
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("hero_portal_button"),
+                        modifier = Modifier
+                            .pressScale(heroInteraction)
+                            .testTag("hero_portal_button"),
                     ) {
                         Text(
                             text = if (hasActivePortal) "Open My Portal" else (section.secondaryCtaLabel?.ifBlank { null } ?: "Student / Staff Login"),
                             style = MaterialTheme.typography.labelLarge,
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(SarthiSpacing.xs))
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -969,6 +1004,7 @@ private fun CampusCatalogCard(
         border = BorderStroke(1.dp, SarthiColors.Border),
     ) {
         Column {
+            var appreciated by remember(title) { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -987,6 +1023,14 @@ private fun CampusCatalogCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                HeartPopButton(
+                    liked = appreciated,
+                    onToggle = { appreciated = !appreciated },
+                    contentDescription = "Save highlight: $title",
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(SarthiSpacing.xs),
+                )
             }
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(

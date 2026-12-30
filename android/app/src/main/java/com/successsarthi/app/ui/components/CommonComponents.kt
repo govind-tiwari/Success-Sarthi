@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +31,14 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,6 +60,8 @@ import androidx.compose.ui.unit.sp
 import com.successsarthi.app.R
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import com.successsarthi.app.ui.theme.SarthiSpacing
+import com.successsarthi.app.ui.theme.tabular
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -137,7 +144,7 @@ fun KpiCard(
         shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, SarthiColors.Border),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(SarthiSpacing.lg)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
@@ -145,23 +152,21 @@ fun KpiCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = value,
+            Spacer(modifier = Modifier.height(SarthiSpacing.sm))
+            RollingNumberText(
+                valueText = value,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontFamily = JetBrainsMonoFont,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 20.sp,
                 ),
                 color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(SarthiSpacing.xs))
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.tabular(),
                     color = SarthiColors.InkSubtle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -177,6 +182,8 @@ fun InlineNoticeBanner(
     isError: Boolean = false,
     isSuccess: Boolean = false,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     val bg = when {
         isError -> SarthiColors.DangerBg
@@ -193,9 +200,13 @@ fun InlineNoticeBanner(
         isSuccess -> Icons.Outlined.CloudDone
         else -> Icons.Outlined.Info
     }
+    val resolvedMessage = remember(message, isError) {
+        if (isError) formatActionableError(message) else message
+    }
 
+    PillGrowContainer(key = resolvedMessage, modifier = modifier) {
     Surface(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .semantics { liveRegion = LiveRegionMode.Polite },
         color = bg,
@@ -203,7 +214,12 @@ fun InlineNoticeBanner(
         border = BorderStroke(1.dp, fg.copy(alpha = 0.25f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(
+                start = SarthiSpacing.md,
+                end = if (actionLabel != null && onAction != null) SarthiSpacing.xs else SarthiSpacing.md,
+                top = SarthiSpacing.sm,
+                bottom = SarthiSpacing.sm,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -212,13 +228,27 @@ fun InlineNoticeBanner(
                 tint = fg,
                 modifier = Modifier.size(18.dp),
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(SarthiSpacing.sm))
             Text(
-                text = message,
+                text = resolvedMessage,
                 style = MaterialTheme.typography.bodySmall,
                 color = fg,
+                modifier = Modifier.weight(1f),
             )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = fg,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
+    }
     }
 }
 
@@ -285,7 +315,10 @@ fun EmptyStateCard(
     title: String,
     message: String,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
+    val haptics = rememberSarthiHaptics()
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = SarthiColors.SurfaceWhite,
@@ -295,7 +328,7 @@ fun EmptyStateCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(28.dp),
+                .padding(SarthiSpacing.xl),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -312,18 +345,42 @@ fun EmptyStateCard(
                     modifier = Modifier.size(24.dp),
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(SarthiSpacing.md))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = SarthiColors.Navy,
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(SarthiSpacing.xs))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
                 color = SarthiColors.InkSubtle,
             )
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                val interaction = remember { MutableInteractionSource() }
+                Spacer(modifier = Modifier.height(SarthiSpacing.lg))
+                Button(
+                    onClick = {
+                        haptics.tap()
+                        onAction()
+                    },
+                    interactionSource = interaction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SarthiColors.Navy,
+                        contentColor = Color.White,
+                    ),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .pressScale(interaction),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
         }
     }
 }

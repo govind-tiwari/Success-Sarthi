@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,10 +93,15 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
 import com.successsarthi.app.ui.components.OfflineNoticeBanner
+import com.successsarthi.app.ui.components.PortalSkeletonScreen
 import com.successsarthi.app.ui.components.SchoolLogoLoader
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.elasticListOverscroll
 import com.successsarthi.app.ui.components.formatInr
+import com.successsarthi.app.ui.components.BackToTopButton
+import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
+import com.successsarthi.app.ui.components.leftEdgeSwipeBack
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
@@ -202,8 +209,10 @@ fun StudentPortalScreen(
         (portal?.academics ?: emptyList()).filterNot { it.kind.equals("homework", ignoreCase = true) }
     }
 
+    val listState = rememberLazyListState()
     CompositionLocalProvider(LocalSchoolLogoUrl provides activeLogoUrl) {
         Scaffold(
+            modifier = Modifier.leftEdgeSwipeBack(onBack = onBackHome),
             containerColor = SarthiColors.Canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
@@ -332,27 +341,27 @@ fun StudentPortalScreen(
         },
     ) { padding ->
         if (state.isRefreshing && student == null) {
-            Box(
+            PortalSkeletonScreen(
+                showHero = false,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentAlignment = Alignment.Center,
-            ) {
-                SchoolLogoLoader(
-                    logoUrl = activeLogoUrl,
-                    schoolName = schoolName,
-                    size = 72.dp,
-                    label = "Loading student portal...",
-                )
-            }
+            )
             return@Scaffold
         }
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .elasticListOverscroll()
+                .imePadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
@@ -925,29 +934,27 @@ fun StudentPortalScreen(
                 }
             }
         }
+        BackToTopButton(
+            listState = listState,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .imePadding()
+                .padding(end = 16.dp, bottom = 16.dp),
+        )
+        }
     }
 
     if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Sign Out?", color = SarthiColors.Navy) },
-            text = { Text("You will need to sign in again to view the Student & Parent Portal.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutDialog = false
-                        onSignOut()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
-                ) {
-                    Text("Sign Out")
-                }
+        SarthiConfirmBottomSheet(
+            title = "Sign Out?",
+            message = "You will need to sign in again to view the Student & Parent Portal.",
+            confirmLabel = "Sign Out",
+            isDestructive = true,
+            onConfirm = {
+                showSignOutDialog = false
+                onSignOut()
             },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { showSignOutDialog = false },
         )
     }
     }

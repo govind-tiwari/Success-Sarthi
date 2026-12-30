@@ -54,6 +54,8 @@ import com.successsarthi.app.data.model.splitClassTag
 import com.successsarthi.app.ui.components.AttendanceDailyRow
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.SarthiDropdown
+import androidx.compose.material.icons.outlined.FilterList
+import com.successsarthi.app.ui.components.SarthiFilterBottomSheet
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.buildDailyAttendanceReport
@@ -173,12 +175,54 @@ fun AttendanceReportSection(
                     color = SarthiColors.Navy,
                 )
 
-                SarthiDropdown(
-                    label = if (isTeacherOnly) "Your Class" else "Class / Scope",
-                    selectedValue = selectedScope,
-                    options = classScopeOptions,
-                    onSelect = { selectedScope = it },
-                )
+                var showScopeSheet by remember { mutableStateOf(false) }
+                Surface(
+                    onClick = { showScopeSheet = true },
+                    shape = MaterialTheme.shapes.small,
+                    color = SarthiColors.SurfaceSubtle,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = if (isTeacherOnly) "Your Class" else "Class / Scope",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SarthiColors.InkSubtle,
+                            )
+                            Text(
+                                text = scopeDisplayLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SarthiColors.Navy,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FilterList,
+                                contentDescription = "Filter class",
+                                tint = SarthiColors.Navy,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text("Filter", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        }
+                    }
+                }
+                if (showScopeSheet) {
+                    SarthiFilterBottomSheet(
+                        title = if (isTeacherOnly) "Select Your Class" else "Filter by Class / Scope",
+                        options = classScopeOptions,
+                        selectedValue = selectedScope,
+                        onSelect = { selectedScope = it },
+                        onDismiss = { showScopeSheet = false },
+                    )
+                }
 
                 // Date Selector Row
                 Surface(

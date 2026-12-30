@@ -360,17 +360,10 @@ fun SmartSchoolImage(
                 contentScale = contentScale,
                 modifier = modifier,
                 loading = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(SarthiColors.SurfaceSubtle),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SchoolLogoLoader(
-                            logoUrl = activeLogoUrl,
-                            size = 34.dp,
-                        )
-                    }
+                    SkeletonBox(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = RoundedCornerShape(0.dp),
+                    )
                 },
                 error = { fallback() },
             )
@@ -921,7 +914,7 @@ fun UnifiedFileUploaderBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = uploadError!!,
+                        text = formatActionableError(uploadError),
                         style = MaterialTheme.typography.bodySmall,
                         color = SarthiColors.DangerText,
                         modifier = Modifier.weight(1f),

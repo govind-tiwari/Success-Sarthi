@@ -85,6 +85,7 @@ import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
 import com.successsarthi.app.nfc.reader.NfcReaderManager
 import com.successsarthi.app.ui.components.AttendanceResultCard
+import com.successsarthi.app.ui.components.leftEdgeSwipeBack
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.OfflineNoticeBanner
@@ -175,6 +176,7 @@ fun NfcReaderScreen(
     }
 
     Scaffold(
+        modifier = Modifier.leftEdgeSwipeBack(onBack = onBack),
         containerColor = SarthiColors.Canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {

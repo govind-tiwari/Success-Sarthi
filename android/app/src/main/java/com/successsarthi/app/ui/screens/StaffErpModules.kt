@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,9 @@ import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.EnvironmentBadge
 import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.MorphButtonPhase
+import com.successsarthi.app.ui.components.MorphingActionButton
+import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
@@ -99,6 +103,7 @@ import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun NfcAttendanceModule(
@@ -312,6 +317,14 @@ fun BillingModule(
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
     var amountText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("upi") }
+    var receiptSuccess by remember { mutableStateOf(false) }
+
+    LaunchedEffect(receiptSuccess) {
+        if (receiptSuccess) {
+            delay(1800L)
+            receiptSuccess = false
+        }
+    }
 
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     val studentOptions = remember(snapshot.students, sectionsEnabled) {
@@ -365,24 +378,26 @@ fun BillingModule(
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.uppercase()) })
                         }
                     }
-                    Button(
+                    val receiptPhase = when {
+                        isSaving -> MorphButtonPhase.LOADING
+                        receiptSuccess -> MorphButtonPhase.SUCCESS
+                        else -> MorphButtonPhase.IDLE
+                    }
+                    MorphingActionButton(
+                        idleLabel = "Record Paid Receipt",
+                        loadingLabel = "Saving Receipt...",
+                        successLabel = "Receipt Recorded",
+                        phase = receiptPhase,
+                        enabled = (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && billLabel.isNotBlank(),
                         onClick = {
                             onCreateBill(selectedStudent, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode) { ok ->
-                                if (ok) amountText = ""
+                                if (ok) {
+                                    amountText = ""
+                                    receiptSuccess = true
+                                }
                             }
                         },
-                        enabled = !isSaving && (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && billLabel.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Saving Receipt...")
-                        } else {
-                            Text("Record Paid Receipt")
-                        }
-                    }
+                    )
                 }
             }
         }
@@ -992,26 +1007,16 @@ fun AcademicsModule(
     }
 
     pendingDeleteAcademic?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingDeleteAcademic = null },
-            title = { Text("Delete Academic Entry?", color = SarthiColors.Navy) },
-            text = { Text("Delete \"${target.title}\" for ${formatClassLabel(target.className, target.section, sectionsEnabled)}? Students will no longer see it.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingDeleteAcademic = null
-                        vm?.deleteAcademicItem(target.id)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
-                ) {
-                    Text("Delete")
-                }
+        SarthiConfirmBottomSheet(
+            title = "Delete Academic Entry?",
+            message = "Delete \"${target.title}\" for ${formatClassLabel(target.className, target.section, sectionsEnabled)}? Students will no longer see it.",
+            confirmLabel = "Delete",
+            isDestructive = true,
+            onConfirm = {
+                pendingDeleteAcademic = null
+                vm?.deleteAcademicItem(target.id)
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeleteAcademic = null }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { pendingDeleteAcademic = null },
         )
     }
 }
@@ -1312,26 +1317,16 @@ fun AdminUsersModule(
 
     pendingRoleChange?.let { (userId, displayName, newRole) ->
         val roleLabel = newRole.replaceFirstChar { it.uppercase() }
-        AlertDialog(
-            onDismissRequest = { pendingRoleChange = null },
-            title = { Text("Change User Role?", color = SarthiColors.Navy) },
-            text = { Text("Assign the \"$roleLabel\" role to $displayName? This immediately updates their access permissions.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingRoleChange = null
-                        onUpdateUserRole(userId, newRole, "approved")
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                ) {
-                    Text("Confirm")
-                }
+        SarthiConfirmBottomSheet(
+            title = "Change User Role?",
+            message = "Assign the \"$roleLabel\" role to $displayName? This immediately updates their access permissions.",
+            confirmLabel = "Confirm",
+            isDestructive = false,
+            onConfirm = {
+                pendingRoleChange = null
+                onUpdateUserRole(userId, newRole, "approved")
             },
-            dismissButton = {
-                TextButton(onClick = { pendingRoleChange = null }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { pendingRoleChange = null },
         )
     }
 }

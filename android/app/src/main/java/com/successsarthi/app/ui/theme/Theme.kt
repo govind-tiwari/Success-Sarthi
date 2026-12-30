@@ -83,6 +83,25 @@ val JetBrainsMonoFont = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.SemiBold),
 )
 
+/**
+ * Single 4.dp / 8.dp spacing scale used across shared components and screens.
+ */
+object SarthiSpacing {
+    val xxs = 2.dp
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val section = 20.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+}
+
+/**
+ * Forces tabular lining numerals so counters, fees, and timestamps never shift width while updating.
+ */
+fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
+
 val SarthiTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FrauncesFont,
@@ -103,6 +122,7 @@ val SarthiTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 26.sp,
+        fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(
         fontFamily = JakartaFont,
@@ -151,6 +171,7 @@ val SarthiTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 10.sp,
         lineHeight = 14.sp,
+        fontFeatureSettings = "tnum",
     ),
 )
 

@@ -1,6 +1,7 @@
 package com.successsarthi.app.ui.screens
 
 import android.app.Activity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -90,10 +92,18 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
 import com.successsarthi.app.ui.components.OfflineNoticeBanner
+import com.successsarthi.app.ui.components.PortalSkeletonScreen
 import com.successsarthi.app.ui.components.SchoolLogoLoader
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.formatInr
+import com.successsarthi.app.ui.components.BackToTopButton
+import com.successsarthi.app.ui.components.GlidingSegmentedTabs
+import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
+import com.successsarthi.app.ui.components.cardOriginTransition
+import com.successsarthi.app.ui.components.elasticListOverscroll
+import com.successsarthi.app.ui.components.leftEdgeSwipeBack
+import com.successsarthi.app.ui.components.rememberSarthiHaptics
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
@@ -309,8 +319,11 @@ fun StaffErpScreen(
         }
     }
 
+    val listStates = remember { mutableStateMapOf<PortalModuleKey, LazyListState>() }
+    val activeListState = listStates.getOrPut(activeModule) { LazyListState() }
     CompositionLocalProvider(LocalSchoolLogoUrl provides activeLogoUrl) {
         Scaffold(
+            modifier = Modifier.leftEdgeSwipeBack(onBack = onBackHome),
             containerColor = SarthiColors.Canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
@@ -401,52 +414,51 @@ fun StaffErpScreen(
                         }
                     }
 
-                    // Role-gated module chips
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(allowedModules, key = { it.name }) { mod ->
-                            FilterChip(
-                                selected = activeModule == mod,
-                                onClick = { activeModule = mod },
-                                label = { Text(mod.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SarthiColors.Navy,
-                                    selectedLabelColor = Color.White,
-                                ),
-                            )
-                        }
-                    }
+                    // Role-gated module tabs with gliding highlight pill
+                    val activeModuleIdx = allowedModules.indexOf(activeModule).coerceAtLeast(0)
+                    GlidingSegmentedTabs(
+                        tabs = allowedModules.map { it.label },
+                        selectedIndex = activeModuleIdx,
+                        onSelect = { idx ->
+                            allowedModules.getOrNull(idx)?.let { activeModule = it }
+                        },
+                        scrollable = true,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
                     HorizontalDivider(color = SarthiColors.Border)
                 }
             }
         },
     ) { padding ->
         if (state.isRefreshing && snapshot == null) {
-            Box(
+            PortalSkeletonScreen(
+                showHero = false,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentAlignment = Alignment.Center,
-            ) {
-                SchoolLogoLoader(
-                    logoUrl = activeLogoUrl,
-                    schoolName = activeSchoolName,
-                    size = 72.dp,
-                    label = "Loading ERP workspace...",
-                )
-            }
+            )
             return@Scaffold
         }
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+        ) {
+        AnimatedContent(
+            targetState = activeModule,
+            transitionSpec = { cardOriginTransition() },
+            label = "staff_module_transition",
+        ) { currentMod ->
+        val currentListState = listStates.getOrPut(currentMod) { LazyListState() }
+        LazyColumn(
+            state = currentListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .elasticListOverscroll()
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .imePadding(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
@@ -476,7 +488,7 @@ fun StaffErpScreen(
                 return@LazyColumn
             }
 
-            when (activeModule) {
+            when (currentMod) {
                 PortalModuleKey.OVERVIEW -> {
                     val paidTotal = snapshot.bills.filter { it.status == "paid" }.sumOf { it.total }
                     val pendingAdm = snapshot.admissions.count { it.status == "pending" }
@@ -656,6 +668,15 @@ fun StaffErpScreen(
                 PortalModuleKey.DEVELOPER -> Unit
             }
         }
+        }
+        BackToTopButton(
+            listState = activeListState,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding()
+                .padding(end = 16.dp, bottom = 16.dp),
+        )
     }
 
     // Immediate feedback while verifying a tapped RFID/NFC card with the server
@@ -682,6 +703,18 @@ fun StaffErpScreen(
 
     // Modal attendance confirmation popup shown over any Admin tab after tapping a card
     val popupResult = state.attendancePopupResult
+    val popupHaptics = rememberSarthiHaptics()
+    LaunchedEffect(popupResult?.timestampMs, popupResult?.outcome) {
+        val result = popupResult ?: return@LaunchedEffect
+        if (!state.nfcProcessingTap) {
+            when (result.outcome) {
+                com.successsarthi.app.attendance.AttendanceOutcome.MARKED,
+                com.successsarthi.app.attendance.AttendanceOutcome.ALREADY_MARKED,
+                com.successsarthi.app.attendance.AttendanceOutcome.PENDING_SYNC -> popupHaptics.success()
+                else -> popupHaptics.error()
+            }
+        }
+    }
     if (popupResult != null && !state.nfcProcessingTap) {
         Dialog(onDismissRequest = onDismissAttendancePopup) {
             Surface(
@@ -720,29 +753,20 @@ fun StaffErpScreen(
                 }
             }
         }
+        }
     }
 
     if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            title = { Text("Sign Out?", color = SarthiColors.Navy) },
-            text = { Text("You will need to sign in again to access the staff workspace.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutDialog = false
-                        onSignOut()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
-                ) {
-                    Text("Sign Out")
-                }
+        SarthiConfirmBottomSheet(
+            title = "Sign Out?",
+            message = "You will need to sign in again to access the staff workspace.",
+            confirmLabel = "Sign Out",
+            isDestructive = true,
+            onConfirm = {
+                showSignOutDialog = false
+                onSignOut()
             },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = { showSignOutDialog = false },
         )
     }
     }
