@@ -359,6 +359,33 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
+      <style>{`
+        @keyframes ss-cms-squash {
+          0% { transform: scale(1, 1); }
+          30% { transform: scale(1.18, 0.84); }
+          60% { transform: scale(0.92, 1.08); }
+          100% { transform: scale(1, 1); }
+        }
+        @keyframes ss-cms-pulse-ok {
+          0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.35); transform: scale(0.99); }
+          50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); transform: scale(1.005); }
+          100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); transform: scale(1); }
+        }
+        @keyframes ss-cms-shake {
+          0%, 100% { transform: translateX(0); }
+          20% { transform: translateX(-5px); }
+          45% { transform: translateX(5px); }
+          70% { transform: translateX(-3px); }
+        }
+        @keyframes ss-cms-expand-in {
+          0% { opacity: 0; transform: translateY(-6px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
+        .ss-cms-squash { animation: ss-cms-squash 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both; display: inline-flex; }
+        .ss-cms-pulse-ok { animation: ss-cms-pulse-ok 520ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .ss-cms-shake { animation: ss-cms-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+        .ss-cms-expand { animation: ss-cms-expand-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: top center; }
+      `}</style>
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Public Website Builder &amp; CMS</h2>
@@ -456,9 +483,14 @@ export const CmsManagerModule: React.FC<Props> = ({
 
             {builderMsg && (
               <p
+                key={`${builderMsg.tone}-${builderMsg.text}`}
                 role={builderMsg.tone === 'err' ? 'alert' : 'status'}
                 aria-live="polite"
-                className={`text-xs font-medium ${builderMsg.tone === 'err' ? 'text-rose-700' : 'text-emerald-700'}`}
+                className={`rounded-md border px-3 py-2 text-xs font-medium ${
+                  builderMsg.tone === 'err'
+                    ? 'ss-cms-shake border-rose-200 bg-rose-50 text-rose-700'
+                    : 'ss-cms-pulse-ok border-emerald-200 bg-emerald-50 text-emerald-700'
+                }`}
               >
                 {builderMsg.text}
               </p>
@@ -595,14 +627,16 @@ export const CmsManagerModule: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => updateSectionField(sec.id, { enabled: !sec.enabled })}
-                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-all duration-150 ease-out active:scale-95 cursor-pointer ${
                             sec.enabled
                               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                               : 'border-slate-300 bg-white text-slate-500'
                           }`}
                         >
-                          {sec.enabled ? <Eye className="h-3 w-3" aria-hidden="true" /> : <EyeOff className="h-3 w-3" aria-hidden="true" />}
-                          {sec.enabled ? 'Enabled' : 'Hidden'}
+                          <span key={String(sec.enabled)} className="ss-cms-squash items-center gap-1">
+                            {sec.enabled ? <Eye className="h-3 w-3" aria-hidden="true" /> : <EyeOff className="h-3 w-3" aria-hidden="true" />}
+                            {sec.enabled ? 'Enabled' : 'Hidden'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -616,7 +650,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     </div>
 
                     {isExpanded && (
-                      <div className="grid grid-cols-1 gap-3 border-t border-slate-200 bg-white p-4 sm:grid-cols-2 text-xs">
+                      <div className="ss-cms-expand grid grid-cols-1 gap-3 border-t border-slate-200 bg-white p-4 sm:grid-cols-2 text-xs">
                         <div>
                           <label htmlFor={`${idPrefix}-${sec.id}-heading`} className="block font-medium text-slate-600">Heading</label>
                           <input
@@ -852,9 +886,14 @@ export const CmsManagerModule: React.FC<Props> = ({
             </div>
             {msg && (
               <p
+                key={`${msg.tone}-${msg.text}`}
                 role={msg.tone === 'err' ? 'alert' : 'status'}
                 aria-live="polite"
-                className={`text-xs ${msg.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}
+                className={`rounded-md border px-3 py-2 text-xs font-medium ${
+                  msg.tone === 'err'
+                    ? 'ss-cms-shake border-rose-200 bg-rose-50 text-rose-700'
+                    : 'ss-cms-pulse-ok border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
               >
                 {msg.text}
               </p>
@@ -910,14 +949,16 @@ export const CmsManagerModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => toggleVisibility(item)}
-                    className={`rounded px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                    className={`rounded px-2 py-1 text-[11px] font-medium transition-all duration-150 ease-out active:scale-95 cursor-pointer ${
                       item.visible
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-slate-100 text-slate-600 border border-slate-200'
                     }`}
                     aria-label={`Toggle visibility for ${item.title}`}
                   >
-                    {item.visible ? 'Enabled' : 'Disabled'}
+                    <span key={String(item.visible)} className="ss-cms-squash">
+                      {item.visible ? 'Enabled' : 'Disabled'}
+                    </span>
                   </button>
                   <button
                     type="button"

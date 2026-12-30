@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -19,6 +19,153 @@ import type {
   WebsiteConfig,
   WebsiteSectionConfig,
 } from '../types/erp';
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReduced(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  return reduced;
+}
+
+/**
+ * Progressive-enhancement mask-wipe reveal wrapper.
+ * Starts fully visible on SSR, when IntersectionObserver is unavailable, or when reduced-motion is preferred.
+ */
+const MaskRevealSection: React.FC<{
+  children: React.ReactNode;
+  className?: string;
+  immediate?: boolean;
+}> = ({ children, className = '', immediate = false }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState(true);
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof window === 'undefined') return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    if (immediate) {
+      setArmed(true);
+      setVisible(true);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    // Keep above-the-fold sections visible immediately to protect LCP.
+    if (rect.top < window.innerHeight * 0.92) {
+      setVisible(true);
+      return;
+    }
+    setArmed(true);
+    setVisible(false);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -24px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [immediate]);
+
+  return (
+    <div
+      ref={ref}
+      className={`anim-mask-reveal motion-reduce:transition-none motion-reduce:transform-none ${className}`}
+      style={
+        armed
+          ? {
+              clipPath: visible ? 'inset(0 0 0% 0)' : 'inset(0 0 10% 0)',
+              opacity: visible ? 1 : 0.001,
+              transform: visible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
+              transition:
+                'clip-path 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 380ms cubic-bezier(0.22, 1, 0.36, 1), transform 460ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }
+          : undefined
+      }
+    >
+      {children}
+    </div>
+  );
+};
+
+/**
+ * Subtle magnetic pull CTA link (disabled on coarse pointers and prefers-reduced-motion).
+ */
+const MagneticCtaLink: React.FC<{
+  href: string;
+  className?: string;
+  style?: React.CSSProperties;
+  children: React.ReactNode;
+}> = ({ href, className = '', style, children }) => {
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [enabled, setEnabled] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setEnabled(!coarse && !reduced);
+  }, []);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLAnchorElement>) => {
+    if (!enabled) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+    const relY = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+    setOffset({
+      x: Math.max(-6, Math.min(6, relX * 6)),
+      y: Math.max(-4, Math.min(4, relY * 4)),
+    });
+  };
+
+  const reset = () => setOffset({ x: 0, y: 0 });
+
+  return (
+    <a
+      href={href}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={reset}
+      onBlur={reset}
+      className={className}
+      style={{
+        ...style,
+        transform: enabled ? `translate3d(${offset.x.toFixed(2)}px, ${offset.y.toFixed(2)}px, 0)` : undefined,
+        transition:
+          offset.x === 0 && offset.y === 0
+            ? 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease'
+            : 'transform 90ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease',
+      }}
+    >
+      <span
+        className="inline-flex items-center gap-2"
+        style={{
+          transform: enabled
+            ? `translate3d(${(offset.x * 0.35).toFixed(2)}px, ${(offset.y * 0.35).toFixed(2)}px, 0)`
+            : undefined,
+          transition:
+            offset.x === 0 && offset.y === 0
+              ? 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'transform 90ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
+        {children}
+      </span>
+    </a>
+  );
+};
 
 interface PublicWebsiteProps {
   content: PublicContentItem[];
@@ -280,9 +427,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             : 'border-[#0F2942]/15 bg-gradient-to-r from-[#0F2942] via-[#163A5B] to-[#0F2942] text-white';
         const isDarkTopper = !sec.backgroundTone || sec.backgroundTone === 'navy';
         return (
-          <section key="topper" id="topper" className="mx-auto max-w-[1200px] px-6 pt-6">
+          <section key="topper" id="topper" className="mx-auto max-w-[1200px] px-4 pt-6 sm:px-6">
             <div className={`overflow-hidden rounded-xl border shadow-sm ${topperWrapperBg}`}>
-              <div className="flex flex-col gap-5 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-5 sm:p-5">
                 <div className="flex items-center gap-4 min-w-0">
                   <div className="h-[96px] w-[72px] shrink-0 overflow-hidden rounded-lg border-2 border-amber-300/80 bg-slate-800 shadow">
                     {activeTopper.photoUrl ? (
@@ -427,7 +574,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
 
         return (
           <section key="hero" className={tone.wrapper}>
-            <div className="mx-auto max-w-[1200px] px-6 pt-10 pb-10">
+            <div className="mx-auto max-w-[1200px] px-4 pt-8 pb-8 sm:px-6 sm:pt-10 sm:pb-10">
               <div className="grid grid-cols-1 items-stretch gap-10 lg:grid-cols-12">
                 <div className="flex flex-col justify-between py-2 lg:col-span-5">
                   <div>
@@ -509,7 +656,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       case 'stats': {
         return (
           <section key="stats" className={tone.wrapper}>
-            <div className="mx-auto max-w-[1200px] px-6 py-4">
+            <div className="mx-auto max-w-[1200px] px-4 py-4 sm:px-6">
               {sec.heading && sec.heading !== 'Campus Highlights' && (
                 <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className={`font-display text-lg font-semibold ${tone.heading}`}>{sec.heading}</h2>
@@ -517,9 +664,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </div>
               )}
               <div className="grid grid-cols-2 border-y border-slate-200 bg-white text-[#0F172A] lg:grid-cols-4">
-                <div className="border-r border-b border-slate-200 p-5 lg:border-b-0">
+                <div className="border-r border-b border-slate-200 p-4 sm:p-5 lg:border-b-0">
                   <p className="text-xs text-slate-500">Enrolled Students</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">
+                  <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#0F2942]">
                     {typeof studentCount === 'number' && studentCount > 0
                       ? studentCount.toLocaleString('en-IN')
                       : '—'}
@@ -791,8 +938,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
       case 'admissions': {
         return (
           <section key="admissions" id="admissions" className={`py-12 ${tone.wrapper}`}>
-            <div className="mx-auto max-w-[1200px] px-6">
-              <div className="rounded-lg border border-slate-200 bg-white p-7 text-[#0F172A]">
+            <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+              <div className="rounded-lg border border-slate-200 bg-white p-5 sm:p-7 text-[#0F172A]">
                 {sec.badgeText && (
                   <span
                     className="mb-1 inline-block text-xs font-semibold uppercase tracking-wide text-amber-700"
@@ -920,14 +1067,14 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     </div>
                   )}
 
-                  <div className="sm:col-span-2 flex items-center justify-between gap-4 pt-2">
+                  <div className="sm:col-span-2 flex flex-col-reverse gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                     <span className="text-xs text-slate-500">
                       Online Enquiry Desk
                     </span>
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                      className="min-h-[44px] rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
                     >
                       {submitting ? 'Submitting…' : sec.primaryCtaLabel || 'Submit Enquiry'}
                     </button>
@@ -998,7 +1145,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             <button
               type="button"
               onClick={onOpenPortal}
-              className="rounded-md bg-[#0F2942] px-3 sm:px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] sm:min-h-[36px] rounded-md bg-[#0F2942] px-3 sm:px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0 cursor-pointer"
             >
               Open Portal
             </button>
@@ -1019,14 +1166,14 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           <nav
             id="public-mobile-nav"
             aria-label="Mobile navigation"
-            className="border-t border-slate-200 bg-white px-6 py-3 md:hidden"
+            className="border-t border-slate-200 bg-white px-4 py-3 sm:px-6 md:hidden"
           >
             <div className="flex flex-col gap-1 text-sm font-medium text-slate-700">
               {sectionMap.get('catalog')?.enabled !== false && (
                 <a
                   href="#catalog"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                  className="flex min-h-[44px] items-center rounded-md px-3 py-2.5 hover:bg-slate-100 hover:text-[#0F2942]"
                 >
                   Catalog
                 </a>
@@ -1035,7 +1182,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <a
                   href="#gallery"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                  className="flex min-h-[44px] items-center rounded-md px-3 py-2.5 hover:bg-slate-100 hover:text-[#0F2942]"
                 >
                   Gallery
                 </a>
@@ -1044,7 +1191,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <a
                   href="#notices"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                  className="flex min-h-[44px] items-center rounded-md px-3 py-2.5 hover:bg-slate-100 hover:text-[#0F2942]"
                 >
                   Notices
                 </a>
@@ -1053,7 +1200,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <a
                   href="#admissions"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="rounded-md px-3 py-2 hover:bg-slate-100 hover:text-[#0F2942]"
+                  className="flex min-h-[44px] items-center rounded-md px-3 py-2.5 hover:bg-slate-100 hover:text-[#0F2942]"
                 >
                   Admissions
                 </a>
@@ -1064,7 +1211,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   setMobileMenuOpen(false);
                   onOpenPortal();
                 }}
-                className="mt-1 rounded-md bg-[#0F2942] px-3 py-2 text-left text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+                className="mt-1 min-h-[44px] rounded-md bg-[#0F2942] px-3 py-2.5 text-left text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
               >
                 Open Portal
               </button>

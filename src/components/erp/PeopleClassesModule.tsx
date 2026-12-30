@@ -852,6 +852,29 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
+      <style>{`
+        @keyframes ss-people-stagger-in {
+          0% { opacity: 0; transform: translateY(6px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes ss-people-confirm-pop {
+          0% { opacity: 0; transform: scale(0.88); }
+          70% { opacity: 1; transform: scale(1.04); }
+          100% { opacity: 1; transform: scale(1); }
+        }
+        @keyframes ss-people-danger-ring {
+          0%, 100% { box-shadow: 0 0 0 0 rgba(190, 18, 60, 0.35); }
+          50% { box-shadow: 0 0 0 4px rgba(190, 18, 60, 0); }
+        }
+        @keyframes ss-people-pulse-ok {
+          0% { opacity: 0.6; transform: translateY(2px); }
+          100% { opacity: 1; transform: translateY(0); }
+        }
+        .ss-people-stagger { animation: ss-people-stagger-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .ss-people-confirm { animation: ss-people-confirm-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+        .ss-people-confirm-btn { animation: ss-people-danger-ring 1.4s ease-in-out infinite; }
+        .ss-people-pulse-ok { animation: ss-people-pulse-ok 200ms ease-out both; }
+      `}</style>
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 no-print">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">People, Admissions & Classes</h2>
@@ -865,7 +888,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               key={t}
               type="button"
               onClick={() => setSubTab(t)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize cursor-pointer ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-all duration-150 ease-out active:scale-[0.97] cursor-pointer ${
                 subTab === t ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -949,7 +972,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-            {seqSavedMsg && <p role="status" aria-live="polite" className="mt-2 text-xs text-emerald-700">{seqSavedMsg}</p>}
+            {seqSavedMsg && <p role="status" aria-live="polite" className="ss-people-pulse-ok mt-2 text-xs font-medium text-emerald-700">{seqSavedMsg}</p>}
           </form>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -1179,21 +1202,21 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
               {/* Filters */}
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[180px]">
-                  <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                   <input
                     aria-label="Search students by name, ID, card, or parent"
                     value={stuSearch}
                     onChange={(e) => setStuSearch(e.target.value)}
                     placeholder="Search name, ID, card, parent..."
-                    className="w-full rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+                    className="w-full min-h-[36px] rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
                   />
                 </div>
                 <select
                   aria-label="Filter students by class"
                   value={stuClassFilter}
                   onChange={(e) => setStuClassFilter(e.target.value)}
-                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="flex-1 sm:flex-none min-w-[130px] min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="all">All Classes</option>
                   {Array.from(
@@ -1210,7 +1233,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   aria-label="Filter students by status"
                   value={stuStatusFilter}
                   onChange={(e) => setStuStatusFilter(e.target.value)}
-                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="flex-1 sm:flex-none min-w-[120px] min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                 >
                   <option value="all">All Status</option>
                   <option value="active">Active</option>
@@ -1222,7 +1245,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     aria-label="Filter students by stream"
                     value={stuStreamFilter}
                     onChange={(e) => setStuStreamFilter(e.target.value as 'all' | 'school' | 'coaching')}
-                    className="rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-xs text-indigo-900"
+                    className="flex-1 sm:flex-none min-w-[140px] min-h-[36px] rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-xs text-indigo-900"
                   >
                     <option value="all">School + Coaching</option>
                     <option value="school">School Only</option>
@@ -1232,8 +1255,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
 
               <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+                <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+                  Swipe horizontally to view all student columns →
+                </p>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full min-w-[600px] text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
                         <th className="px-4 py-2.5 font-medium">Student / Login ID</th>
@@ -1244,10 +1270,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredStudents.map((s) => {
+                      {filteredStudents.map((s, idx) => {
                         const delKey = `stu:${s.id}`;
                         return (
-                          <tr key={s.id} className="hover:bg-slate-50">
+                          <tr
+                            key={s.id}
+                            className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
+                            style={{ animationDelay: `${Math.min(idx * 22, 220)}ms` }}
+                          >
                             <td className="px-4 py-2.5">
                               <div className="flex items-center gap-2.5">
                                 <div className="h-10 w-[30px] shrink-0 overflow-hidden rounded border border-slate-200 bg-slate-100 flex items-center justify-center">
@@ -1333,7 +1363,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                                 {confirmDeleteKey === delKey ? (
-                                  <span className="inline-flex items-center gap-1">
+                                  <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1342,14 +1372,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                         onAddAudit('DELETE_STUDENT', 'student', s.loginId, `Deleted student ${s.name}`);
                                         setConfirmDeleteKey(null);
                                       }}
-                                      className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-medium text-white cursor-pointer"
+                                      className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                     >
                                       Confirm
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteKey(null)}
-                                      className="text-[10px] text-slate-500 cursor-pointer"
+                                      className="text-[10px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                                     >
                                       No
                                     </button>
@@ -1373,7 +1403,21 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       {filteredStudents.length === 0 && (
                         <tr>
                           <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                            No students match your current filter.
+                            <p>No students match your current filter.</p>
+                            {(stuSearch.trim() || stuClassFilter !== 'all' || stuStatusFilter !== 'all' || stuStreamFilter !== 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStuSearch('');
+                                  setStuClassFilter('all');
+                                  setStuStatusFilter('all');
+                                  setStuStreamFilter('all');
+                                }}
+                                className="mt-2 inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                              >
+                                Clear filters
+                              </button>
+                            )}
                           </td>
                         </tr>
                       )}
@@ -2178,8 +2222,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
           )}
 
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+              Swipe horizontally to view all enquiry columns →
+            </p>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[640px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
                     <th className="px-4 py-2.5 font-medium">Applicant</th>
@@ -2190,10 +2237,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {admissionsPagination.pageItems.map((a) => {
+                  {admissionsPagination.pageItems.map((a, idx) => {
                     const delKey = `adm:${a.id}`;
                     return (
-                      <tr key={a.id}>
+                      <tr
+                        key={a.id}
+                        className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
+                        style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
+                      >
                         <td className="px-4 py-2.5">
                           <p className="font-semibold text-slate-900">{a.applicantName}</p>
                           {a.documentKey ? (
@@ -2272,7 +2323,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                             {confirmDeleteKey === delKey ? (
-                              <span className="inline-flex items-center gap-1">
+                              <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2280,11 +2331,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                     onAddAudit('DELETE_ADMISSION', 'admission', a.id, `Deleted enquiry ${a.applicantName}`);
                                     setConfirmDeleteKey(null);
                                   }}
-                                  className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                                  className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                 >
                                   Confirm
                                 </button>
-                                <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                                <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer">
                                   No
                                 </button>
                               </span>
@@ -2303,6 +2354,29 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       </tr>
                     );
                   })}
+                  {admissionsPagination.pageItems.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        <p>
+                          {admSearch.trim() || admStatusFilter !== 'all'
+                            ? 'No admission enquiries match your current filter.'
+                            : 'No admission enquiries yet. Use the form above to add one.'}
+                        </p>
+                        {(admSearch.trim() || admStatusFilter !== 'all') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdmSearch('');
+                              setAdmStatusFilter('all');
+                            }}
+                            className="mt-2 inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                          >
+                            Clear filters
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -2381,11 +2455,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
       {subTab === 'classes' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {classes.map((c) => {
+            {classes.map((c, idx) => {
               const liveCount = getClassStudentCount(c);
               const delKey = `cls:${c.id}`;
               return (
-                <div key={c.id} className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3">
+                <div
+                  key={c.id}
+                  className="ss-people-stagger rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3 transition-shadow duration-150 hover:shadow-sm"
+                  style={{ animationDelay: `${Math.min(idx * 40, 320)}ms` }}
+                >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div>
@@ -2407,7 +2485,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         {confirmDeleteKey === delKey ? (
-                          <span className="inline-flex items-center gap-1">
+                          <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                             <button
                               type="button"
                               onClick={() => {
@@ -2415,11 +2493,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 onAddAudit('DELETE_CLASS', 'class', formatClassLabel(c.name, c.section, sectionsEnabled), 'Deleted class record');
                                 setConfirmDeleteKey(null);
                               }}
-                              className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                              className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                             >
                               Del
                             </button>
-                            <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                            <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer">
                               No
                             </button>
                           </span>
@@ -2557,8 +2635,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8 space-y-4">
             <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+              <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
+                Swipe horizontally to view all staff columns →
+              </p>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full min-w-[640px] text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Name / ID</th>
@@ -2569,10 +2650,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {staff.map((st) => {
+                    {staff.map((st, idx) => {
                       const delKey = `stf:${st.id}`;
                       return (
-                        <tr key={st.id}>
+                        <tr
+                          key={st.id}
+                          className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
+                          style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
+                        >
                           <td className="px-4 py-2.5">
                             <p className="font-semibold text-slate-900">{st.name}</p>
                             <p className="font-mono text-[11px] text-slate-500">{st.loginId} · {st.cardCode}</p>
@@ -2619,7 +2704,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                               {confirmDeleteKey === delKey ? (
-                                <span className="inline-flex items-center gap-1">
+                                <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2627,11 +2712,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                       onAddAudit('DELETE_STAFF', 'staff', st.loginId, `Deleted staff ${st.name}`);
                                       setConfirmDeleteKey(null);
                                     }}
-                                    className="rounded bg-rose-700 px-2 py-0.5 text-[10px] text-white cursor-pointer"
+                                    className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                   >
                                     Del
                                   </button>
-                                  <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] text-slate-500 cursor-pointer">
+                                  <button type="button" onClick={() => setConfirmDeleteKey(null)} className="text-[10px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer">
                                     No
                                   </button>
                                 </span>

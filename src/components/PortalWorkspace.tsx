@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { AppUser } from '../lib/backend';
 import {
@@ -202,6 +202,15 @@ const LayeredSvgStudio = dynamic(
   { ssr: false, loading: () => <ModuleLoadingFallback label="Loading SVG Brand Studio…" /> }
 );
 
+function formatUserProviderLabel(provider?: string | null): string {
+  const p = (provider || '').trim().toLowerCase();
+  if (!p) return 'Account';
+  if (p === 'google' || p === 'google.com') return 'Google';
+  if (p === 'firebase' || p === 'password' || p === 'email') return 'Email Sign-In';
+  if (p === 'local' || p === 'demo') return 'Local';
+  return (provider || '').replace(/cloudflare|cloudfare|firebase|amplify|vercel|\buat\b/gi, 'Cloud');
+}
+
 const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard },
   { key: 'super_admin', label: 'Dev Plane', icon: ShieldAlert },
@@ -230,6 +239,20 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   const [activeKey, setActiveKey] = useState<ModuleKey>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [exitingImpersonation, setExitingImpersonation] = useState(false);
+
+  // Sliding tab pill geometry (front edge leads, back edge catches up)
+  const navContainerRef = useRef<HTMLElement | null>(null);
+  const navBtnRefs = useRef<Partial<Record<ModuleKey, HTMLButtonElement | null>>>({});
+  const prevPillTopRef = useRef<number | null>(null);
+  const [pillStyle, setPillStyle] = useState<{
+    top: number;
+    bottom: number;
+    direction: 'down' | 'up';
+    ready: boolean;
+  }>({ top: 0, bottom: 0, direction: 'down', ready: false });
+
+  // Stagger arrival flag on module switches (Doherty-threshold snappy <=320ms)
+  const [moduleEntered, setModuleEntered] = useState(true);
 
   useEffect(() => {
     if (isImpersonating) {
@@ -304,6 +327,38 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     : (visibleNav[0]?.key ?? 'overview');
   const isParentView = normalizeRole(effectiveRole) === 'parent';
 
+  useEffect(() => {
+    const updatePill = () => {
+      const container = navContainerRef.current;
+      const activeBtn = navBtnRefs.current[currentModule];
+      if (!container || !activeBtn) return;
+      const top = activeBtn.offsetTop;
+      const bottom = Math.max(0, container.scrollHeight - (activeBtn.offsetTop + activeBtn.offsetHeight));
+      const prevTop = prevPillTopRef.current;
+      const direction: 'down' | 'up' = prevTop !== null && top < prevTop ? 'up' : 'down';
+      prevPillTopRef.current = top;
+      setPillStyle({ top, bottom, direction, ready: true });
+    };
+
+    updatePill();
+    window.addEventListener('resize', updatePill);
+    return () => window.removeEventListener('resize', updatePill);
+  }, [currentModule, visibleNav.length, effectiveRole, sidebarOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const reduce =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) {
+      setModuleEntered(true);
+      return;
+    }
+    setModuleEntered(false);
+    const raf = window.requestAnimationFrame(() => setModuleEntered(true));
+    return () => window.cancelAnimationFrame(raf);
+  }, [currentModule]);
+
   // Completely separate standalone Developer Shell for Super Admin (zero school navigation)
   if (isActualSuperAdmin && !isImpersonating) {
     return (
@@ -314,7 +369,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         >
           Skip to developer console
         </a>
-        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0F2942] px-6 py-3 text-white">
+        <header className="no-print sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0F2942] px-4 py-3 text-white sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white/10 text-amber-300">
               <ShieldAlert className="h-4 w-4" aria-hidden="true" />
@@ -339,7 +394,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={props.onBackToWebsite}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20 whitespace-nowrap cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-medium text-white transition-colors duration-150 hover:bg-white/20 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
             >
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               Public Website
@@ -357,7 +412,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <button
               type="button"
               onClick={props.onSignOut}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-[#0F2942] hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] transition-colors duration-150 hover:bg-slate-100 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               Sign Out
@@ -382,7 +437,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </div>
         )}
 
-        <main id="dev-main-content" className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+        <main id="dev-main-content" className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto">
           <DeveloperControlPlane
             schoolId={props.settings.schoolId}
             currentUserEmail={props.user?.email}
@@ -401,7 +456,35 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     );
   }
 
-  const myStudent = props.students[0];
+  const myStudent = (() => {
+    if (!isParentView || !props.user) return null;
+    const userId = props.user.id?.trim();
+    const userEmail = props.user.email?.trim().toLowerCase();
+    return (
+      props.students.find((st) => {
+        if (userId && st.ownerUid && st.ownerUid.trim() === userId) return true;
+        if (userEmail) {
+          if (st.loginId.trim().toLowerCase() === userEmail) return true;
+          if (st.id.trim().toLowerCase() === userEmail) return true;
+        }
+        return false;
+      }) ?? null
+    );
+  })();
+
+  const allQuickActions: {
+    key: ModuleKey;
+    title: string;
+    description: string;
+  }[] = [
+    { key: 'people', title: 'People & Classes', description: 'Students, ID rules, teachers' },
+    { key: 'billing', title: 'Billing Counter', description: 'Issue fees & book receipts' },
+    { key: 'attendance', title: 'NFC Attendance', description: 'Readers & card tap log' },
+    { key: 'settings', title: 'School Settings & Storage', description: 'Branding, ID rules, backup & storage' },
+  ];
+  const quickActions = allQuickActions.filter((a) =>
+    canAccessModule(effectiveRole, effectiveApproval, a.key)
+  );
   const todayStr = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const todayPresent = new Set(
     props.attendanceEvents.filter((e) => e.dateKey === todayStr && e.eventType === 'tap_in').map((e) => e.personId)
@@ -419,13 +502,16 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       </a>
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden"
+          aria-hidden="true"
+          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[2px] transition-opacity duration-200 lg:hidden motion-reduce:transition-none"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-50 w-64 flex flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${
+        id="portal-sidebar"
+        aria-label="Portal navigation drawer"
+        className={`no-print fixed inset-y-0 left-0 z-50 w-64 flex flex-col border-r border-slate-200 bg-white transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -452,13 +538,34 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </button>
         </div>
 
-        <nav aria-label="Portal modules" className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5">
+        <nav
+          ref={navContainerRef}
+          aria-label="Portal modules"
+          className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-0.5"
+        >
+          {pillStyle.ready && (
+            <span
+              aria-hidden="true"
+              style={{
+                top: `${pillStyle.top}px`,
+                bottom: `${pillStyle.bottom}px`,
+                transitionProperty: 'top, bottom',
+                transitionDuration:
+                  pillStyle.direction === 'down' ? '290ms, 170ms' : '170ms, 290ms',
+                transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+              className="pointer-events-none absolute left-3 right-3 rounded-md bg-[#0F2942] shadow-xs motion-reduce:transition-none"
+            />
+          )}
           {visibleNav.map((item) => {
             const Icon = item.icon;
             const active = currentModule === item.key;
             return (
               <button
                 key={item.key}
+                ref={(el) => {
+                  navBtnRefs.current[item.key] = el;
+                }}
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => {
@@ -466,8 +573,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   setSidebarOpen(false);
                   props.onTrackModule(item.key);
                 }}
-                className={`flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                  active ? 'bg-[#0F2942] text-white' : 'text-slate-700 hover:bg-slate-100 hover:text-[#0F2942]'
+                className={`relative z-10 flex min-h-[44px] lg:min-h-[40px] w-full items-center gap-2.5 rounded-md px-3 py-2.5 lg:py-2 text-xs transition-colors duration-150 whitespace-nowrap cursor-pointer motion-reduce:transition-none ${
+                  active
+                    ? pillStyle.ready
+                      ? 'font-semibold text-white'
+                      : 'bg-[#0F2942] font-semibold text-white shadow-xs'
+                    : 'font-medium text-slate-600 hover:bg-slate-100/80 hover:text-[#0F2942]'
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -492,7 +603,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   setActiveKey(nextRole === 'super_admin' ? 'super_admin' : 'overview');
                   props.onTrackModule(`role_view:${nextRole}`);
                 }}
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                className="mt-1 min-h-[44px] lg:min-h-[40px] w-full rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 transition-colors duration-150 hover:border-slate-300 motion-reduce:transition-none"
               >
                 {ASSIGNABLE_ROLES.map((r) => (
                   <option key={r} value={r}>
@@ -509,7 +620,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           <button
             type="button"
             onClick={props.onBackToWebsite}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="flex min-h-[44px] lg:min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer motion-reduce:transition-none"
           >
             <Globe className="h-3.5 w-3.5" />
             View Public Website
@@ -547,25 +658,39 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   setExitingImpersonation(true);
                   void props.onExitImpersonation?.().finally(() => setExitingImpersonation(false));
                 }}
-                className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] transition-colors duration-150 hover:bg-amber-300 disabled:opacity-60 cursor-pointer motion-reduce:transition-none"
               >
                 {exitingImpersonation ? 'Exiting...' : 'Exit Impersonation'}
               </button>
             )}
           </div>
         )}
-        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3.5">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3.5">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
+              onClick={() => setSidebarOpen((open) => !open)}
               aria-expanded={sidebarOpen}
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden cursor-pointer"
-              aria-label="Open navigation"
+              aria-controls="portal-sidebar"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-1.5 text-slate-600 transition-colors duration-150 hover:bg-slate-100 lg:hidden cursor-pointer shrink-0 motion-reduce:transition-none"
+              aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'}
             >
-              <Menu className="h-5 w-5" aria-hidden="true" />
+              <span className="relative flex h-5 w-5 items-center justify-center">
+                <Menu
+                  className={`absolute h-5 w-5 transition-[opacity,transform,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+                    sidebarOpen ? 'opacity-0 scale-75 blur-[2px]' : 'opacity-100 scale-100 blur-0'
+                  }`}
+                  aria-hidden="true"
+                />
+                <X
+                  className={`absolute h-5 w-5 transition-[opacity,transform,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+                    sidebarOpen ? 'opacity-100 scale-100 blur-0' : 'opacity-0 scale-75 blur-[2px]'
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
             </button>
-            <div className="hidden sm:flex lg:hidden">
+            <div className="hidden sm:flex lg:hidden shrink-0">
               <SchoolLogoMark
                 logoUrl={props.settings.schoolLogoUrl}
                 schoolName={props.settings.schoolName}
@@ -573,12 +698,15 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-xs text-slate-500">
-                {props.settings.schoolName} <span className="mx-1">/</span>
-                <span className="font-medium text-slate-900">
-                  {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
-                </span>
-              </p>
+              <nav aria-label="Breadcrumb" className="truncate text-xs text-slate-500">
+                <ol className="flex items-center gap-1 truncate">
+                  <li className="hidden sm:inline truncate">{props.settings.schoolName}</li>
+                  <li aria-hidden="true" className="hidden sm:inline text-slate-400">/</li>
+                  <li aria-current="page" className="truncate font-semibold text-[#0F2942]">
+                    {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
+                  </li>
+                </ol>
+              </nav>
               <p role="status" aria-live="polite" className="flex items-center gap-1.5 text-[10px] text-emerald-700 truncate">
                 {props.hydrated === false || props.authLoading ? (
                   <SchoolLogoLoader
@@ -611,15 +739,15 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                     {props.user.displayName || props.user.email}
                   </p>
                   <p className="text-[10px] text-slate-500">
-                    {getRoleDisplayLabel(props.user.role)} · {props.user.provider}
+                    {getRoleDisplayLabel(props.user.role)} · {formatUserProviderLabel(props.user.provider)}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={props.onSignOut}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] whitespace-nowrap cursor-pointer motion-reduce:transition-none"
                 >
-                  <LogOut className="h-3.5 w-3.5" />
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                   Sign Out
                 </button>
               </div>
@@ -628,9 +756,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 type="button"
                 onClick={props.onSignIn}
                 disabled={props.authLoading}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                 {props.authLoading ? 'Signing in...' : 'Google Sign-In'}
               </button>
             )}
@@ -651,10 +779,40 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </div>
         )}
 
-        <main id="main-content" className="flex-1 p-6 max-w-[1200px] w-full mx-auto">
+        <main id="main-content" className="flex-1 p-4 sm:p-6 max-w-[1200px] w-full mx-auto">
+          <div
+            key={currentModule}
+            className={`transition-[opacity,transform] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+              moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
+            }`}
+          >
           {!isAuthorizedForActive && activeKey !== 'overview' && (
             <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
               Your assigned role ({getRoleDisplayLabel(effectiveRole)}) is not authorized to open the &ldquo;{activeKey}&rdquo; page. Showing your permitted workspace instead.
+            </div>
+          )}
+
+          {currentModule === 'overview' && isParentView && !myStudent && (
+            <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-[#0F2942]">
+                <Users className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <h1 className="mt-4 font-display text-xl font-semibold text-[#0F2942]">
+                No linked student profile yet
+              </h1>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                Sign in with your child&apos;s Student ID or ask the school office to link your account.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={props.onBackToWebsite}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  Back to Home
+                </button>
+              </div>
             </div>
           )}
 
@@ -684,13 +842,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-white p-4">
                   <p className="text-xs text-slate-500">Website Photo Consent</p>
-                  <button
-                    type="button"
-                    onClick={() => props.onUpdateStudent({ ...myStudent, parentalConsent: !myStudent.parentalConsent })}
-                    className="mt-1 text-sm font-semibold text-[#0F2942] underline underline-offset-4 cursor-pointer"
-                  >
-                    {myStudent.parentalConsent ? 'Granted (Tap to revoke)' : 'Private (Tap to grant)'}
-                  </button>
+                  <p className="mt-1 text-sm font-semibold text-[#0F2942]">
+                    {myStudent.parentalConsent ? 'Granted' : 'Private'}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Contact the school office to update photo consent.
+                  </p>
                 </div>
               </div>
 
@@ -721,52 +878,89 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               </div>
 
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <p className="text-xs text-slate-500">Students Enrolled</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">{props.students.length}</p>
-                  <p className="mt-1 text-xs text-slate-500">{props.classes.length} active classes</p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <p className="text-xs text-slate-500">Present Today (NFC)</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-700">{todayPresent}</p>
-                  <p className="mt-1 text-xs text-slate-500">Cut-off {props.settings.cutoffTime}</p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <p className="text-xs text-slate-500">Collected Billing</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">₹{totalCollected.toLocaleString('en-IN')}</p>
-                  <p className="mt-1 text-xs text-slate-500">Fees + Books + Uniforms</p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
-                  <p className="text-xs text-slate-500">Pending Dues</p>
-                  <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-amber-700">₹{pendingDues.toLocaleString('en-IN')}</p>
-                  <p className="mt-1 text-xs text-slate-500">{props.admissions.filter((a) => a.status === 'pending').length} new enquiries</p>
-                </div>
+                {[
+                  {
+                    label: 'Students Enrolled',
+                    value: String(props.students.length),
+                    valueClass: 'text-[#0F2942]',
+                    sub: `${props.classes.length} active classes`,
+                  },
+                  {
+                    label: 'Present Today (NFC)',
+                    value: String(todayPresent),
+                    valueClass: 'text-emerald-700',
+                    sub: `Cut-off ${props.settings.cutoffTime}`,
+                  },
+                  {
+                    label: 'Collected Billing',
+                    value: `₹${totalCollected.toLocaleString('en-IN')}`,
+                    valueClass: 'text-[#0F2942]',
+                    sub: 'Fees + Books + Uniforms',
+                  },
+                  {
+                    label: 'Pending Dues',
+                    value: `₹${pendingDues.toLocaleString('en-IN')}`,
+                    valueClass: 'text-amber-700',
+                    sub: `${props.admissions.filter((a) => a.status === 'pending').length} new enquiries`,
+                  },
+                ].map((stat, idx) => (
+                  <div
+                    key={stat.label}
+                    style={{ transitionDelay: `${idx * 40}ms` }}
+                    className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-xs motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                      moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+                    }`}
+                  >
+                    <p className="text-xs text-slate-500">{stat.label}</p>
+                    <p className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${stat.valueClass}`}>
+                      {stat.value}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">{stat.sub}</p>
+                  </div>
+                ))}
               </div>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <div
+                  style={{ transitionDelay: '120ms' }}
+                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                    moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+                  }`}
+                >
                   <h2 className="text-sm font-semibold text-[#0F2942]">Quick Actions</h2>
-                  <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
-                    <button type="button" onClick={() => { setActiveKey('people'); props.onTrackModule('people'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">People & Classes</p>
-                      <p className="mt-0.5 text-slate-500">Students, ID rules, teachers</p>
-                    </button>
-                    <button type="button" onClick={() => { setActiveKey('billing'); props.onTrackModule('billing'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">Billing Counter</p>
-                      <p className="mt-0.5 text-slate-500">Issue fees & book receipts</p>
-                    </button>
-                    <button type="button" onClick={() => { setActiveKey('attendance'); props.onTrackModule('attendance'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">NFC Attendance</p>
-                      <p className="mt-0.5 text-slate-500">Readers & card tap log</p>
-                    </button>
-                    <button type="button" onClick={() => { setActiveKey('settings'); props.onTrackModule('settings'); }} className="rounded-md border border-slate-200 bg-slate-50 p-3 text-left hover:border-[#0F2942] cursor-pointer">
-                      <p className="font-semibold text-[#0F2942]">School Settings &amp; Storage</p>
-                      <p className="mt-0.5 text-slate-500">Branding, ID rules, backup &amp; storage</p>
-                    </button>
-                  </div>
+                  {quickActions.length > 0 ? (
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+                      {quickActions.map((action, idx) => (
+                        <button
+                          key={action.key}
+                          type="button"
+                          onClick={() => {
+                            setActiveKey(action.key);
+                            props.onTrackModule(action.key);
+                          }}
+                          style={{ transitionDelay: `${140 + idx * 35}ms` }}
+                          className={`min-h-[44px] rounded-md border border-slate-200 bg-slate-50/80 p-3 text-left transition-[opacity,transform,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#0F2942] hover:bg-white cursor-pointer motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                            moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
+                          }`}
+                        >
+                          <p className="font-semibold text-[#0F2942]">{action.title}</p>
+                          <p className="mt-0.5 text-slate-500">{action.description}</p>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-3 text-xs text-slate-500">
+                      Use the navigation menu to open your assigned modules.
+                    </p>
+                  )}
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <div
+                  style={{ transitionDelay: '160ms' }}
+                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                    moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+                  }`}
+                >
                   <h2 className="text-sm font-semibold text-[#0F2942]">Recent Audit Activity</h2>
                   <div className="mt-3 divide-y divide-slate-100 text-xs">
                     {props.auditLogs.slice(0, 4).map((log) => (
@@ -944,6 +1138,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onResetDemoData={props.onResetDemoData}
             />
           )}
+          </div>
         </main>
       </div>
     </div>

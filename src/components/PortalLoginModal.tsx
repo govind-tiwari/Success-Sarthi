@@ -1,10 +1,49 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Eye, EyeOff, KeyRound, LogIn, ShieldAlert, UserCheck, X } from 'lucide-react';
 import { validateNewStudentPassword } from '@/lib/server/policy';
 import { ModalDialog } from './ui/ModalDialog';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function triggerShake(el: HTMLElement | null) {
+  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return;
+  el.animate(
+    [
+      { transform: 'translate3d(0, 0, 0)' },
+      { transform: 'translate3d(-7px, 0, 0)' },
+      { transform: 'translate3d(6px, 0, 0)' },
+      { transform: 'translate3d(-4px, 0, 0)' },
+      { transform: 'translate3d(3px, 0, 0)' },
+      { transform: 'translate3d(-1px, 0, 0)' },
+      { transform: 'translate3d(0, 0, 0)' },
+    ],
+    {
+      duration: 360,
+      easing: 'cubic-bezier(0.36, 0.07, 0.19, 0.97)',
+    }
+  );
+}
+
+const BlurMorphEyeIcon: React.FC<{ visible: boolean }> = ({ visible }) => (
+  <span className="relative inline-flex h-4 w-4 items-center justify-center" aria-hidden="true">
+    <Eye
+      className={`absolute h-4 w-4 transition-[opacity,transform,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+        visible ? 'opacity-0 scale-75 blur-[3px]' : 'opacity-100 scale-100 blur-0'
+      }`}
+    />
+    <EyeOff
+      className={`absolute h-4 w-4 transition-[opacity,transform,filter] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+        visible ? 'opacity-100 scale-100 blur-0' : 'opacity-0 scale-75 blur-[3px]'
+      }`}
+    />
+  </span>
+);
 
 interface LoginModalProps {
   open: boolean;
