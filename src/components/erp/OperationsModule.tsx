@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
@@ -1514,8 +1515,13 @@ export const OperationsModule: React.FC<Props> = ({
                     })}
                     {inventory.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                          No books, uniforms, or inventory assets recorded yet. Add your first item above.
+                        <td colSpan={5} className="p-4">
+                          <EmptyStateCard
+                            compact
+                            icon={BookOpen}
+                            title="You're all set to add inventory"
+                            subtitle="Books, uniforms, stationery, and library items will appear here once you add your first entry above."
+                          />
                         </td>
                       </tr>
                     )}

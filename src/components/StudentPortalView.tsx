@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { SchoolLogoMark } from './ui/SchoolLogoLoader';
+import { EmptyStateCard } from './ui/EmptyStateCard';
 import { StudentMarksheetCard, summarizeMarksheet } from './StudentMarksheetCard';
 import { StudentFeesTab } from './student/StudentFeesTab';
 import { NotificationCenter } from './notifications/NotificationCenter';
@@ -956,7 +957,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               </h2>
               <div className="mt-4 space-y-3 text-xs">
                 {myNotices.length === 0 ? (
-                  <p className="py-4 text-sm text-slate-500">You&apos;re all caught up — new circulars and reminders will show up here.</p>
+                  <EmptyStateCard
+                    compact
+                    icon={Bell}
+                    title="You're all caught up"
+                    subtitle="New circulars, exam announcements, and campus reminders will show up right here."
+                  />
                 ) : (
                   myNotices.map((n) => (
                     <div key={n.id} className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5">
