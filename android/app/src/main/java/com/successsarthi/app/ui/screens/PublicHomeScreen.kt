@@ -117,26 +117,7 @@ private data class DefaultCampusCard(
     val drawableRes: Int,
 )
 
-private val DEFAULT_WINGS = listOf(
-    DefaultCampusCard(
-        title = "Foundational & Primary Wing",
-        subtitle = "Grades 1–5 focused on reading fluency, number sense, and daily homework check-ins.",
-        category = "Classes",
-        drawableRes = R.drawable.img_classroom,
-    ),
-    DefaultCampusCard(
-        title = "Science & Robotics Lab",
-        subtitle = "Hands-on microscopy, chemistry benches, and guided robotics modules.",
-        category = "Facilities",
-        drawableRes = R.drawable.img_lab,
-    ),
-    DefaultCampusCard(
-        title = "Central Reading Library",
-        subtitle = "6,400+ curated textbooks and quiet desks linked to student card issue logs.",
-        category = "Facilities",
-        drawableRes = R.drawable.img_library,
-    ),
-)
+private val DEFAULT_WINGS = listOf<DefaultCampusCard>()
 
 private val TARGET_CLASSES = listOf("Nursery", "Grade 1", "Grade 3", "Grade 5", "Grade 8", "Grade 10")
 

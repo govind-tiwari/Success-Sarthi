@@ -44,7 +44,6 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ReceiptLong
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -279,9 +278,6 @@ fun StudentPortalScreen(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
                         )
-                        IconButton(onClick = onRefresh) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = SarthiColors.Navy)
-                        }
                         Box {
                             IconButton(onClick = { overflowMenuOpen = true }) {
                                 Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)

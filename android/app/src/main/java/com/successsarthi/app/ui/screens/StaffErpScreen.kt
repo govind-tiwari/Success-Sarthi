@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -400,9 +399,6 @@ fun StaffErpScreen(
                             unreadCount = state.unreadNotificationCount,
                             onClick = onOpenNotifications,
                         )
-                        IconButton(onClick = onRefresh) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.cd_refresh), tint = SarthiColors.Navy)
-                        }
                         Box {
                             IconButton(onClick = { overflowMenuOpen = true }) {
                                 Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)
@@ -671,7 +667,12 @@ fun StaffErpScreen(
                     }
                 }
                 PortalModuleKey.OPERATIONS -> {
-                    item { InventoryModule(snapshot = snapshot) }
+                    item {
+                        InventoryModule(
+                            snapshot = snapshot,
+                            canWrite = Permissions.canWriteCollection(role, approval, "inventory"),
+                        )
+                    }
                 }
                 PortalModuleKey.CMS -> {
                     item {

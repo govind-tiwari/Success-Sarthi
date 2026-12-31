@@ -1764,7 +1764,13 @@ fun NoticesModule(
 }
 
 @Composable
-fun InventoryModule(snapshot: ErpSnapshot) {
+fun InventoryModule(
+    snapshot: ErpSnapshot,
+    canWrite: Boolean = true,
+) {
+    val vm = rememberSarthiViewModel()
+    var pendingDelete by remember { mutableStateOf<InventoryItem?>(null) }
+
     if (snapshot.inventory.isEmpty()) {
         EmptyStateCard(Icons.Outlined.Inventory2, "No Inventory Items", "Books, uniforms, stationery, and library items appear here.")
         return
@@ -1785,10 +1791,50 @@ fun InventoryModule(snapshot: ErpSnapshot) {
                         Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
                         Text("${item.sku} · ${item.kind.replace('_', ' ')} · Stock ${item.stock}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                     }
-                    Text(formatInr(item.price), style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.Navy)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(formatInr(item.price), style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.Navy)
+                        if (canWrite) {
+                            IconButton(
+                                onClick = { pendingDelete = item },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Delete,
+                                    contentDescription = "Delete ${item.title}",
+                                    tint = SarthiColors.DangerText,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete inventory item?") },
+            text = { Text("Remove \"${target.title}\" (${target.sku}) permanently from inventory? This cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        vm?.deleteCollectionRecord("inventory", target.id, target.title)
+                    },
+                ) {
+                    Text("Delete", color = SarthiColors.DangerText)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 
