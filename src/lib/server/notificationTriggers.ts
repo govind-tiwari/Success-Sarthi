@@ -474,19 +474,25 @@ export async function notifyAdmissionSubmitted(
     );
   }
 
-  // Send Resend email to primary admin and all active owner emails (deduplicated)
+  // Send Resend email to primary admin and all active owner/admin emails (deduplicated)
   const adminEmailSet = new Set<string>();
   const primaryAdmin = getAuthorizedAdminEmail();
-  if (primaryAdmin && primaryAdmin.includes('@')) adminEmailSet.add(primaryAdmin.toLowerCase());
+  if (primaryAdmin && primaryAdmin.includes('@') && !primaryAdmin.includes(' ')) {
+    adminEmailSet.add(primaryAdmin.toLowerCase());
+  }
   if (dir) {
     for (const p of dir.profiles) {
+      const role = String(p.role || '').trim().toLowerCase();
+      const status = String(p.approvalStatus || '').trim().toLowerCase();
       if (
-        p.approval_status === 'approved' &&
-        (p.role === 'owner' || p.role === 'admin') &&
-        p.email &&
-        p.email.includes('@')
+        status === 'approved' &&
+        (role === 'owner' || role === 'admin' || role === 'super_admin') &&
+        p.email
       ) {
-        adminEmailSet.add(p.email.trim().toLowerCase());
+        const cleanEmail = p.email.trim().toLowerCase();
+        if (cleanEmail.includes('@') && !cleanEmail.includes(' ')) {
+          adminEmailSet.add(cleanEmail);
+        }
       }
     }
   }
