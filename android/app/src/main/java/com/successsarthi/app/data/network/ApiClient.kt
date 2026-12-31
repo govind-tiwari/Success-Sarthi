@@ -12,6 +12,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class ApiRawResponse(
@@ -179,15 +180,30 @@ class ApiClient(
     }
 
     private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
-        httpClient.newCall(request).execute().use { response ->
-            val rawBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val parsedError = extractErrorMessage(rawBody)
-                    ?: "Request failed (HTTP ${response.code})"
-                throw ApiException(response.code, parsedError)
+        val isIdempotentGet = request.method.equals("GET", ignoreCase = true)
+        val maxAttempts = if (isIdempotentGet) 2 else 1
+        var lastError: IOException? = null
+
+        for (attempt in 1..maxAttempts) {
+            try {
+                return@withContext httpClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val parsedError = extractErrorMessage(rawBody)
+                            ?: "Request failed (HTTP ${response.code})"
+                        throw ApiException(response.code, parsedError)
+                    }
+                    rawBody
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < maxAttempts) {
+                    Log.w(TAG, "Transient GET failure on ${request.url.encodedPath}, retrying once: ${e.message}")
+                    kotlinx.coroutines.delay(600L)
+                }
             }
-            rawBody
         }
+        throw lastError ?: IOException("Request failed")
     }
 
     private fun extractErrorMessage(rawBody: String): String? {
