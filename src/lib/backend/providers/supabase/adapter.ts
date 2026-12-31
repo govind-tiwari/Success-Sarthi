@@ -251,7 +251,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       for (const r of rows) {
         const key = String(r.collection);
         if (!grouped[key]) grouped[key] = [];
-        grouped[key].push(r.data);
+        const payload =
+          r.data && typeof r.data === 'object' && !Array.isArray(r.data)
+            ? (r.data as Record<string, unknown>)
+            : {};
+        grouped[key].push({ ...payload, id: String(r.id) });
       }
     }
 
@@ -598,13 +602,27 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       return;
     }
     const supabase = getSupabaseBrowserClient();
-    const { error } = await supabase
+    const { data: deletedRows, error } = await supabase
       .from('erp_records')
       .delete()
       .eq('school_id', this.schoolId)
       .eq('collection', collection)
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
     if (error) throw new Error(error.message);
+    if (!deletedRows || deletedRows.length === 0) {
+      const { data: legacyRows, error: legacyErr } = await supabase
+        .from('erp_records')
+        .delete()
+        .eq('school_id', this.schoolId)
+        .eq('collection', collection)
+        .eq('data->>id', id)
+        .select('id');
+      if (legacyErr) throw new Error(legacyErr.message);
+      if (!legacyRows || legacyRows.length === 0) {
+        throw new Error(`Record not found or already deleted (${collection}:${id}).`);
+      }
+    }
 
     if (collection === 'content') {
       const { error: syncError } = await supabase

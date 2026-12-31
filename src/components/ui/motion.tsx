@@ -2007,3 +2007,123 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
     );
   }
 );
+
+/* -------------------------------------------------------------------------- */
+/* 15. RollingNumberText (matches Android SignatureAnimations.RollingNumberText) */
+/* -------------------------------------------------------------------------- */
+
+export interface RollingNumberTextProps extends React.HTMLAttributes<HTMLSpanElement> {
+  value: number;
+  prefix?: string;
+  suffix?: string;
+  /** Locale used for thousands separators (default: 'en-IN'). */
+  locale?: string;
+  durationMs?: number;
+}
+
+/**
+ * Odometer-style rolling number transition matching Android's `RollingNumberText`.
+ * Uses `requestAnimationFrame` with cubic ease-out; snaps immediately under
+ * `prefers-reduced-motion: reduce`.
+ */
+export function RollingNumberText({
+  value,
+  prefix = '',
+  suffix = '',
+  locale = 'en-IN',
+  durationMs = 360,
+  className,
+  ...rest
+}: RollingNumberTextProps) {
+  const reduced = usePrefersReducedMotion();
+  const [display, setDisplay] = useState<number>(value);
+  const fromRef = useRef<number>(value);
+
+  useEffect(() => {
+    if (reduced || durationMs <= 0 || fromRef.current === value) {
+      fromRef.current = value;
+      setDisplay(value);
+      return;
+    }
+    const startValue = fromRef.current;
+    const delta = value - startValue;
+    const startAt = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const progress = Math.min(1, (now - startAt) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const next = progress >= 1 ? value : Math.round(startValue + delta * eased);
+      setDisplay(next);
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        fromRef.current = value;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [value, durationMs, reduced]);
+
+  return (
+    <span className={cx('tabular-nums', className)} {...rest}>
+      {prefix}
+      {display.toLocaleString(locale)}
+      {suffix}
+    </span>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 16. WordRevealText (matches Android SignatureAnimations.WordRevealText)    */
+/* -------------------------------------------------------------------------- */
+
+export interface WordRevealTextProps extends React.HTMLAttributes<HTMLSpanElement> {
+  text: string;
+  staggerMs?: number;
+  baseDelayMs?: number;
+}
+
+/**
+ * Staggered word-by-word reveal matching Android's `WordRevealText`.
+ * SSR-safe and snaps to full visibility immediately under `prefers-reduced-motion: reduce`.
+ */
+export function WordRevealText({
+  text,
+  staggerMs = 40,
+  baseDelayMs = 0,
+  className,
+  ...rest
+}: WordRevealTextProps) {
+  const reduced = usePrefersReducedMotion();
+  const words = React.useMemo(() => text.split(/\s+/).filter(Boolean), [text]);
+
+  if (reduced) {
+    return (
+      <span className={className} {...rest}>
+        {text}
+      </span>
+    );
+  }
+
+  return (
+    <span className={cx('inline', className)} {...rest}>
+      {words.map((word, idx) => (
+        <React.Fragment key={`${idx}-${word}`}>
+          <span
+            className="inline-block anim-stagger-item"
+            style={
+              {
+                animationDelay: `${baseDelayMs + idx * staggerMs}ms`,
+              } as React.CSSProperties
+            }
+          >
+            {word}
+          </span>
+          {idx < words.length - 1 ? ' ' : null}
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}

@@ -628,7 +628,12 @@ export async function GET(request: Request) {
     const key = String(r.collection);
     if (!allowedCollections.has(key)) continue;
     if (!grouped[key]) grouped[key] = [];
-    grouped[key].push(r.data);
+    const payload =
+      r.data && typeof r.data === 'object' && !Array.isArray(r.data)
+        ? (r.data as Record<string, unknown>)
+        : {};
+    // Always expose the authoritative erp_records primary key `id` so DELETE/PUT match the real row.
+    grouped[key].push({ ...payload, id: String(r.id) });
   }
 
   const pickAllowed = <T>(key: ErpCollectionKey): T[] => {
@@ -1527,7 +1532,7 @@ export async function DELETE(request: Request) {
     );
   }
 
-  const { data: deletedRows, error } = await supabase
+  let { data: deletedRows, error } = await supabase
     .from('erp_records')
     .delete()
     .eq('school_id', schoolId)
@@ -1535,6 +1540,18 @@ export async function DELETE(request: Request) {
     .eq('id', id)
     .select('id');
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!deletedRows || deletedRows.length === 0) {
+    // Fallback for legacy rows whose JSONB data.id differs from erp_records.id (or matches SKU on inventory)
+    const { data: legacyRows, error: legacyErr } = await supabase
+      .from('erp_records')
+      .delete()
+      .eq('school_id', schoolId)
+      .eq('collection', collection)
+      .eq('data->>id', id)
+      .select('id');
+    if (legacyErr) return NextResponse.json({ error: legacyErr.message }, { status: 500 });
+    deletedRows = legacyRows;
+  }
   if (!deletedRows || deletedRows.length === 0) {
     return NextResponse.json({ error: 'Record not found or already deleted.' }, { status: 404 });
   }
