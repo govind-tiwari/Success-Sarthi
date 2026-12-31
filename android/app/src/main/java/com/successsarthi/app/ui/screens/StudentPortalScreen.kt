@@ -361,9 +361,15 @@ fun StudentPortalScreen(
         }
 
         LaunchedEffect(state.statusMessage, state.errorMessage) {
-            if (!state.statusMessage.isNullOrBlank() || !state.errorMessage.isNullOrBlank()) {
-                kotlinx.coroutines.delay(1_000L)
-                vm?.clearBanner()
+            when {
+                !state.errorMessage.isNullOrBlank() -> {
+                    kotlinx.coroutines.delay(4_500L)
+                    vm?.clearBanner()
+                }
+                !state.statusMessage.isNullOrBlank() -> {
+                    kotlinx.coroutines.delay(1_000L)
+                    vm?.clearBanner()
+                }
             }
         }
         Box(

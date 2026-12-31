@@ -86,6 +86,8 @@ fun StaffHolidaysModule(
     var formDate by remember { mutableStateOf("") }
     var formKind by remember { mutableStateOf("holiday") }
     var formError by remember { mutableStateOf<String?>(null) }
+    var titleError by remember { mutableStateOf<String?>(null) }
+    var dateError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
     val sortedHolidays = remember(snapshot.holidays, kindFilter) {
@@ -115,12 +117,28 @@ fun StaffHolidaysModule(
     fun saveHoliday() {
         val cleanTitle = formTitle.trim()
         val cleanDate = formDate.trim()
-        if (cleanTitle.isEmpty()) {
-            formError = "Title is required."
-            return
+        titleError = if (cleanTitle.isEmpty()) "Event title is required." else null
+        val dateValid = if (HolidayDateRegex.matches(cleanDate)) {
+            val parts = cleanDate.split("-")
+            val y = parts[0].toIntOrNull() ?: 0
+            val m = parts[1].toIntOrNull() ?: 0
+            val d = parts[2].toIntOrNull() ?: 0
+            val maxDay = when (m) {
+                1, 3, 5, 7, 8, 10, 12 -> 31
+                4, 6, 9, 11 -> 30
+                2 -> if ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) 29 else 28
+                else -> 0
+            }
+            m in 1..12 && d in 1..maxDay
+        } else false
+        dateError = when {
+            cleanDate.isEmpty() -> "Date is required (YYYY-MM-DD)."
+            !HolidayDateRegex.matches(cleanDate) -> "Use YYYY-MM-DD format (e.g. 2027-01-26)."
+            !dateValid -> "Enter a valid calendar date."
+            else -> null
         }
-        if (!HolidayDateRegex.matches(cleanDate)) {
-            formError = "Enter date in YYYY-MM-DD format."
+        if (titleError != null || dateError != null) {
+            formError = "Please fix the highlighted fields."
             return
         }
         val token = vmState?.staffSession?.idToken
@@ -318,9 +336,12 @@ fun StaffHolidaysModule(
                         value = formTitle,
                         onValueChange = {
                             formTitle = it
+                            titleError = null
                             formError = null
                         },
                         label = { Text("Event Title") },
+                        isError = titleError != null,
+                        supportingText = titleError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                         singleLine = true,
                         enabled = !isSaving,
                         keyboardOptions = KeyboardOptions(
@@ -333,10 +354,13 @@ fun StaffHolidaysModule(
                         value = formDate,
                         onValueChange = {
                             formDate = it
+                            dateError = null
                             formError = null
                         },
                         label = { Text("Date (YYYY-MM-DD)") },
                         placeholder = { Text("2027-01-26") },
+                        isError = dateError != null,
+                        supportingText = dateError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                         singleLine = true,
                         enabled = !isSaving,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
@@ -375,7 +399,7 @@ fun StaffHolidaysModule(
             confirmButton = {
                 Button(
                     onClick = { saveHoliday() },
-                    enabled = !isSaving && formTitle.isNotBlank() && formDate.isNotBlank(),
+                    enabled = !isSaving,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SarthiColors.Navy,
                         contentColor = Color.White,

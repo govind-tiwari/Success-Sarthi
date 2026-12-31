@@ -734,9 +734,15 @@ fun StaffErpScreen(
                 .padding(end = 16.dp, bottom = 16.dp),
         )
         LaunchedEffect(state.statusMessage, state.errorMessage) {
-            if (!state.statusMessage.isNullOrBlank() || !state.errorMessage.isNullOrBlank()) {
-                kotlinx.coroutines.delay(1_000L)
-                vm?.clearBanner()
+            when {
+                !state.errorMessage.isNullOrBlank() -> {
+                    kotlinx.coroutines.delay(4_500L)
+                    vm?.clearBanner()
+                }
+                !state.statusMessage.isNullOrBlank() -> {
+                    kotlinx.coroutines.delay(1_000L)
+                    vm?.clearBanner()
+                }
             }
         }
         AnimatedVisibility(

@@ -1541,7 +1541,7 @@ export async function DELETE(request: Request) {
     .select('id');
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!deletedRows || deletedRows.length === 0) {
-    // Fallback for legacy rows whose JSONB data.id differs from erp_records.id (or matches SKU on inventory)
+    // Fallback for legacy rows whose JSONB data.id differs from erp_records.id
     const { data: legacyRows, error: legacyErr } = await supabase
       .from('erp_records')
       .delete()
@@ -1552,8 +1552,23 @@ export async function DELETE(request: Request) {
     if (legacyErr) return NextResponse.json({ error: legacyErr.message }, { status: 500 });
     deletedRows = legacyRows;
   }
+  if ((!deletedRows || deletedRows.length === 0) && collection === 'inventory') {
+    // Extra fallback for legacy inventory rows keyed by SKU instead of id
+    const { data: skuRows, error: skuErr } = await supabase
+      .from('erp_records')
+      .delete()
+      .eq('school_id', schoolId)
+      .eq('collection', collection)
+      .eq('data->>sku', id)
+      .select('id');
+    if (skuErr) return NextResponse.json({ error: skuErr.message }, { status: 500 });
+    deletedRows = skuRows;
+  }
   if (!deletedRows || deletedRows.length === 0) {
-    return NextResponse.json({ error: 'Record not found or already deleted.' }, { status: 404 });
+    return NextResponse.json(
+      { error: `Record not found or already deleted (${collection}:${id}).` },
+      { status: 404 }
+    );
   }
 
   if (collection === 'content') {

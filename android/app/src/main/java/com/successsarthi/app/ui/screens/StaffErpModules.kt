@@ -1799,6 +1799,10 @@ fun InventoryModule(
     var formPrice by remember { mutableStateOf("") }
     var formStock by remember { mutableStateOf("10") }
     var formError by remember { mutableStateOf<String?>(null) }
+    var skuError by remember { mutableStateOf<String?>(null) }
+    var titleError by remember { mutableStateOf<String?>(null) }
+    var priceError by remember { mutableStateOf<String?>(null) }
+    var stockError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
     fun openCreateDialog() {
@@ -1810,6 +1814,10 @@ fun InventoryModule(
         formPrice = ""
         formStock = "10"
         formError = null
+        skuError = null
+        titleError = null
+        priceError = null
+        stockError = null
         showFormDialog = true
     }
 
@@ -1822,24 +1830,35 @@ fun InventoryModule(
         formPrice = if (item.price % 1.0 == 0.0) item.price.toInt().toString() else item.price.toString()
         formStock = item.stock.toString()
         formError = null
+        skuError = null
+        titleError = null
+        priceError = null
+        stockError = null
         showFormDialog = true
     }
 
     fun saveItem() {
         val cleanTitle = formTitle.trim()
         val cleanSku = formSku.trim().uppercase()
-        if (cleanSku.isEmpty()) {
-            formError = "SKU is required."
-            return
+        val rawPrice = formPrice.trim()
+        val rawStock = formStock.trim()
+        val parsedPrice = if (rawPrice.isEmpty()) 0.0 else rawPrice.toDoubleOrNull()
+        val parsedStock = if (rawStock.isEmpty()) 0 else rawStock.toIntOrNull()
+
+        skuError = if (cleanSku.isEmpty()) "SKU is required." else null
+        titleError = if (cleanTitle.isEmpty()) "Item title is required." else null
+        priceError = when {
+            parsedPrice == null -> "Enter a valid price."
+            parsedPrice < 0.0 -> "Price cannot be negative."
+            else -> null
         }
-        if (cleanTitle.isEmpty()) {
-            formError = "Item title is required."
-            return
+        stockError = when {
+            parsedStock == null -> "Enter a valid whole number."
+            parsedStock < 0 -> "Stock cannot be negative."
+            else -> null
         }
-        val parsedPrice = formPrice.trim().toDoubleOrNull() ?: 0.0
-        val parsedStock = (formStock.trim().toIntOrNull() ?: 0).coerceAtLeast(0)
-        if (parsedPrice < 0.0) {
-            formError = "Price cannot be negative."
+        if (skuError != null || titleError != null || priceError != null || stockError != null) {
+            formError = "Please fix the highlighted fields."
             return
         }
         val token = vmState?.staffSession?.idToken
@@ -2114,9 +2133,12 @@ fun InventoryModule(
                         value = formSku,
                         onValueChange = {
                             formSku = it
+                            skuError = null
                             formError = null
                         },
                         label = { Text("SKU") },
+                        isError = skuError != null,
+                        supportingText = skuError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                         singleLine = true,
                         enabled = !isSaving,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
@@ -2130,9 +2152,12 @@ fun InventoryModule(
                         value = formTitle,
                         onValueChange = {
                             formTitle = it
+                            titleError = null
                             formError = null
                         },
                         label = { Text("Item Title") },
+                        isError = titleError != null,
+                        supportingText = titleError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                         singleLine = true,
                         enabled = !isSaving,
                         keyboardOptions = KeyboardOptions(
@@ -2156,9 +2181,12 @@ fun InventoryModule(
                             value = formPrice,
                             onValueChange = {
                                 formPrice = it
+                                priceError = null
                                 formError = null
                             },
                             label = { Text("Price (₹)") },
+                            isError = priceError != null,
+                            supportingText = priceError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                             singleLine = true,
                             enabled = !isSaving,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
@@ -2172,9 +2200,12 @@ fun InventoryModule(
                             value = formStock,
                             onValueChange = {
                                 formStock = it.filter { ch -> ch.isDigit() }
+                                stockError = null
                                 formError = null
                             },
                             label = { Text("Stock") },
+                            isError = stockError != null,
+                            supportingText = stockError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
                             singleLine = true,
                             enabled = !isSaving,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
@@ -2197,7 +2228,7 @@ fun InventoryModule(
             confirmButton = {
                 Button(
                     onClick = { saveItem() },
-                    enabled = !isSaving && formSku.isNotBlank() && formTitle.isNotBlank(),
+                    enabled = !isSaving,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SarthiColors.Navy,
                         contentColor = Color.White,
@@ -2238,8 +2269,9 @@ fun InventoryModule(
             confirmButton = {
                 Button(
                     onClick = {
+                        val deleteId = target.id.ifBlank { target.sku }
                         pendingDelete = null
-                        vm?.deleteCollectionRecord("inventory", target.id, target.title)
+                        vm?.deleteCollectionRecord("inventory", deleteId, target.title)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SarthiColors.DangerText,
