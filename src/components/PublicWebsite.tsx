@@ -807,15 +807,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3 text-sm text-slate-700">
                   <p className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-3.5 border border-slate-100">
                     <MapPin className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
-                    <span>{settings.schoolAddress || 'Sector 14 Institutional Area, Main Campus Road'}</span>
+                    <span>{settings.schoolAddress || 'Campus address updating shortly'}</span>
                   </p>
                   <p className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-3.5 border border-slate-100">
                     <Phone className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
-                    <span>{settings.schoolPhone || '+91 98201 00440 (Mon–Sat, 8:00 AM – 3:30 PM)'}</span>
+                    <span>{settings.schoolPhone || 'Contact school office'}</span>
                   </p>
                   <p className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-3.5 border border-slate-100">
                     <Mail className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
-                    <span>{settings.schoolEmail || 'admissions@successsarthi.edu.in'}</span>
+                    <span>{settings.schoolEmail || 'admissions@successsarathi.com'}</span>
                   </p>
                 </div>
               </div>

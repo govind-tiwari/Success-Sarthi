@@ -40,6 +40,7 @@ import {
 } from '@/lib/seedData';
 import type {
   AdmissionRecord,
+  NoticeRecord,
   ErpCollectionKey,
   PublicContentItem,
   SchoolClass,
@@ -96,6 +97,8 @@ function stripPrivateSettings(settings: SchoolSettings): Record<string, unknown>
     academicSession: settings.academicSession,
     heroBadgeText: settings.heroBadgeText,
     schoolAddress: settings.schoolAddress,
+    schoolPhone: settings.schoolPhone,
+    schoolEmail: settings.schoolEmail,
     schoolLogoUrl: settings.schoolLogoUrl,
     showTopperBanner: settings.showTopperBanner,
     featuredTopperStudentId: settings.featuredTopperStudentId,
@@ -470,7 +473,7 @@ export async function GET(request: Request) {
   }
 
   if (collection === 'public_overview') {
-    const [{ data: contentRows }, { data: studentRows }, { data: classRows }] = await Promise.all([
+    const [{ data: contentRows }, { data: studentRows }, { data: classRows }, { data: noticeRows }] = await Promise.all([
       supabase
         .from('school_content')
         .select('id, school_id, section, title, subtitle, category, media_url, storage_key, visible, sort_order, consent_verified, updated_at')
@@ -489,6 +492,12 @@ export async function GET(request: Request) {
         .select('id, data')
         .eq('school_id', schoolId)
         .eq('collection', 'classes'),
+      supabase
+        .from('erp_records')
+        .select('id, data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'notices')
+        .limit(30),
     ]);
     const items = (contentRows ?? []).map((row) => ({
       id: String(row.id),
@@ -509,15 +518,40 @@ export async function GET(request: Request) {
     const rawClasses = (classRows ?? [])
       .map((r) => ({ id: String(r.id), ...(r.data as Partial<SchoolClass> | null) }))
       .filter((c) => Boolean(c.name));
-    const publicClasses = (rawClasses.length > 0 ? rawClasses : INITIAL_CLASSES).map((c, idx) => ({
+    const publicClasses = rawClasses.map((c, idx) => ({
       id: String(c.id || `cls-${idx + 1}`),
       name: String(c.name || ''),
       section: String(c.section || ''),
+      monthlyFee: typeof c.monthlyFee === 'number' ? c.monthlyFee : 0,
     }));
+    const publicNotices: NoticeRecord[] = (noticeRows ?? [])
+      .map((r) => {
+        const d = (r.data as Record<string, unknown> | null) ?? {};
+        return { ...d, id: String(r.id) } as Record<string, unknown>;
+      })
+      .filter((n) => String(n.status || 'sent') === 'sent' && (String(n.audience || 'everyone') === 'everyone' || String(n.audience) === 'all'))
+      .map((n) => ({
+        id: String(n.id),
+        schoolId,
+        title: String(n.title || ''),
+        body: String(n.body || ''),
+        audience: 'everyone' as const,
+        targetValue: String(n.targetValue || 'Everyone'),
+        channel: (n.channel === 'whatsapp' || n.channel === 'both' ? n.channel : 'portal_push') as NoticeRecord['channel'],
+        templateName: String(n.templateName || 'general_notice'),
+        scheduledAt: String(n.scheduledAt || ''),
+        status: 'sent' as const,
+        recipientCount: Number(n.recipientCount ?? 0),
+        optInCount: Number(n.optInCount ?? 0),
+        senderName: String(n.senderName || settings.schoolName || 'School Office'),
+        senderRole: n.senderRole ? String(n.senderRole) : undefined,
+      }))
+      .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))
+      .slice(0, 12);
     const rawStudents = ((studentRows ?? []).map((r) => r.data) as StudentRecord[]);
     const rawToppers = settings.showTopperBanner === false
       ? { overall: null, byClass: [] }
-      : computeToppers(rawStudents.length > 0 ? rawStudents : INITIAL_STUDENTS, {
+      : computeToppers(rawStudents, {
           featuredTopperStudentId: settings.featuredTopperStudentId,
           publicOnly: true,
           sectionsEnabled: settings.sectionsEnabled !== false,
@@ -533,9 +567,10 @@ export async function GET(request: Request) {
         items: publicItems,
         gallery,
         classes: publicClasses,
+        notices: publicNotices,
         toppers,
-        studentCount: rawStudents.length > 0 ? rawStudents.length : INITIAL_STUDENTS.length,
-        classCount: (classRows?.length ?? 0) > 0 ? (classRows?.length ?? 0) : INITIAL_CLASSES.length,
+        studentCount: rawStudents.length,
+        classCount: rawClasses.length,
       },
       { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
     );

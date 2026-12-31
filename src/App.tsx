@@ -77,7 +77,8 @@ type LastPortalView = 'portal' | 'student_portal';
 export interface InitialPublicData {
   settings?: Partial<SchoolSettings>;
   items?: PublicContentItem[];
-  classes?: { id: string; name: string; section: string }[];
+  classes?: { id: string; name: string; section: string; monthlyFee?: number }[];
+  notices?: NoticeRecord[];
   toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
   studentCount?: number;
   classCount?: number;
@@ -240,18 +241,37 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
     return adapter.kind === 'local' ? INITIAL_CONTENT : [];
   });
-  const [classes, setClasses] = useState<SchoolClass[]>(INITIAL_CLASSES);
-  const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
-  const [staff, setStaff] = useState<StaffRecord[]>(INITIAL_STAFF);
-  const [admissions, setAdmissions] = useState<AdmissionRecord[]>(INITIAL_ADMISSIONS);
-  const [readers, setReaders] = useState<CardReaderDevice[]>(INITIAL_READERS);
-  const [attendanceEvents, setAttendanceEvents] = useState<AttendanceEvent[]>(INITIAL_ATTENDANCE);
-  const [inventory, setInventory] = useState<InventoryItem[]>(INITIAL_INVENTORY);
-  const [bills, setBills] = useState<FeeBill[]>(INITIAL_BILLS);
-  const [notices, setNotices] = useState<NoticeRecord[]>(INITIAL_NOTICES);
-  const [academics, setAcademics] = useState<AcademicItem[]>(INITIAL_ACADEMICS);
-  const [holidays, setHolidays] = useState<HolidayEvent[]>(INITIAL_HOLIDAYS);
-  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(INITIAL_AUDIT);
+  const [classes, setClasses] = useState<SchoolClass[]>(() => {
+    if (Array.isArray(initialPublicData?.classes)) {
+      return initialPublicData.classes.map((c) => ({
+        id: c.id,
+        schoolId: envConfig.schoolId,
+        name: c.name,
+        section: c.section,
+        capacity: null,
+        classTeacherId: '',
+        teacherName: '',
+        coTeachers: [],
+        monthlyFee: typeof (c as { monthlyFee?: number }).monthlyFee === 'number' ? (c as { monthlyFee?: number }).monthlyFee! : 0,
+        studentCount: 0,
+      }));
+    }
+    return adapter.kind === 'local' ? INITIAL_CLASSES : [];
+  });
+  const [students, setStudents] = useState<StudentRecord[]>(() => (adapter.kind === 'local' ? INITIAL_STUDENTS : []));
+  const [staff, setStaff] = useState<StaffRecord[]>(() => (adapter.kind === 'local' ? INITIAL_STAFF : []));
+  const [admissions, setAdmissions] = useState<AdmissionRecord[]>(() => (adapter.kind === 'local' ? INITIAL_ADMISSIONS : []));
+  const [readers, setReaders] = useState<CardReaderDevice[]>(() => (adapter.kind === 'local' ? INITIAL_READERS : []));
+  const [attendanceEvents, setAttendanceEvents] = useState<AttendanceEvent[]>(() => (adapter.kind === 'local' ? INITIAL_ATTENDANCE : []));
+  const [inventory, setInventory] = useState<InventoryItem[]>(() => (adapter.kind === 'local' ? INITIAL_INVENTORY : []));
+  const [bills, setBills] = useState<FeeBill[]>(() => (adapter.kind === 'local' ? INITIAL_BILLS : []));
+  const [notices, setNotices] = useState<NoticeRecord[]>(() => {
+    if (Array.isArray(initialPublicData?.notices)) return initialPublicData.notices;
+    return adapter.kind === 'local' ? INITIAL_NOTICES : [];
+  });
+  const [academics, setAcademics] = useState<AcademicItem[]>(() => (adapter.kind === 'local' ? INITIAL_ACADEMICS : []));
+  const [holidays, setHolidays] = useState<HolidayEvent[]>(() => (adapter.kind === 'local' ? INITIAL_HOLIDAYS : []));
+  const [auditLogs, setAuditLogs] = useState<AuditEntry[]>(() => (adapter.kind === 'local' ? INITIAL_AUDIT : []));
   const [users, setUsers] = useState<UserProfileRecord[]>([]);
   const [publicOverview, setPublicOverview] = useState<{
     toppers: { overall: PublicTopper | null; byClass: PublicTopper[] };
@@ -511,6 +531,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       const data = (await res.json()) as {
         settings?: SchoolSettings;
         items?: PublicContentItem[];
+        classes?: { id: string; name: string; section: string; monthlyFee?: number }[];
+        notices?: NoticeRecord[];
         toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
         studentCount?: number;
         classCount?: number;
@@ -518,6 +540,23 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       if (!data) return;
       if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
       if (Array.isArray(data.items)) setContent(data.items);
+      if (Array.isArray(data.classes)) {
+        setClasses(
+          data.classes.map((c) => ({
+            id: c.id,
+            schoolId: envConfig.schoolId,
+            name: c.name,
+            section: c.section,
+            capacity: null,
+            classTeacherId: '',
+            teacherName: '',
+            coTeachers: [],
+            monthlyFee: typeof c.monthlyFee === 'number' ? c.monthlyFee : 0,
+            studentCount: 0,
+          }))
+        );
+      }
+      if (Array.isArray(data.notices)) setNotices(data.notices);
       if (data.toppers) {
         setPublicOverview({
           toppers: data.toppers,
