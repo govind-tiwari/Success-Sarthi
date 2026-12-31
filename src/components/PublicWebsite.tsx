@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
-import { RollingNumberText, WordRevealText } from './ui/motion';
+import { LiquidHeartButton, MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { UnifiedFileUploader, type UploadedAsset } from './ui/UnifiedFileUploader';
@@ -186,6 +186,26 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [notes, setNotes] = useState('');
   const [uploadedDoc, setUploadedDoc] = useState<UploadedAsset | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [likedPhotos, setLikedPhotos] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem('ss_gallery_likes');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggleLikePhoto = (id: string) => {
+    setLikedPhotos((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        window.localStorage.setItem('ss_gallery_likes', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [publicOffers, setPublicOffers] = useState<FeeOffer[]>([]);
@@ -486,9 +506,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </div>
 
                   <div className="mt-8 flex flex-wrap items-center gap-5">
-                    <a
-                      href="#admissions"
-                      className="inline-flex items-center gap-2 rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0"
+                    <MagneticButton
+                      type="button"
+                      strength={5}
+                      onClick={() => {
+                        const el = document.getElementById('admissions');
+                        el?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-[#0F2942] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#1A3D5C] whitespace-nowrap shrink-0 cursor-pointer"
+                      innerClassName="inline-flex items-center gap-2"
                       style={
                         sec.accentColor && sec.backgroundTone === 'navy'
                           ? { backgroundColor: sec.accentColor, color: '#0F2942' }
@@ -497,7 +523,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     >
                       {sec.primaryCtaLabel || 'Apply for Admission'}
                       <ArrowRight className="h-4 w-4" />
-                    </a>
+                    </MagneticButton>
                     <button
                       type="button"
                       onClick={onOpenPortal}
@@ -715,7 +741,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
               <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
                 {gallery.map((photo) => (
                   <figure key={photo.id} className="group flex flex-col">
-                    <div className="aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                    <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
                       <SafeImage
                         src={photo.mediaUrl}
                         srcSet={getLocalResponsiveSrcSet(photo.mediaUrl)}
@@ -731,6 +757,15 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                         loading="lazy"
                         decoding="async"
                       />
+                      <div className="absolute right-2.5 top-2.5">
+                        <LiquidHeartButton
+                          liked={Boolean(likedPhotos[photo.id])}
+                          onChange={() => toggleLikePhoto(photo.id)}
+                          aria-label={likedPhotos[photo.id] ? `Unlike ${photo.title}` : `Like ${photo.title}`}
+                          className="h-9 w-9 rounded-full border border-white/60 bg-white/90 text-slate-700 shadow-sm hover:bg-white"
+                          iconSize={18}
+                        />
+                      </div>
                     </div>
                     <figcaption className="mt-3">
                       <p className={`text-xs ${tone.muted}`}>{photo.category}</p>
