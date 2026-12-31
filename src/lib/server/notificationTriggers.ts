@@ -923,3 +923,244 @@ export async function notifyErpCollectionMutation(
     }
   }
 }
+
+// =============================================================================
+// Billing & Fee Management Notification Triggers (additive)
+// =============================================================================
+
+export async function notifyMonthlyInvoiceGenerated(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    period: string;
+    createdCount: number;
+    totalPaise: number;
+    studentIds?: string[];
+    actorId?: string;
+    actorName?: string;
+  }
+): Promise<void> {
+  if (params.createdCount <= 0) return;
+  const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  if (!dir) return;
+
+  const totalRupees = Math.round(params.totalPaise / 100);
+  const recipients: NotificationRecipient[] = [
+    ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
+  ];
+
+  if (params.studentIds && params.studentIds.length > 0) {
+    for (const sid of params.studentIds) {
+      const stu = dir.students.find((s) => s.id === sid);
+      recipients.push({
+        recipientType: 'student',
+        recipientId: sid,
+        recipientRole: 'student',
+        displayName: stu?.name || sid,
+      });
+    }
+  }
+
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.monthly_invoice_generated',
+    entityId: `monthly:${params.period}`,
+    title: `Monthly Fee Invoices Generated (${params.period})`,
+    body: `${params.createdCount} invoice(s) generated for ${params.period} (Total: ₹${totalRupees.toLocaleString('en-IN')}).`,
+    recipients,
+    actorId: params.actorId || 'system:monthly-billing',
+    actorName: params.actorName || 'Monthly Billing',
+    actionRoute: 'fees',
+    data: {
+      period: params.period,
+      createdCount: params.createdCount,
+      totalPaise: params.totalPaise,
+    },
+  });
+}
+
+export async function notifyPaymentReminder(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    studentId: string;
+    studentName: string;
+    outstandingPaise: number;
+    periods: string[];
+    customMessage?: string;
+    actorId: string;
+    actorName: string;
+    dedupeBucket?: string;
+  }
+): Promise<{ sent: boolean }> {
+  const outstandingRupees = Math.round(params.outstandingPaise / 100);
+  const bucket = params.dedupeBucket || new Date().toISOString().slice(0, 10); // daily dedupe
+  const periodsLabel = params.periods.length > 0 ? params.periods.join(', ') : 'current dues';
+  const body =
+    params.customMessage?.trim() ||
+    `Fee reminder for ${params.studentName}: ₹${outstandingRupees.toLocaleString('en-IN')} pending for ${periodsLabel}. Please pay via the Student Portal.`;
+
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.payment_reminder',
+    entityId: `remind:${params.studentId}`,
+    bucket,
+    title: `Fee Payment Reminder — ₹${outstandingRupees.toLocaleString('en-IN')}`,
+    body,
+    recipients: [
+      {
+        recipientType: 'student',
+        recipientId: params.studentId,
+        recipientRole: 'student',
+        displayName: params.studentName,
+      },
+    ],
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'fees',
+    data: {
+      studentId: params.studentId,
+      outstandingPaise: params.outstandingPaise,
+    },
+  });
+
+  return { sent: true };
+}
+
+export async function notifyPaymentSubmitted(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    submissionId: string;
+    studentId: string;
+    studentName: string;
+    className: string;
+    submittedAmountPaise: number;
+    paymentMode: string;
+    referenceUtr?: string;
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  if (!dir) return;
+
+  const amountRupees = (params.submittedAmountPaise / 100).toLocaleString('en-IN');
+  const recipients = getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']);
+
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.payment_submitted',
+    entityId: params.submissionId,
+    title: `Payment Submitted: ${params.studentName}`,
+    body: `₹${amountRupees} via ${params.paymentMode.toUpperCase()}${params.referenceUtr ? ` (Ref: ${params.referenceUtr})` : ''} for ${params.className || 'Student'}. Pending verification.`,
+    recipients,
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'fees',
+    data: {
+      submissionId: params.submissionId,
+      studentId: params.studentId,
+      submittedAmountPaise: params.submittedAmountPaise,
+      paymentMode: params.paymentMode,
+    },
+  });
+}
+
+export async function notifyPaymentVerified(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    submissionId: string;
+    receiptId: string;
+    receiptNumber: string;
+    studentId: string;
+    studentName: string;
+    verifiedAmountPaise: number;
+    advanceCreditPaise: number;
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  const amountRupees = (params.verifiedAmountPaise / 100).toLocaleString('en-IN');
+  const recipient: NotificationRecipient = {
+    recipientType: 'student',
+    recipientId: params.studentId,
+    recipientRole: 'student',
+    displayName: params.studentName,
+  };
+
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.payment_verified',
+    entityId: params.submissionId,
+    title: `Payment Verified (${params.receiptNumber})`,
+    body: `Your payment of ₹${amountRupees} has been verified. Receipt ${params.receiptNumber} is ready to download.`,
+    recipients: [recipient],
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'fees',
+    data: {
+      submissionId: params.submissionId,
+      receiptId: params.receiptId,
+      receiptNumber: params.receiptNumber,
+      verifiedAmountPaise: params.verifiedAmountPaise,
+    },
+  });
+
+  if (params.advanceCreditPaise > 0) {
+    const advanceRupees = (params.advanceCreditPaise / 100).toLocaleString('en-IN');
+    await dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: 'billing.advance_received',
+      entityId: `${params.submissionId}:advance`,
+      title: `Advance Credit Added: ₹${advanceRupees}`,
+      body: `₹${advanceRupees} from receipt ${params.receiptNumber} has been credited as advance fee balance for future months.`,
+      recipients: [recipient],
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actionRoute: 'fees',
+      data: {
+        submissionId: params.submissionId,
+        receiptNumber: params.receiptNumber,
+        advanceCreditPaise: params.advanceCreditPaise,
+      },
+    });
+  }
+}
+
+export async function notifyPaymentRejected(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    submissionId: string;
+    studentId: string;
+    studentName: string;
+    reason: string;
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.payment_rejected',
+    entityId: params.submissionId,
+    title: 'Fee Payment Could Not Be Verified',
+    body: `Your submitted payment was rejected. Reason: ${params.reason}. Please review and resubmit with valid proof.`,
+    recipients: [
+      {
+        recipientType: 'student',
+        recipientId: params.studentId,
+        recipientRole: 'student',
+        displayName: params.studentName,
+      },
+    ],
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'fees',
+    data: {
+      submissionId: params.submissionId,
+      reason: params.reason.slice(0, 200),
+    },
+  });
+}

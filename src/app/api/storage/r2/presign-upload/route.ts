@@ -6,6 +6,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { resolveAppEnvironment } from '@/lib/config/environment';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
 
 const ALLOWED_FOLDERS = new Set([
   'banners',
@@ -18,11 +19,13 @@ const ALLOWED_FOLDERS = new Set([
   'certificates',
   'svg-studio',
   'homework',
+  'payment-proofs',
+  'payment-qr',
 ]);
 
 const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo', 'svg-studio']);
-const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions']);
-const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'receipts', 'certificates']);
+const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions', 'payment-qr']);
+const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'receipts', 'certificates', 'payment-proofs']);
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -41,6 +44,7 @@ const PUBLIC_ADMISSION_MIME_TYPES = new Set([
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_PUBLIC_ADMISSION_BYTES = 5 * 1024 * 1024;
+const MAX_PAYMENT_PROOF_BYTES = 5 * 1024 * 1024;
 const PUBLIC_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const PUBLIC_RATE_LIMIT_MAX = 15;
 const publicUploadHits = new Map<string, number[]>();
@@ -141,66 +145,100 @@ export async function POST(req: Request) {
 
     let safeSchool = sanitizeSegment(configuredSchool, 'success-sarthi', 40);
     let isOwnerOrSuper = false;
+    let studentProofSubfolder: string | null = null;
+    let isStudentProofUpload = false;
 
     if (!identity) {
-      if (requestedFolder !== 'admissions') {
+      if (requestedFolder === 'payment-proofs') {
+        const { supabase, errorResponse } = getServerSupabaseForUat();
+        if (errorResponse || !supabase) return errorResponse!;
+        const studentCtx = await resolveStudentAccessContext(supabase, req);
+        if (!studentCtx) {
+          return NextResponse.json(
+            { error: 'Authentication required to upload payment proof.' },
+            { status: 401 }
+          );
+        }
+        if (studentCtx.mustChangePassword) {
+          return NextResponse.json(
+            { error: 'Please change your default password before uploading payment proof.' },
+            { status: 403 }
+          );
+        }
+        safeSchool = sanitizeSegment(studentCtx.schoolId, configuredSchool, 40);
+        studentProofSubfolder = sanitizeSegment(studentCtx.studentId, 'student', 64);
+        isStudentProofUpload = true;
+      } else if (requestedFolder === 'admissions') {
+        const rateCheck = checkPublicRateLimit(getClientIp(req));
+        if (!rateCheck.allowed) {
+          return NextResponse.json(
+            { error: 'Too many upload requests from this IP. Please try again later.' },
+            {
+              status: 429,
+              headers: { 'Retry-After': String(rateCheck.retryAfterSec ?? 60) },
+            }
+          );
+        }
+      } else {
         return NextResponse.json({ error: 'Authentication required to upload files.' }, { status: 401 });
-      }
-      const rateCheck = checkPublicRateLimit(getClientIp(req));
-      if (!rateCheck.allowed) {
-        return NextResponse.json(
-          { error: 'Too many upload requests from this IP. Please try again later.' },
-          {
-            status: 429,
-            headers: { 'Retry-After': String(rateCheck.retryAfterSec ?? 60) },
-          }
-        );
       }
     } else {
       const { supabase, errorResponse } = getServerSupabaseForUat();
       if (errorResponse || !supabase) return errorResponse!;
 
-      const targetSchool = sanitizeSegment(String(schoolId || configuredSchool), configuredSchool, 40);
-      const authCheck = await requireStaffOrAdmin(supabase, req, targetSchool);
-      if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
-
-      const user = authCheck.user;
-      const isSuper = isSuperAdminRole(user.role);
-      const normRole = normalizeRole(user.role);
-      isOwnerOrSuper = isSuper || normRole === 'owner';
-
-      if (!isSuper && user.impersonation?.schoolId && user.impersonation.schoolId !== targetSchool) {
-        return NextResponse.json({ error: 'Upload schoolId does not match your session scope.' }, { status: 403 });
+      // Support Super Admin impersonating a student uploading payment proof
+      if (requestedFolder === 'payment-proofs') {
+        const studentCtx = await resolveStudentAccessContext(supabase, req);
+        if (studentCtx) {
+          safeSchool = sanitizeSegment(studentCtx.schoolId, configuredSchool, 40);
+          studentProofSubfolder = sanitizeSegment(studentCtx.studentId, 'student', 64);
+          isStudentProofUpload = true;
+        }
       }
-      safeSchool = sanitizeSegment(
-        isSuper ? targetSchool : user.impersonation?.schoolId || targetSchool,
-        configuredSchool,
-        40
-      );
 
-      if (OWNER_ONLY_FOLDERS.has(requestedFolder)) {
-        if (!isOwnerOrSuper) {
-          return NextResponse.json(
-            { error: `Only Owner or Super Admin can upload to "${requestedFolder}".` },
-            { status: 403 }
-          );
+      if (!isStudentProofUpload) {
+        const targetSchool = sanitizeSegment(String(schoolId || configuredSchool), configuredSchool, 40);
+        const authCheck = await requireStaffOrAdmin(supabase, req, targetSchool);
+        if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+        const user = authCheck.user;
+        const isSuper = isSuperAdminRole(user.role);
+        const normRole = normalizeRole(user.role);
+        isOwnerOrSuper = isSuper || normRole === 'owner';
+
+        if (!isSuper && user.impersonation?.schoolId && user.impersonation.schoolId !== targetSchool) {
+          return NextResponse.json({ error: 'Upload schoolId does not match your session scope.' }, { status: 403 });
         }
-      } else if (STAFF_FOLDERS.has(requestedFolder)) {
-        if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff') {
-          return NextResponse.json(
-            { error: `Your role (${user.role}) cannot upload to "${requestedFolder}".` },
-            { status: 403 }
-          );
+        safeSchool = sanitizeSegment(
+          isSuper ? targetSchool : user.impersonation?.schoolId || targetSchool,
+          configuredSchool,
+          40
+        );
+
+        if (OWNER_ONLY_FOLDERS.has(requestedFolder)) {
+          if (!isOwnerOrSuper) {
+            return NextResponse.json(
+              { error: `Only Owner or Super Admin can upload to "${requestedFolder}".` },
+              { status: 403 }
+            );
+          }
+        } else if (STAFF_FOLDERS.has(requestedFolder) || requestedFolder === 'payment-proofs') {
+          if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff') {
+            return NextResponse.json(
+              { error: `Your role (${user.role}) cannot upload to "${requestedFolder}".` },
+              { status: 403 }
+            );
+          }
+        } else if (requestedFolder === 'homework') {
+          if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff' && normRole !== 'teacher') {
+            return NextResponse.json(
+              { error: `Your role (${user.role}) cannot upload to "homework".` },
+              { status: 403 }
+            );
+          }
+        } else {
+          return NextResponse.json({ error: 'Upload folder is not permitted.' }, { status: 403 });
         }
-      } else if (requestedFolder === 'homework') {
-        if (!isOwnerOrSuper && normRole !== 'executive' && normRole !== 'staff' && normRole !== 'teacher') {
-          return NextResponse.json(
-            { error: `Your role (${user.role}) cannot upload to "homework".` },
-            { status: 403 }
-          );
-        }
-      } else {
-        return NextResponse.json({ error: 'Upload folder is not permitted.' }, { status: 403 });
       }
     }
 
@@ -209,10 +247,14 @@ export async function POST(req: Request) {
     }
 
     const normalizedMime = contentType.trim().toLowerCase();
-    if (!identity) {
+    if (!identity || isStudentProofUpload) {
       if (!PUBLIC_ADMISSION_MIME_TYPES.has(normalizedMime)) {
         return NextResponse.json(
-          { error: `Unsupported file type for public admission upload: ${contentType}. Allowed: JPEG, PNG, WebP, PDF.` },
+          {
+            error: isStudentProofUpload
+              ? `Unsupported payment proof file type: ${contentType}. Allowed: JPEG, PNG, WebP, PDF.`
+              : `Unsupported file type for public admission upload: ${contentType}. Allowed: JPEG, PNG, WebP, PDF.`,
+          },
           { status: 400 }
         );
       }
@@ -228,10 +270,18 @@ export async function POST(req: Request) {
       );
     }
 
-    const maxBytes = identity ? MAX_UPLOAD_BYTES : MAX_PUBLIC_ADMISSION_BYTES;
+    const maxBytes = isStudentProofUpload
+      ? MAX_PAYMENT_PROOF_BYTES
+      : identity
+        ? MAX_UPLOAD_BYTES
+        : MAX_PUBLIC_ADMISSION_BYTES;
     if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0 || fileSize > maxBytes) {
       return NextResponse.json(
-        { error: `fileSize must be between 1 byte and ${identity ? '15 MB' : '5 MB'}.` },
+        {
+          error: `fileSize must be between 1 byte and ${
+            isStudentProofUpload || !identity ? '5 MB' : '15 MB'
+          }.`,
+        },
         { status: 400 }
       );
     }
@@ -258,7 +308,10 @@ export async function POST(req: Request) {
 
     const safeFolder = requestedFolder;
     const safeFile = sanitizeSegment(path.basename(fileName), 'asset', 80);
-    const key = `${safeSchool}/${safeFolder}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
+    const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
+    const key = studentProofSubfolder
+      ? `${safeSchool}/payment-proofs/${studentProofSubfolder}/${uniqueFileName}`
+      : `${safeSchool}/${safeFolder}/${uniqueFileName}`;
     const cacheControl = PRIVATE_CACHE_FOLDERS.has(safeFolder)
       ? 'private, max-age=0, no-store'
       : 'public, max-age=31536000, immutable';

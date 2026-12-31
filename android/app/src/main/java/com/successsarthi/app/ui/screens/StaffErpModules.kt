@@ -51,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
@@ -313,6 +314,9 @@ fun BillingModule(
     onCreateBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val vm = rememberSarthiViewModel()
+    val vmState = vm?.uiState?.collectAsState()?.value
+    var billingSubTab by remember { mutableIntStateOf(0) }
     var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
     var amountText by remember { mutableStateOf("") }
@@ -335,6 +339,44 @@ fun BillingModule(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val tabs = listOf(
+                0 to "Counter",
+                1 to "Verifications",
+                2 to "Student Ledger",
+                3 to "Offers",
+                4 to "QR & Monthly Run",
+            )
+            items(tabs, key = { it.first }) { (idx, label) ->
+                FilterChip(
+                    selected = billingSubTab == idx,
+                    onClick = { billingSubTab = idx },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SarthiColors.Navy,
+                        selectedLabelColor = Color.White,
+                    ),
+                )
+            }
+        }
+
+        if (billingSubTab == 1 && vmState != null) {
+            AdminVerificationQueueTab(state = vmState, canWrite = canWrite, vm = vm)
+            return@Column
+        }
+        if (billingSubTab == 2 && vmState != null) {
+            AdminStudentFeeOverviewTab(snapshot = snapshot, state = vmState, vm = vm)
+            return@Column
+        }
+        if (billingSubTab == 3 && vmState != null) {
+            AdminOffersManagerTab(state = vmState, canWrite = canWrite, vm = vm)
+            return@Column
+        }
+        if (billingSubTab == 4 && vmState != null) {
+            AdminQrAndMonthlyRunTab(state = vmState, canWrite = canWrite, vm = vm)
+            return@Column
+        }
+
         if (canWrite && selectedStudent != null) {
             Surface(
                 color = SarthiColors.SurfaceWhite,

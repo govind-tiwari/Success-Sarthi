@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Phone
@@ -195,6 +196,9 @@ fun PublicHomeScreen(
 
     var applicantName by remember { mutableStateOf("") }
     var targetClass by remember(admissionClasses) { mutableStateOf(admissionClasses.firstOrNull() ?: "Grade 5") }
+    LaunchedEffect(targetClass) {
+        vm?.loadPublicFeeOffers(targetClass)
+    }
     var guardianName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -656,6 +660,55 @@ fun PublicHomeScreen(
                                                                 selectedLabelColor = Color.White,
                                                             ),
                                                         )
+                                                    }
+                                                }
+                                                if (state.publicFeeOffers.isNotEmpty()) {
+                                                    Surface(
+                                                        color = SarthiColors.GoldSoft,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        border = BorderStroke(1.dp, SarthiColors.Gold.copy(alpha = 0.45f)),
+                                                        modifier = Modifier.padding(top = 4.dp),
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Outlined.LocalOffer,
+                                                                    contentDescription = null,
+                                                                    tint = SarthiColors.GoldDark,
+                                                                    modifier = Modifier.size(16.dp),
+                                                                )
+                                                                Text(
+                                                                    "Fee Offers for $targetClass",
+                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                    color = SarthiColors.Navy,
+                                                                )
+                                                            }
+                                                            state.publicFeeOffers.forEach { offer ->
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Text(
+                                                                        offer.title,
+                                                                        style = MaterialTheme.typography.bodySmall,
+                                                                        color = SarthiColors.Ink,
+                                                                        modifier = Modifier.weight(1f),
+                                                                    )
+                                                                    StatusPill(
+                                                                        FeeOfferBadgeText(offer),
+                                                                        SarthiColors.SurfaceWhite,
+                                                                        SarthiColors.GoldDark,
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

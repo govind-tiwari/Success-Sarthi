@@ -1,0 +1,2667 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  Calendar,
+  CheckCircle2,
+  CreditCard,
+  Edit3,
+  Eye,
+  FileText,
+  Globe,
+  Loader2,
+  Lock,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Search,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Tag,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { auth } from '../../lib/firebase';
+import {
+  formatPaiseInr,
+  paiseToRupees,
+  rupeesToPaise,
+} from '../../lib/fees/engine';
+import { formatClassLabel } from '../../lib/erpHelpers';
+import { getPresignedDownloadUrl } from '../../lib/storage/r2';
+import { ModalDialog } from '../ui/ModalDialog';
+import { UnifiedFileUploader, type UploadedAsset, type UploadFolder } from '../ui/UnifiedFileUploader';
+import type {
+  BillingSettings,
+  FeeInvoice,
+  FeeLedgerEntry,
+  FeeOffer,
+  FeeOfferScope,
+  FeeOfferType,
+  FeePaymentSubmission,
+  FeePaymentSubmissionStatus,
+  FeeReceipt,
+  SchoolClass,
+  StudentFeeEnrollment,
+  StudentFinancialSummary,
+  StudentRecord,
+} from '../../types/erp';
+
+export type FeeSubTabKey =
+  | 'counter'
+  | 'student_overview'
+  | 'verifications'
+  | 'offers'
+  | 'settings';
+
+interface FeeSubTabBarProps {
+  activeTab: FeeSubTabKey;
+  onTabChange: (tab: FeeSubTabKey) => void;
+  pendingCount?: number;
+}
+
+const FEE_SUB_TABS: { key: FeeSubTabKey; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { key: 'counter', label: 'Counter & Receipts', shortLabel: 'Counter', icon: FileText },
+  { key: 'student_overview', label: 'Student Billing Overview', shortLabel: 'Students', icon: Users },
+  { key: 'verifications', label: 'Pending Verifications', shortLabel: 'Verifications', icon: ShieldAlert },
+  { key: 'offers', label: 'Offers & Bundles', shortLabel: 'Offers', icon: Tag },
+  { key: 'settings', label: 'QR & Billing Settings', shortLabel: 'QR & Settings', icon: QrCode },
+];
+
+export const FeeSubTabBar: React.FC<FeeSubTabBarProps> = ({
+  activeTab,
+  onTabChange,
+  pendingCount = 0,
+}) => {
+  return (
+    <div
+      role="tablist"
+      aria-label="Fee management sections"
+      className="flex gap-1.5 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 p-1 no-print"
+    >
+      {FEE_SUB_TABS.map((tab) => {
+        const Icon = tab.icon;
+        const active = activeTab === tab.key;
+        return (
+          <button
+            key={tab.key}
+            role="tab"
+            type="button"
+            aria-selected={active}
+            onClick={() => onTabChange(tab.key)}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 cursor-pointer whitespace-nowrap ${
+              active
+                ? 'bg-[#0F2942] text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white/70 hover:text-[#0F2942]'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{tab.label}</span>
+            <span className="sm:hidden">{tab.shortLabel}</span>
+            {tab.key === 'verifications' && pendingCount > 0 && (
+              <span
+                className={`ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  active ? 'bg-amber-400 text-[#0F2942]' : 'bg-amber-100 text-amber-800 border border-amber-300'
+                }`}
+              >
+                {pendingCount}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const token = await auth.currentUser?.getIdToken?.();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Proceed gracefully if token isn't available in current session mode
+  }
+  return headers;
+}
+
+async function feeApiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      ...headers,
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const errMsg =
+      typeof data === 'object' && data && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : `Request failed (HTTP ${res.status})`;
+    throw new Error(errMsg);
+  }
+  return data as T;
+}
+
+// Defensive normalizers for both erp.ts and API contract shapes
+function normalizeSubmission(raw: Record<string, unknown>): FeePaymentSubmission {
+  const submittedAmount = Number(raw.submittedAmountPaise ?? raw.claimedAmountPaise ?? 0);
+  const selectedPeriods = Array.isArray(raw.selectedPeriods)
+    ? (raw.selectedPeriods as string[])
+    : Array.isArray(raw.billingPeriods)
+      ? (raw.billingPeriods as string[])
+      : [];
+  const selectedInvoiceIds = Array.isArray(raw.selectedInvoiceIds)
+    ? (raw.selectedInvoiceIds as string[])
+    : [];
+  return {
+    id: String(raw.id ?? ''),
+    schoolId: String(raw.schoolId ?? ''),
+    studentId: String(raw.studentId ?? ''),
+    studentName: raw.studentName ? String(raw.studentName) : undefined,
+    className: raw.className ? String(raw.className) : undefined,
+    idempotencyKey: String(raw.idempotencyKey ?? ''),
+    selectedInvoiceIds,
+    selectedPeriods,
+    offerId: raw.offerId ? String(raw.offerId) : null,
+    quotedBasePaise: Number(raw.quotedBasePaise ?? submittedAmount),
+    quotedDiscountPaise: Number(raw.quotedDiscountPaise ?? 0),
+    submittedAmountPaise: submittedAmount,
+    verifiedAmountPaise:
+      raw.verifiedAmountPaise !== null && raw.verifiedAmountPaise !== undefined
+        ? Number(raw.verifiedAmountPaise)
+        : null,
+    paymentMode: (raw.paymentMode as FeePaymentSubmission['paymentMode']) || 'upi',
+    referenceUtr: raw.referenceUtr
+      ? String(raw.referenceUtr)
+      : raw.utrRef
+        ? String(raw.utrRef)
+        : undefined,
+    proofUrl: raw.proofUrl ? String(raw.proofUrl) : undefined,
+    proofR2Key: raw.proofR2Key
+      ? String(raw.proofR2Key)
+      : raw.proofStorageKey
+        ? String(raw.proofStorageKey)
+        : undefined,
+    notes: raw.notes
+      ? String(raw.notes)
+      : raw.remarks
+        ? String(raw.remarks)
+        : undefined,
+    status: (raw.status as FeePaymentSubmissionStatus) || 'pending_verification',
+    rejectionReason: raw.rejectionReason ? String(raw.rejectionReason) : null,
+    verifiedById: raw.verifiedById ? String(raw.verifiedById) : null,
+    verifiedByName: raw.verifiedByName ? String(raw.verifiedByName) : null,
+    verifiedAt: raw.verifiedAt ? String(raw.verifiedAt) : null,
+    submittedById: raw.submittedById ? String(raw.submittedById) : null,
+    submittedByName: raw.submittedByName ? String(raw.submittedByName) : null,
+    submittedAt: String(raw.submittedAt ?? raw.paymentDate ?? raw.createdAt ?? new Date().toISOString()),
+    updatedAt: String(raw.updatedAt ?? raw.submittedAt ?? new Date().toISOString()),
+  };
+}
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatDateOnly(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function currentYearMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const styles: Record<string, string> = {
+    paid: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    verified: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    active: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    pending_verification: 'bg-amber-50 text-amber-800 border-amber-200',
+    partial: 'bg-sky-50 text-sky-800 border-sky-200',
+    unpaid: 'bg-rose-50 text-rose-800 border-rose-200',
+    rejected: 'bg-rose-50 text-rose-800 border-rose-200',
+    void: 'bg-slate-100 text-slate-600 border-slate-200',
+    advance: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    advance_credit: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    advance_applied: 'bg-slate-100 text-slate-700 border-slate-200',
+    paused: 'bg-amber-50 text-amber-800 border-amber-200',
+    withdrawn: 'bg-slate-100 text-slate-600 border-slate-200',
+  };
+  const labels: Record<string, string> = {
+    pending_verification: 'Pending Verification',
+    advance_credit: 'Advance Credit',
+    advance_applied: 'Advance Applied',
+    payment_verified: 'Payment Verified',
+    invoice_charge: 'Invoice Charge',
+    discount_applied: 'Discount',
+    late_fee: 'Late Fee',
+  };
+  const label = labels[status] || status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  const cls = styles[status] || 'bg-slate-100 text-slate-700 border-slate-200';
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${cls}`}>
+      {label}
+    </span>
+  );
+}
+
+interface FeedbackBanner {
+  tone: 'ok' | 'err' | 'info';
+  text: string;
+}
+
+const FeedbackAlert: React.FC<{ feedback: FeedbackBanner | null; onDismiss?: () => void }> = ({
+  feedback,
+  onDismiss,
+}) => {
+  if (!feedback) return null;
+  const cls =
+    feedback.tone === 'err'
+      ? 'border-rose-200 bg-rose-50 text-rose-900'
+      : feedback.tone === 'ok'
+        ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+        : 'border-sky-200 bg-sky-50 text-sky-900';
+  return (
+    <div
+      role={feedback.tone === 'err' ? 'alert' : 'status'}
+      aria-live="polite"
+      className={`flex items-start justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${cls}`}
+    >
+      <div className="flex items-start gap-2">
+        {feedback.tone === 'err' ? (
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        )}
+        <span>{feedback.text}</span>
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss message"
+          className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+};
+
+// =============================================================================
+// 1. Student Billing Overview Tab
+// =============================================================================
+
+interface StudentOverviewResponse {
+  student?: Partial<StudentRecord>;
+  enrollment?: StudentFeeEnrollment | null;
+  summary?: StudentFinancialSummary;
+  invoices?: FeeInvoice[];
+  submissions?: Record<string, unknown>[];
+  ledger?: FeeLedgerEntry[];
+  receipts?: FeeReceipt[];
+  offers?: FeeOffer[];
+}
+
+type HistoryFilter = 'all' | 'paid' | 'unpaid' | 'pending_verification' | 'rejected' | 'partial' | 'advance';
+
+const StudentBillingOverviewTab: React.FC<{
+  schoolId: string;
+  students: StudentRecord[];
+  sectionsEnabled: boolean;
+  onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
+}> = ({ schoolId, students, sectionsEnabled, onAddAudit }) => {
+  const [search, setSearch] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState(students[0]?.id || '');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<StudentOverviewResponse | null>(null);
+  const [statusFilter, setStatusFilter] = useState<HistoryFilter>('all');
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  // Receipt viewer modal
+  const [activeReceipt, setActiveReceipt] = useState<FeeReceipt | null>(null);
+  const [loadingReceipt, setLoadingReceipt] = useState(false);
+
+  // Reminder modal
+  const [remindOpen, setRemindOpen] = useState(false);
+  const [remindPeriods, setRemindPeriods] = useState<string[]>([]);
+  const [remindMessage, setRemindMessage] = useState('');
+  const [sendingReminder, setSendingReminder] = useState(false);
+
+  const filteredStudents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.loginId.toLowerCase().includes(q) ||
+        s.className.toLowerCase().includes(q) ||
+        s.guardianName.toLowerCase().includes(q)
+    );
+  }, [students, search]);
+
+  const selectedStudent = useMemo(
+    () => students.find((s) => s.id === selectedStudentId) || null,
+    [students, selectedStudentId]
+  );
+
+  const loadOverview = useCallback(async (studentId: string) => {
+    if (!studentId) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await feeApiFetch<StudentOverviewResponse>(
+        `/api/fees/admin/students/${encodeURIComponent(studentId)}?schoolId=${encodeURIComponent(schoolId)}`
+      );
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load student billing overview.');
+      setData(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [schoolId]);
+
+  useEffect(() => {
+    if (selectedStudentId) {
+      void loadOverview(selectedStudentId);
+    }
+  }, [selectedStudentId, loadOverview]);
+
+  const submissions = useMemo(
+    () => (data?.submissions || []).map((s) => normalizeSubmission(s)),
+    [data?.submissions]
+  );
+  const invoices = data?.invoices || [];
+  const ledger = data?.ledger || [];
+  const receipts = data?.receipts || [];
+  const offers = data?.offers || [];
+  const summary: StudentFinancialSummary = data?.summary || {
+    totalGeneratedPaise: 0,
+    totalVerifiedPaise: 0,
+    outstandingPaise: 0,
+    pendingVerificationPaise: 0,
+    advanceBalancePaise: 0,
+  };
+
+  const unpaidInvoices = useMemo(
+    () => invoices.filter((inv) => inv.status === 'unpaid' || inv.status === 'partial'),
+    [invoices]
+  );
+
+  // Unified chronological history rows for filtering
+  const historyRows = useMemo(() => {
+    type Row = {
+      id: string;
+      date: string;
+      kind: 'Invoice' | 'Submission' | 'Ledger' | 'Receipt';
+      title: string;
+      subtitle: string;
+      amountPaise: number;
+      status: string;
+      receipt?: FeeReceipt;
+    };
+    const rows: Row[] = [];
+    for (const inv of invoices) {
+      rows.push({
+        id: `inv-${inv.id}`,
+        date: inv.dueDate || inv.createdAt,
+        kind: 'Invoice',
+        title: `Invoice · ${inv.billingPeriod}`,
+        subtitle: `Due ${formatDateOnly(inv.dueDate)} · Paid ${formatPaiseInr(inv.amountPaidPaise)}`,
+        amountPaise: inv.amountDuePaise,
+        status: inv.status,
+      });
+    }
+    for (const sub of submissions) {
+      rows.push({
+        id: `sub-${sub.id}`,
+        date: sub.submittedAt,
+        kind: 'Submission',
+        title: `Payment Submission (${sub.paymentMode.toUpperCase()})`,
+        subtitle: [
+          sub.selectedPeriods.length ? `Months: ${sub.selectedPeriods.join(', ')}` : '',
+          sub.referenceUtr ? `Ref: ${sub.referenceUtr}` : '',
+          sub.rejectionReason ? `Reason: ${sub.rejectionReason}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ') || 'Submitted for verification',
+        amountPaise: sub.verifiedAmountPaise ?? sub.submittedAmountPaise,
+        status: sub.status,
+      });
+    }
+    for (const entry of ledger) {
+      rows.push({
+        id: `led-${entry.id}`,
+        date: entry.createdAt,
+        kind: 'Ledger',
+        title: entry.description || entry.entryType.replace(/_/g, ' '),
+        subtitle: `${entry.direction.toUpperCase()} · ${entry.entryType.replace(/_/g, ' ')}`,
+        amountPaise: entry.amountPaise,
+        status:
+          entry.entryType === 'advance_credit' || entry.entryType === 'advance_applied'
+            ? 'advance'
+            : entry.entryType === 'payment_verified'
+              ? 'paid'
+              : entry.entryType,
+      });
+    }
+    for (const rcp of receipts) {
+      rows.push({
+        id: `rcp-${rcp.id}`,
+        date: rcp.issuedAt,
+        kind: 'Receipt',
+        title: `Receipt ${rcp.receiptNumber}`,
+        subtitle: `${rcp.paymentMode.toUpperCase()}${rcp.referenceUtr ? ` · Ref: ${rcp.referenceUtr}` : ''}`,
+        amountPaise: rcp.amountPaise,
+        status: rcp.advanceCreditPaise > 0 ? 'advance' : 'paid',
+        receipt: rcp,
+      });
+    }
+    const filtered =
+      statusFilter === 'all'
+        ? rows
+        : rows.filter((r) => {
+            if (statusFilter === 'advance') {
+              return r.status === 'advance' || r.status === 'advance_credit' || r.status === 'advance_applied';
+            }
+            return r.status === statusFilter;
+          });
+    return filtered.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }, [invoices, submissions, ledger, receipts, statusFilter]);
+
+  const handleOpenReceipt = async (receipt: FeeReceipt) => {
+    setActiveReceipt(receipt);
+    setLoadingReceipt(true);
+    try {
+      const res = await feeApiFetch<{ receipt?: FeeReceipt }>(
+        `/api/fees/receipts/${encodeURIComponent(receipt.id)}?schoolId=${encodeURIComponent(schoolId)}`
+      );
+      if (res.receipt) setActiveReceipt(res.receipt);
+    } catch {
+      // Keep the overview receipt copy visible if refresh fails
+    } finally {
+      setLoadingReceipt(false);
+    }
+  };
+
+  const openReminderModal = () => {
+    setRemindPeriods(unpaidInvoices.map((i) => i.billingPeriod));
+    setRemindMessage('');
+    setRemindOpen(true);
+  };
+
+  const handleSendReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudentId || remindPeriods.length === 0 || sendingReminder) return;
+    setSendingReminder(true);
+    setFeedback(null);
+    try {
+      await feeApiFetch('/api/fees/admin/remind', {
+        method: 'POST',
+        body: JSON.stringify({
+          schoolId,
+          studentId: selectedStudentId,
+          billingPeriods: remindPeriods,
+          message: remindMessage.trim() || undefined,
+        }),
+      });
+      onAddAudit?.(
+        'SEND_FEE_REMINDER',
+        'student',
+        selectedStudent?.loginId || selectedStudentId,
+        `Sent fee reminder for ${remindPeriods.join(', ')}`
+      );
+      setFeedback({
+        tone: 'ok',
+        text: `Payment reminder queued for ${selectedStudent?.name || 'student'} (${remindPeriods.join(', ')}).`,
+      });
+      setRemindOpen(false);
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to send payment reminder.',
+      });
+    } finally {
+      setSendingReminder(false);
+    }
+  };
+
+  const monthlyFeePaise = data?.enrollment?.monthlyFeePaise ?? 0;
+  const studentDisplayName = selectedStudent?.name || data?.student?.name || 'Student';
+  const studentClassLabel = selectedStudent
+    ? formatClassLabel(selectedStudent.className, selectedStudent.section, sectionsEnabled)
+    : data?.enrollment?.className || '—';
+
+  return (
+    <div className="space-y-5">
+      {/* Selector & Quick Actions */}
+      <div className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex-1 min-w-[200px]">
+            <label htmlFor="fee-overview-search" className="block text-xs font-medium text-slate-700">
+              Filter Students
+            </label>
+            <div className="relative mt-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              <input
+                id="fee-overview-search"
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, ID, class, or parent..."
+                className="w-full rounded-md border border-slate-300 pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+          <div className="flex-[1.3] min-w-[220px]">
+            <label htmlFor="fee-overview-student" className="block text-xs font-medium text-slate-700">
+              Select Student
+            </label>
+            <select
+              id="fee-overview-student"
+              value={selectedStudentId}
+              onChange={(e) => setSelectedStudentId(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+            >
+              {filteredStudents.length === 0 && <option value="">No matching students</option>}
+              {filteredStudents.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.loginId}) · {formatClassLabel(s.className, s.section, sectionsEnabled)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadOverview(selectedStudentId)}
+              disabled={!selectedStudentId || loading}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={openReminderModal}
+              disabled={!selectedStudentId || loading}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+              Send Payment Reminder
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <FeedbackAlert feedback={feedback} onDismiss={() => setFeedback(null)} />
+
+      {!selectedStudentId ? (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+          Select a student to view their billing overview, invoices, offers, and receipts.
+        </div>
+      ) : loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white p-12 text-sm text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0F2942]" aria-hidden="true" />
+          Loading student billing summary...
+        </div>
+      ) : error ? (
+        <FeedbackAlert feedback={{ tone: 'err', text: error }} />
+      ) : (
+        <>
+          {/* Student Details Card */}
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-semibold text-[#0F2942]">{studentDisplayName}</h3>
+                  {selectedStudent?.loginId && (
+                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-700">
+                      {selectedStudent.loginId}
+                    </span>
+                  )}
+                  {data?.enrollment && <StatusBadge status={data.enrollment.status} />}
+                </div>
+                <p className="text-xs text-slate-600">
+                  Class: <strong className="text-slate-900">{studentClassLabel}</strong>
+                  {' · '}
+                  Parent: <strong className="text-slate-900">{selectedStudent?.guardianName || '—'}</strong>
+                  {selectedStudent?.guardianPhone ? ` (${selectedStudent.guardianPhone})` : ''}
+                </p>
+              </div>
+              {data?.enrollment ? (
+                <div className="flex flex-wrap gap-3 text-xs text-slate-600">
+                  <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
+                    <span className="text-slate-500">Enrolled:</span>{' '}
+                    <span className="font-mono font-medium text-slate-900">{data.enrollment.enrollmentDate}</span>
+                  </div>
+                  <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
+                    <span className="text-slate-500">Start Period:</span>{' '}
+                    <span className="font-mono font-medium text-slate-900">{data.enrollment.startPeriod}</span>
+                  </div>
+                </div>
+              ) : (
+                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                  No fee enrollment configured yet
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Monthly Fee</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[#0F2942]">
+                {formatPaiseInr(monthlyFeePaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Total Generated</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900">
+                {formatPaiseInr(summary.totalGeneratedPaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Total Verified</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-emerald-700">
+                {formatPaiseInr(summary.totalVerifiedPaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Outstanding</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-rose-700">
+                {formatPaiseInr(summary.outstandingPaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Advance Balance</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-indigo-700">
+                {formatPaiseInr(summary.advanceBalancePaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Pending Review</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-amber-700">
+                {formatPaiseInr(summary.pendingVerificationPaise)}
+              </p>
+            </div>
+          </div>
+
+          {/* Active Eligible Offers */}
+          {offers.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                <h4 className="text-xs font-semibold uppercase tracking-wide text-[#0F2942]">
+                  Active Eligible Offers ({offers.length})
+                </h4>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {offers.map((offer) => (
+                  <div
+                    key={offer.id}
+                    className="rounded-md border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#0F2942]">{offer.title}</span>
+                      <span className="font-mono text-[10px] rounded bg-white border border-slate-200 px-1.5 py-0.5">
+                        {offer.code}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {offer.offerType === 'fixed' && `Flat ${formatPaiseInr(offer.discountPaise)} off`}
+                      {offer.offerType === 'percentage' && `${(offer.discountBps / 100).toFixed(offer.discountBps % 100 === 0 ? 0 : 2)}% off`}
+                      {offer.offerType === 'bundle' && `${offer.bundleMonths}-month bundle @ ${formatPaiseInr(offer.bundleTotalPaise)}`}
+                      {offer.offerType === 'advance' &&
+                        (offer.discountBps > 0
+                          ? `Advance ${(offer.discountBps / 100).toFixed(offer.discountBps % 100 === 0 ? 0 : 2)}% off`
+                          : `Advance ${formatPaiseInr(offer.discountPaise)} off`)}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="rounded bg-white border border-slate-200 px-1.5 py-0.5 text-[10px] capitalize text-slate-700">
+                        {offer.scope}
+                      </span>
+                      {!offer.isPublic && (
+                        <span className="inline-flex items-center gap-1 rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-medium text-rose-800">
+                          <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                          Private
+                        </span>
+                      )}
+                      {offer.expiryDate && (
+                        <span className="text-[10px] text-slate-500">Valid till {offer.expiryDate}</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Chronological Ledger / Payment History */}
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+              <h4 className="text-sm font-semibold text-[#0F2942]">
+                Billing Ledger &amp; History ({historyRows.length})
+              </h4>
+              <div className="flex flex-wrap gap-1">
+                {(['all', 'paid', 'unpaid', 'pending_verification', 'rejected', 'partial', 'advance'] as const).map(
+                  (f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setStatusFilter(f)}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        statusFilter === f
+                          ? 'border-[#0F2942] bg-[#0F2942] text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {f === 'pending_verification'
+                        ? 'Pending Review'
+                        : f.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">Date</th>
+                    <th className="px-4 py-2.5 font-medium">Type</th>
+                    <th className="px-4 py-2.5 font-medium">Details</th>
+                    <th className="px-4 py-2.5 font-medium text-right">Amount</th>
+                    <th className="px-4 py-2.5 font-medium">Status</th>
+                    <th className="px-4 py-2.5 font-medium text-right">Receipt</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {historyRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50">
+                      <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        {formatDateOnly(row.date)}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-700 font-medium">{row.kind}</td>
+                      <td className="px-4 py-2.5">
+                        <p className="font-medium text-slate-900">{row.title}</p>
+                        <p className="text-[11px] text-slate-500">{row.subtitle}</p>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-900">
+                        {formatPaiseInr(row.amountPaise)}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <StatusBadge status={row.status} />
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        {row.receipt ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenReceipt(row.receipt!)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Printer className="h-3 w-3" aria-hidden="true" />
+                            View
+                          </button>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {historyRows.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
+                        No billing records match the selected status filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Printable Receipt Modal */}
+      <ModalDialog
+        open={Boolean(activeReceipt)}
+        onClose={() => setActiveReceipt(null)}
+        title="Official Fee Receipt"
+        showCloseButton
+        maxWidthClass="max-w-md"
+        headerActions={
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer no-print"
+          >
+            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+            Print
+          </button>
+        }
+      >
+        {activeReceipt && (
+          <div className="print-only-area space-y-4 text-xs">
+            {loadingReceipt && (
+              <p className="flex items-center gap-1.5 text-[11px] text-slate-500 no-print">
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Refreshing receipt...
+              </p>
+            )}
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <p className="font-display text-lg font-semibold text-[#0F2942]">Success Sarthi</p>
+                <p className="text-slate-500">Verified Fee Payment Receipt</p>
+              </div>
+              <div className="text-right font-mono">
+                <p className="font-semibold text-[#0F2942]">{activeReceipt.receiptNumber}</p>
+                <p className="text-slate-500">{formatDateOnly(activeReceipt.issuedAt)}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 rounded-md bg-slate-50 p-3 border border-slate-200">
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">Student</p>
+                <p className="font-semibold text-slate-900">{activeReceipt.studentName || studentDisplayName}</p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">Class</p>
+                <p className="font-semibold text-slate-900">{activeReceipt.className || studentClassLabel}</p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">Payment Mode</p>
+                <p className="font-mono uppercase text-slate-800">{activeReceipt.paymentMode}</p>
+              </div>
+              <div>
+                <p className="text-[10px] uppercase text-slate-500">UTR / Reference</p>
+                <p className="font-mono text-slate-800">{activeReceipt.referenceUtr || '—'}</p>
+              </div>
+            </div>
+            <div className="space-y-1.5 border-t border-slate-200 pt-3 font-mono tabular-nums">
+              <div className="flex justify-between text-slate-600">
+                <span>Discount Applied</span>
+                <span>−{formatPaiseInr(activeReceipt.discountPaise || 0)}</span>
+              </div>
+              {activeReceipt.advanceCreditPaise > 0 && (
+                <div className="flex justify-between text-indigo-700">
+                  <span>Advance Credit</span>
+                  <span>{formatPaiseInr(activeReceipt.advanceCreditPaise)}</span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-slate-200 pt-2 text-sm font-semibold text-[#0F2942]">
+                <span>Total Received</span>
+                <span>{formatPaiseInr(activeReceipt.amountPaise)}</span>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Verified by {activeReceipt.issuedByName || 'Administration'} · {formatDateTime(activeReceipt.issuedAt)}
+            </p>
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Send Reminder Modal */}
+      <ModalDialog
+        open={remindOpen}
+        onClose={() => setRemindOpen(false)}
+        title="Send Payment Reminder"
+        showCloseButton
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={(e) => void handleSendReminder(e)} className="space-y-4 text-xs">
+          <p className="text-slate-600">
+            Queue a payment reminder notification for <strong>{studentDisplayName}</strong>.
+          </p>
+          <div className="space-y-1.5">
+            <p className="font-medium text-slate-700">Select Billing Period(s)</p>
+            {unpaidInvoices.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {unpaidInvoices.map((inv) => {
+                  const checked = remindPeriods.includes(inv.billingPeriod);
+                  const remaining = Math.max(0, inv.amountDuePaise - inv.amountPaidPaise);
+                  return (
+                    <label
+                      key={inv.id}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 cursor-pointer ${
+                        checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          setRemindPeriods((prev) =>
+                            e.target.checked
+                              ? [...prev, inv.billingPeriod]
+                              : prev.filter((p) => p !== inv.billingPeriod)
+                          );
+                        }}
+                      />
+                      <span className="font-mono">{inv.billingPeriod}</span>
+                      <span className="text-slate-500">({formatPaiseInr(remaining)})</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <div>
+                <input
+                  type="text"
+                  value={remindPeriods.join(', ')}
+                  onChange={(e) =>
+                    setRemindPeriods(
+                      e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                    )
+                  }
+                  placeholder="e.g. 2026-04, 2026-05"
+                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">No unpaid invoices found. Enter period(s) manually if needed.</p>
+              </div>
+            )}
+          </div>
+          <div>
+            <label htmlFor="remind-message" className="block font-medium text-slate-700">
+              Optional Message
+            </label>
+            <textarea
+              id="remind-message"
+              rows={3}
+              value={remindMessage}
+              onChange={(e) => setRemindMessage(e.target.value)}
+              placeholder="Friendly reminder: please clear pending dues by the due date."
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setRemindOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={sendingReminder || remindPeriods.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+            >
+              {sendingReminder ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Send className="h-3.5 w-3.5" aria-hidden="true" />}
+              Send Reminder
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+    </div>
+  );
+};
+
+// =============================================================================
+// 2. Pending Verifications Tab
+// =============================================================================
+
+const PendingVerificationsTab: React.FC<{
+  schoolId: string;
+  students: StudentRecord[];
+  onPendingCountChange?: (count: number) => void;
+  onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
+}> = ({ schoolId, students, onPendingCountChange, onAddAudit }) => {
+  const [statusFilter, setStatusFilter] = useState<FeePaymentSubmissionStatus>('pending_verification');
+  const [submissions, setSubmissions] = useState<FeePaymentSubmission[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  // Proof screenshot preview modal
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewTitle, setPreviewTitle] = useState('');
+  const [loadingProofId, setLoadingProofId] = useState<string | null>(null);
+
+  // Verify modal
+  const [verifyTarget, setVerifyTarget] = useState<FeePaymentSubmission | null>(null);
+  const [verifyAmountRupees, setVerifyAmountRupees] = useState('');
+  const [verifying, setVerifying] = useState(false);
+
+  // Reject modal
+  const [rejectTarget, setRejectTarget] = useState<FeePaymentSubmission | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejecting, setRejecting] = useState(false);
+
+  const studentById = useMemo(() => {
+    const map = new Map<string, StudentRecord>();
+    for (const s of students) map.set(s.id, s);
+    return map;
+  }, [students]);
+
+  const loadSubmissions = useCallback(async (status: FeePaymentSubmissionStatus) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await feeApiFetch<{ submissions?: Record<string, unknown>[] }>(
+        `/api/fees/admin/submissions?schoolId=${encodeURIComponent(schoolId)}&status=${encodeURIComponent(status)}`
+      );
+      const list = (res.submissions || []).map((r) => normalizeSubmission(r));
+      setSubmissions(list);
+      if (status === 'pending_verification') {
+        onPendingCountChange?.(list.length);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load payment submissions.');
+      setSubmissions([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [schoolId, onPendingCountChange]);
+
+  useEffect(() => {
+    void loadSubmissions(statusFilter);
+  }, [statusFilter, loadSubmissions]);
+
+  const handlePreviewProof = async (sub: FeePaymentSubmission) => {
+    setLoadingProofId(sub.id);
+    setFeedback(null);
+    try {
+      let url = sub.proofUrl || '';
+      if (!url && sub.proofR2Key) {
+        const res = await getPresignedDownloadUrl(sub.proofR2Key);
+        url = res.downloadUrl;
+      }
+      if (!url) {
+        throw new Error('No proof screenshot attached to this submission.');
+      }
+      const stu = studentById.get(sub.studentId);
+      setPreviewTitle(`Payment Proof · ${sub.studentName || stu?.name || sub.studentId}`);
+      setPreviewUrl(url);
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to load payment proof screenshot.',
+      });
+    } finally {
+      setLoadingProofId(null);
+    }
+  };
+
+  const openVerifyModal = (sub: FeePaymentSubmission) => {
+    setVerifyTarget(sub);
+    setVerifyAmountRupees(String(paiseToRupees(sub.submittedAmountPaise)));
+  };
+
+  const handleVerifyConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyTarget || verifying) return;
+    const rupeesNum = Number(verifyAmountRupees);
+    if (!Number.isFinite(rupeesNum) || rupeesNum < 0) {
+      setFeedback({ tone: 'err', text: 'Enter a valid non-negative rupee amount.' });
+      return;
+    }
+    setVerifying(true);
+    setFeedback(null);
+    try {
+      const verifiedAmountPaise = rupeesToPaise(rupeesNum);
+      const res = await feeApiFetch<{ receiptNumber?: string; receipt?: { receiptNumber?: string } }>(
+        `/api/fees/admin/submissions/${encodeURIComponent(verifyTarget.id)}/verify`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ schoolId, verifiedAmountPaise }),
+        }
+      );
+      const receiptNo = res.receiptNumber || res.receipt?.receiptNumber;
+      onAddAudit?.(
+        'VERIFY_FEE_PAYMENT',
+        'fee_submission',
+        verifyTarget.id,
+        `Verified ${formatPaiseInr(verifiedAmountPaise)}${receiptNo ? ` · Receipt ${receiptNo}` : ''}`
+      );
+      setFeedback({
+        tone: 'ok',
+        text: `Payment verified (${formatPaiseInr(verifiedAmountPaise)})${receiptNo ? ` · Receipt ${receiptNo}` : ''}.`,
+      });
+      setVerifyTarget(null);
+      await loadSubmissions(statusFilter);
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to verify payment submission.',
+      });
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleRejectConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTarget || rejecting) return;
+    setRejecting(true);
+    setFeedback(null);
+    try {
+      await feeApiFetch(
+        `/api/fees/admin/submissions/${encodeURIComponent(rejectTarget.id)}/reject`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            schoolId,
+            reason: rejectReason.trim() || 'Rejected by school administration',
+          }),
+        }
+      );
+      onAddAudit?.(
+        'REJECT_FEE_PAYMENT',
+        'fee_submission',
+        rejectTarget.id,
+        rejectReason.trim() || 'Rejected by school administration'
+      );
+      setFeedback({
+        tone: 'info',
+        text: `Submission marked rejected. Student dues remain unchanged.`,
+      });
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadSubmissions(statusFilter);
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to reject payment submission.',
+      });
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            ['pending_verification', 'Pending Verification'],
+            ['verified', 'Verified'],
+            ['rejected', 'Rejected'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setStatusFilter(key)}
+              className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                statusFilter === key
+                  ? 'border-[#0F2942] bg-[#0F2942] text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadSubmissions(statusFilter)}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          Refresh
+        </button>
+      </div>
+
+      <FeedbackAlert feedback={feedback} onDismiss={() => setFeedback(null)} />
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white p-12 text-sm text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0F2942]" aria-hidden="true" />
+          Loading submissions...
+        </div>
+      ) : error ? (
+        <FeedbackAlert feedback={{ tone: 'err', text: error }} />
+      ) : submissions.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+          No {statusFilter.replace(/_/g, ' ')} payment submissions found.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {submissions.map((sub) => {
+            const stu = studentById.get(sub.studentId);
+            const hasProof = Boolean(sub.proofUrl || sub.proofR2Key);
+            return (
+              <div
+                key={sub.id}
+                className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-base font-semibold text-[#0F2942]">
+                        {sub.studentName || stu?.name || sub.studentId}
+                      </span>
+                      <StatusBadge status={sub.status} />
+                      <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] uppercase text-slate-700">
+                        {sub.paymentMode}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      Class: <strong>{sub.className || stu?.className || '—'}</strong>
+                      {' · '}
+                      Parent: <strong>{sub.submittedByName || stu?.guardianName || '—'}</strong>
+                      {stu?.guardianPhone ? ` (${stu.guardianPhone})` : ''}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-slate-500">Claimed Amount</p>
+                    <p className="font-mono text-lg font-semibold tabular-nums text-[#0F2942]">
+                      {formatPaiseInr(sub.submittedAmountPaise)}
+                    </p>
+                    {sub.status === 'verified' &&
+                      sub.verifiedAmountPaise !== null &&
+                      sub.verifiedAmountPaise !== undefined && (
+                        <p className="font-mono text-[11px] font-medium text-emerald-700">
+                          Verified: {formatPaiseInr(sub.verifiedAmountPaise)}
+                        </p>
+                      )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 rounded-md border border-slate-100 bg-slate-50 p-3 text-xs sm:grid-cols-4">
+                  <div>
+                    <p className="text-[10px] uppercase text-slate-500">Billing Months</p>
+                    <p className="font-mono font-medium text-slate-800">
+                      {sub.selectedPeriods.length > 0 ? sub.selectedPeriods.join(', ') : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-slate-500">UTR / Reference</p>
+                    <p className="font-mono font-medium text-slate-800">{sub.referenceUtr || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-slate-500">Submitted At</p>
+                    <p className="text-slate-800">{formatDateTime(sub.submittedAt)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase text-slate-500">Proof Screenshot</p>
+                    {hasProof ? (
+                      <button
+                        type="button"
+                        onClick={() => void handlePreviewProof(sub)}
+                        disabled={loadingProofId === sub.id}
+                        className="inline-flex items-center gap-1 font-medium text-[#0F2942] hover:underline cursor-pointer"
+                      >
+                        {loadingProofId === sub.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3 w-3" aria-hidden="true" />
+                        )}
+                        View Proof
+                      </button>
+                    ) : (
+                      <span className="text-slate-400">Not attached</span>
+                    )}
+                  </div>
+                </div>
+
+                {sub.notes && (
+                  <p className="text-xs text-slate-600">
+                    <span className="font-medium text-slate-700">Remarks:</span> {sub.notes}
+                  </p>
+                )}
+
+                {sub.status === 'rejected' && sub.rejectionReason && (
+                  <p className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                    <strong>Rejection reason:</strong> {sub.rejectionReason}
+                  </p>
+                )}
+
+                {sub.status === 'pending_verification' && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectTarget(sub);
+                        setRejectReason('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Reject Payment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openVerifyModal(sub)}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Verify &amp; Receive Payment
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Proof Preview Modal */}
+      <ModalDialog
+        open={Boolean(previewUrl)}
+        onClose={() => setPreviewUrl(null)}
+        title={previewTitle || 'Payment Proof'}
+        showCloseButton
+        maxWidthClass="max-w-2xl"
+      >
+        {previewUrl && (
+          <div className="space-y-3">
+            <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center max-h-[65vh]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewUrl}
+                alt="Payment proof screenshot"
+                className="max-h-[65vh] w-auto object-contain"
+              />
+            </div>
+            <div className="flex justify-end">
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-medium text-[#0F2942] hover:underline"
+              >
+                Open original in new tab →
+              </a>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Verify Modal */}
+      <ModalDialog
+        open={Boolean(verifyTarget)}
+        onClose={() => setVerifyTarget(null)}
+        title="Verify & Receive Payment"
+        showCloseButton
+        maxWidthClass="max-w-md"
+      >
+        {verifyTarget && (
+          <form onSubmit={(e) => void handleVerifyConfirm(e)} className="space-y-4 text-xs">
+            <p className="text-slate-600">
+              Confirm the amount actually received in the school bank/UPI account. This action is atomic and will generate an official receipt and allocate funds chronologically across selected invoices.
+            </p>
+            <div className="rounded-md bg-slate-50 border border-slate-200 p-3 space-y-1">
+              <p>
+                <span className="text-slate-500">Claimed Amount:</span>{' '}
+                <strong className="font-mono text-[#0F2942]">
+                  {formatPaiseInr(verifyTarget.submittedAmountPaise)}
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-500">UTR / Ref:</span>{' '}
+                <span className="font-mono">{verifyTarget.referenceUtr || '—'}</span>
+              </p>
+              <p>
+                <span className="text-slate-500">Billing Months:</span>{' '}
+                <span className="font-mono">{verifyTarget.selectedPeriods.join(', ') || '—'}</span>
+              </p>
+            </div>
+            <div>
+              <label htmlFor="verify-amount-rupees" className="block font-medium text-slate-700">
+                Verified Amount Received (₹)
+              </label>
+              <input
+                id="verify-amount-rupees"
+                type="number"
+                step="0.01"
+                min={0}
+                required
+                value={verifyAmountRupees}
+                onChange={(e) => setVerifyAmountRupees(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setVerifyTarget(null)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={verifying}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+              >
+                {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                Confirm &amp; Issue Receipt
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+
+      {/* Reject Modal */}
+      <ModalDialog
+        open={Boolean(rejectTarget)}
+        onClose={() => setRejectTarget(null)}
+        title="Reject Payment Submission"
+        showCloseButton
+        maxWidthClass="max-w-md"
+      >
+        {rejectTarget && (
+          <form onSubmit={(e) => void handleRejectConfirm(e)} className="space-y-4 text-xs">
+            <p className="text-slate-600">
+              Rejecting this submission keeps the student&apos;s dues outstanding and notifies the parent with the reason below.
+            </p>
+            <div>
+              <label htmlFor="reject-reason" className="block font-medium text-slate-700">
+                Rejection Reason
+              </label>
+              <textarea
+                id="reject-reason"
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g. UTR not found in bank statement, or screenshot amount mismatch"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={rejecting}
+                className="inline-flex items-center gap-1.5 rounded-md bg-rose-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
+              >
+                {rejecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <XCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+                Confirm Reject
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+    </div>
+  );
+};
+
+// =============================================================================
+// 3. Offers & Bundles Tab
+// =============================================================================
+
+interface OfferFormState {
+  id?: string;
+  code: string;
+  title: string;
+  description: string;
+  offerType: FeeOfferType;
+  scope: FeeOfferScope;
+  isPublic: boolean;
+  targetClassNames: string[];
+  targetStudentIds: string[];
+  discountRupees: string;
+  discountPercent: string;
+  bundleMonths: string;
+  bundleTotalRupees: string;
+  minMonths: string;
+  applicablePeriodsText: string;
+  startDate: string;
+  expiryDate: string;
+  maxRedemptions: string;
+  isActive: boolean;
+}
+
+function emptyOfferForm(): OfferFormState {
+  const start = todayIsoDate();
+  const endDate = new Date();
+  endDate.setMonth(endDate.getMonth() + 3);
+  return {
+    code: '',
+    title: '',
+    description: '',
+    offerType: 'fixed',
+    scope: 'global',
+    isPublic: true,
+    targetClassNames: [],
+    targetStudentIds: [],
+    discountRupees: '500',
+    discountPercent: '10',
+    bundleMonths: '3',
+    bundleTotalRupees: '5500',
+    minMonths: '1',
+    applicablePeriodsText: '',
+    startDate: start,
+    expiryDate: endDate.toISOString().slice(0, 10),
+    maxRedemptions: '',
+    isActive: true,
+  };
+}
+
+function offerToForm(o: FeeOffer): OfferFormState {
+  return {
+    id: o.id,
+    code: o.code,
+    title: o.title,
+    description: o.description || '',
+    offerType: o.offerType,
+    scope: o.scope,
+    isPublic: o.scope === 'student' ? false : o.isPublic,
+    targetClassNames: o.targetClassNames || [],
+    targetStudentIds: o.targetStudentIds || [],
+    discountRupees: String(paiseToRupees(o.discountPaise || 0)),
+    discountPercent: String((o.discountBps || 0) / 100),
+    bundleMonths: String(o.bundleMonths || 3),
+    bundleTotalRupees: String(paiseToRupees(o.bundleTotalPaise || 0)),
+    minMonths: String(o.minMonths || 1),
+    applicablePeriodsText: (o.applicablePeriods || []).join(', '),
+    startDate: o.startDate || todayIsoDate(),
+    expiryDate: o.expiryDate || todayIsoDate(),
+    maxRedemptions: o.maxRedemptions !== null && o.maxRedemptions !== undefined ? String(o.maxRedemptions) : '',
+    isActive: o.isActive,
+  };
+}
+
+const OffersAndBundlesTab: React.FC<{
+  schoolId: string;
+  students: StudentRecord[];
+  classes: SchoolClass[];
+  onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
+}> = ({ schoolId, students, classes, onAddAudit }) => {
+  const [offers, setOffers] = useState<FeeOffer[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [form, setForm] = useState<OfferFormState>(emptyOfferForm());
+  const [studentSearch, setStudentSearch] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const classOptions = useMemo(() => {
+    const names = new Set<string>();
+    for (const c of classes) {
+      if (c.name?.trim()) names.add(c.name.trim());
+    }
+    for (const s of students) {
+      if (s.className?.trim()) names.add(s.className.trim());
+    }
+    return Array.from(names).sort();
+  }, [classes, students]);
+
+  const filteredModalStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.loginId.toLowerCase().includes(q) ||
+        s.className.toLowerCase().includes(q)
+    );
+  }, [students, studentSearch]);
+
+  const loadOffers = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await feeApiFetch<{ offers?: FeeOffer[] }>(
+        `/api/fees/offers?schoolId=${encodeURIComponent(schoolId)}`
+      );
+      setOffers(res.offers || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load offers.');
+      setOffers([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [schoolId]);
+
+  useEffect(() => {
+    void loadOffers();
+  }, [loadOffers]);
+
+  const openCreate = () => {
+    setForm(emptyOfferForm());
+    setStudentSearch('');
+    setModalOpen(true);
+  };
+
+  const openEdit = (offer: FeeOffer) => {
+    setForm(offerToForm(offer));
+    setStudentSearch('');
+    setModalOpen(true);
+  };
+
+  const handleSaveOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.code.trim() || !form.title.trim() || saving) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const discountPaise =
+        form.offerType === 'fixed' || form.offerType === 'advance'
+          ? rupeesToPaise(Math.max(0, Number(form.discountRupees) || 0))
+          : 0;
+      const discountBps =
+        form.offerType === 'percentage' || form.offerType === 'advance'
+          ? Math.min(10000, Math.max(0, Math.round((Number(form.discountPercent) || 0) * 100)))
+          : 0;
+      const bundleMonths =
+        form.offerType === 'bundle' ? Math.max(1, Math.trunc(Number(form.bundleMonths) || 3)) : 0;
+      const bundleTotalPaise =
+        form.offerType === 'bundle'
+          ? rupeesToPaise(Math.max(0, Number(form.bundleTotalRupees) || 0))
+          : 0;
+      const minMonths = Math.max(1, Math.trunc(Number(form.minMonths) || 1));
+      const applicablePeriods = form.applicablePeriodsText
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const maxRedemptions = form.maxRedemptions.trim()
+        ? Math.max(1, Math.trunc(Number(form.maxRedemptions)))
+        : null;
+
+      const payload = {
+        ...(form.id ? { id: form.id } : {}),
+        schoolId,
+        code: form.code.trim().toUpperCase(),
+        title: form.title.trim(),
+        description: form.description.trim() || undefined,
+        offerType: form.offerType,
+        scope: form.scope,
+        isPublic: form.scope === 'student' ? false : form.isPublic,
+        targetClassNames: form.scope === 'class' ? form.targetClassNames : [],
+        targetStudentIds: form.scope === 'student' ? form.targetStudentIds : [],
+        discountPaise,
+        discountBps,
+        bundleMonths,
+        bundleTotalPaise,
+        applicablePeriods,
+        minMonths,
+        startDate: form.startDate,
+        expiryDate: form.expiryDate,
+        maxRedemptions,
+        isActive: form.isActive,
+      };
+
+      await feeApiFetch('/api/fees/offers', {
+        method: form.id ? 'PATCH' : 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      onAddAudit?.(
+        form.id ? 'UPDATE_FEE_OFFER' : 'CREATE_FEE_OFFER',
+        'fee_offer',
+        payload.code,
+        `${form.id ? 'Updated' : 'Created'} ${payload.offerType} offer (${payload.scope})`
+      );
+      setFeedback({
+        tone: 'ok',
+        text: `Offer ${payload.code} ${form.id ? 'updated' : 'created'}.`,
+      });
+      setModalOpen(false);
+      await loadOffers();
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save offer.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleActive = async (offer: FeeOffer) => {
+    setFeedback(null);
+    try {
+      await feeApiFetch('/api/fees/offers', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          id: offer.id,
+          schoolId,
+          isActive: !offer.isActive,
+        }),
+      });
+      setOffers((prev) =>
+        prev.map((o) => (o.id === offer.id ? { ...o, isActive: !o.isActive } : o))
+      );
+      onAddAudit?.(
+        'TOGGLE_FEE_OFFER',
+        'fee_offer',
+        offer.code,
+        `Set offer ${offer.isActive ? 'inactive' : 'active'}`
+      );
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to toggle offer status.',
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
+        <div>
+          <h3 className="text-sm font-semibold text-[#0F2942]">Offers, Discounts &amp; Bundle Packages</h3>
+          <p className="text-xs text-slate-500">
+            Configure global, class-specific, or private student-specific fee offers and multi-month bundles.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadOffers()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            Create Offer
+          </button>
+        </div>
+      </div>
+
+      <FeedbackAlert feedback={feedback} onDismiss={() => setFeedback(null)} />
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white p-12 text-sm text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0F2942]" aria-hidden="true" />
+          Loading offers...
+        </div>
+      ) : error ? (
+        <FeedbackAlert feedback={{ tone: 'err', text: error }} />
+      ) : offers.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
+          No offers or bundle packages created yet. Click <strong>Create Offer</strong> to add one.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {offers.map((offer) => (
+            <div
+              key={offer.id}
+              className={`rounded-lg border bg-white p-4 space-y-2.5 ${
+                offer.isActive ? 'border-slate-200' : 'border-slate-200 opacity-70'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-display text-sm font-semibold text-[#0F2942]">{offer.title}</span>
+                    <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                      {offer.code}
+                    </span>
+                  </div>
+                  {offer.description && <p className="text-xs text-slate-600">{offer.description}</p>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleActive(offer)}
+                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                    offer.isActive
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-300 bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {offer.isActive ? 'Active' : 'Inactive'}
+                </button>
+              </div>
+
+              <div className="rounded-md bg-slate-50 border border-slate-100 px-3 py-2 text-xs font-medium text-[#0F2942]">
+                {offer.offerType === 'fixed' && `Fixed Discount: ${formatPaiseInr(offer.discountPaise)}`}
+                {offer.offerType === 'percentage' &&
+                  `Percentage Discount: ${(offer.discountBps / 100).toFixed(offer.discountBps % 100 === 0 ? 0 : 2)}%`}
+                {offer.offerType === 'bundle' &&
+                  `Bundle Package: ${offer.bundleMonths} months for ${formatPaiseInr(offer.bundleTotalPaise)}`}
+                {offer.offerType === 'advance' &&
+                  `Advance Incentive: ${
+                    offer.discountBps > 0
+                      ? `${(offer.discountBps / 100).toFixed(offer.discountBps % 100 === 0 ? 0 : 2)}%`
+                      : formatPaiseInr(offer.discountPaise)
+                  }`}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium capitalize text-slate-700">
+                  Scope: {offer.scope}
+                </span>
+                {offer.scope === 'student' || !offer.isPublic ? (
+                  <span className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-medium text-rose-800">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Private, hidden from public website
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">
+                    <Globe className="h-3 w-3" aria-hidden="true" />
+                    Publicly visible
+                  </span>
+                )}
+              </div>
+
+              {offer.scope === 'class' && offer.targetClassNames.length > 0 && (
+                <p className="text-[11px] text-slate-600">
+                  <strong>Classes:</strong> {offer.targetClassNames.join(', ')}
+                </p>
+              )}
+              {offer.scope === 'student' && offer.targetStudentIds.length > 0 && (
+                <p className="text-[11px] text-slate-600">
+                  <strong>Targeted Students:</strong> {offer.targetStudentIds.length} student(s)
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-slate-500">
+                <span>
+                  <Calendar className="mr-1 inline h-3 w-3" aria-hidden="true" />
+                  {offer.startDate} → {offer.expiryDate}
+                  {' · '}
+                  Used: <strong className="font-mono text-slate-700">{offer.redemptionsCount}</strong>
+                  {offer.maxRedemptions !== null && ` / ${offer.maxRedemptions}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openEdit(offer)}
+                  className="inline-flex items-center gap-1 font-medium text-[#0F2942] hover:underline cursor-pointer"
+                >
+                  <Edit3 className="h-3 w-3" aria-hidden="true" />
+                  Edit
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Create / Edit Offer Modal */}
+      <ModalDialog
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={form.id ? 'Edit Offer / Bundle' : 'Create Offer / Bundle'}
+        showCloseButton
+        maxWidthClass="max-w-xl"
+      >
+        <form onSubmit={(e) => void handleSaveOffer(e)} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="offer-code" className="block font-medium text-slate-700">Offer Code *</label>
+              <input
+                id="offer-code"
+                required
+                value={form.code}
+                onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
+                placeholder="e.g. ANNUAL10 or BUNDLE3"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs uppercase"
+              />
+            </div>
+            <div>
+              <label htmlFor="offer-title" className="block font-medium text-slate-700">Title *</label>
+              <input
+                id="offer-title"
+                required
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                placeholder="e.g. 3-Month Advance Saver"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="offer-desc" className="block font-medium text-slate-700">Description</label>
+            <input
+              id="offer-desc"
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Optional short note shown to parents"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="offer-type" className="block font-medium text-slate-700">Offer Type</label>
+              <select
+                id="offer-type"
+                value={form.offerType}
+                onChange={(e) => setForm({ ...form, offerType: e.target.value as FeeOfferType })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="fixed">Fixed Discount (₹)</option>
+                <option value="percentage">Percentage Discount (%)</option>
+                <option value="bundle">Bundle Package (multi-month flat ₹)</option>
+                <option value="advance">Advance Payment Incentive</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="offer-scope" className="block font-medium text-slate-700">Scope</label>
+              <select
+                id="offer-scope"
+                value={form.scope}
+                onChange={(e) => {
+                  const nextScope = e.target.value as FeeOfferScope;
+                  setForm({
+                    ...form,
+                    scope: nextScope,
+                    isPublic: nextScope === 'student' ? false : form.isPublic,
+                  });
+                }}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="global">Global (All Students)</option>
+                <option value="class">Class-Specific (Multi-Class)</option>
+                <option value="student">Student-Specific (Private)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Type-specific value fields */}
+          <div className="grid grid-cols-1 gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3">
+            {(form.offerType === 'fixed' || form.offerType === 'advance') && (
+              <div>
+                <label htmlFor="offer-disc-rs" className="block font-medium text-slate-700">
+                  Discount (₹)
+                </label>
+                <input
+                  id="offer-disc-rs"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={form.discountRupees}
+                  onChange={(e) => setForm({ ...form, discountRupees: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+            )}
+            {(form.offerType === 'percentage' || form.offerType === 'advance') && (
+              <div>
+                <label htmlFor="offer-disc-pct" className="block font-medium text-slate-700">
+                  Discount (%)
+                </label>
+                <input
+                  id="offer-disc-pct"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.01"
+                  value={form.discountPercent}
+                  onChange={(e) => setForm({ ...form, discountPercent: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+            )}
+            {form.offerType === 'bundle' && (
+              <>
+                <div>
+                  <label htmlFor="offer-bundle-months" className="block font-medium text-slate-700">
+                    Bundle Months
+                  </label>
+                  <input
+                    id="offer-bundle-months"
+                    type="number"
+                    min={2}
+                    value={form.bundleMonths}
+                    onChange={(e) => setForm({ ...form, bundleMonths: e.target.value })}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="offer-bundle-total" className="block font-medium text-slate-700">
+                    Flat Bundle Total (₹)
+                  </label>
+                  <input
+                    id="offer-bundle-total"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={form.bundleTotalRupees}
+                    onChange={(e) => setForm({ ...form, bundleTotalRupees: e.target.value })}
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+              </>
+            )}
+            <div>
+              <label htmlFor="offer-min-months" className="block font-medium text-slate-700">
+                Min Months
+              </label>
+              <input
+                id="offer-min-months"
+                type="number"
+                min={1}
+                value={form.minMonths}
+                onChange={(e) => setForm({ ...form, minMonths: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {/* Scope-specific selectors */}
+          {form.scope === 'class' && (
+            <div className="space-y-1.5">
+              <p className="font-medium text-slate-700">Select Target Classes</p>
+              <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto rounded-md border border-slate-200 p-2">
+                {classOptions.map((cls) => {
+                  const checked = form.targetClassNames.includes(cls);
+                  return (
+                    <label
+                      key={cls}
+                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 cursor-pointer ${
+                        checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            targetClassNames: e.target.checked
+                              ? [...form.targetClassNames, cls]
+                              : form.targetClassNames.filter((c) => c !== cls),
+                          })
+                        }
+                      />
+                      {cls}
+                    </label>
+                  );
+                })}
+                {classOptions.length === 0 && (
+                  <span className="text-slate-400">No classes found.</span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {form.scope === 'student' && (
+            <div className="space-y-2 rounded-md border border-rose-200 bg-rose-50/50 p-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-800">
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                Private, hidden from public website — visible only to selected student(s) &amp; admin.
+              </div>
+              <input
+                type="text"
+                value={studentSearch}
+                onChange={(e) => setStudentSearch(e.target.value)}
+                placeholder="Search students to target..."
+                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <div className="max-h-36 overflow-y-auto space-y-1 rounded-md border border-slate-200 bg-white p-2">
+                {filteredModalStudents.map((s) => {
+                  const checked = form.targetStudentIds.includes(s.id);
+                  return (
+                    <label
+                      key={s.id}
+                      className="flex items-center gap-2 rounded px-2 py-1 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            targetStudentIds: e.target.checked
+                              ? [...form.targetStudentIds, s.id]
+                              : form.targetStudentIds.filter((id) => id !== s.id),
+                          })
+                        }
+                      />
+                      <span className="font-medium text-slate-900">{s.name}</span>
+                      <span className="font-mono text-[10px] text-slate-500">{s.loginId}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="offer-start" className="block font-medium text-slate-700">Start Date</label>
+              <input
+                id="offer-start"
+                type="date"
+                required
+                value={form.startDate}
+                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="offer-expiry" className="block font-medium text-slate-700">Expiry Date</label>
+              <input
+                id="offer-expiry"
+                type="date"
+                required
+                value={form.expiryDate}
+                onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="offer-max" className="block font-medium text-slate-700">Max Redemptions</label>
+              <input
+                id="offer-max"
+                type="number"
+                min={1}
+                value={form.maxRedemptions}
+                onChange={(e) => setForm({ ...form, maxRedemptions: e.target.value })}
+                placeholder="Unlimited"
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.isActive}
+                onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+              />
+              <span className="font-medium text-slate-800">Offer Active</span>
+            </label>
+            <label
+              className={`inline-flex items-center gap-2 ${
+                form.scope === 'student' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                disabled={form.scope === 'student'}
+                checked={form.scope === 'student' ? false : form.isPublic}
+                onChange={(e) => setForm({ ...form, isPublic: e.target.checked })}
+              />
+              <span className="font-medium text-slate-800">Show on Public Website</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              {form.id ? 'Save Changes' : 'Create Offer'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+    </div>
+  );
+};
+
+// =============================================================================
+// 4. QR & Billing Settings Tab
+// =============================================================================
+
+const QrAndBillingSettingsTab: React.FC<{
+  schoolId: string;
+  onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
+}> = ({ schoolId, onAddAudit }) => {
+  const [settings, setSettings] = useState<BillingSettings | null>(null);
+  const [lateFeeRupees, setLateFeeRupees] = useState('0');
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  // Monthly Billing Generator state
+  const [genPeriod, setGenPeriod] = useState(currentYearMonth());
+  const [runningGen, setRunningGen] = useState<'dry' | 'exec' | null>(null);
+  const [genResult, setGenResult] = useState<Record<string, unknown> | null>(null);
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await feeApiFetch<{ settings?: BillingSettings }>(
+        `/api/fees/settings?schoolId=${encodeURIComponent(schoolId)}`
+      );
+      if (res.settings) {
+        setSettings(res.settings);
+        setLateFeeRupees(String(paiseToRupees(res.settings.lateFeePaise || 0)));
+      } else {
+        setSettings({
+          schoolId,
+          currency: 'INR',
+          receiptPrefix: 'RCP',
+          receiptNextSeq: 1,
+          receiptPadding: 6,
+          dueDayOfMonth: 10,
+          lateFeePaise: 0,
+          autoGenerateMonthly: true,
+          publicOfferBannerEnabled: true,
+          updatedAt: new Date().toISOString(),
+        });
+        setLateFeeRupees('0');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load billing settings.');
+    } finally {
+      setLoading(false);
+    }
+  }, [schoolId]);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings || saving) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const payload: BillingSettings = {
+        ...settings,
+        schoolId,
+        dueDayOfMonth: Math.min(28, Math.max(1, Math.trunc(Number(settings.dueDayOfMonth) || 10))),
+        lateFeePaise: rupeesToPaise(Math.max(0, Number(lateFeeRupees) || 0)),
+        updatedAt: new Date().toISOString(),
+      };
+      const res = await feeApiFetch<{ settings?: BillingSettings }>('/api/fees/settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      if (res.settings) setSettings(res.settings);
+      onAddAudit?.(
+        'UPDATE_BILLING_SETTINGS',
+        'billing_settings',
+        schoolId,
+        `Updated UPI/QR & billing rules (due day ${payload.dueDayOfMonth})`
+      );
+      setFeedback({ tone: 'ok', text: 'QR & billing settings saved successfully.' });
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save billing settings.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRunMonthlyGenerator = async (dryRun: boolean) => {
+    if (!genPeriod.trim() || runningGen) return;
+    setRunningGen(dryRun ? 'dry' : 'exec');
+    setGenResult(null);
+    setFeedback(null);
+    try {
+      const res = await feeApiFetch<Record<string, unknown>>(
+        '/api/fees/admin/generate-monthly',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            schoolId,
+            period: genPeriod.trim(),
+            dryRun,
+          }),
+        }
+      );
+      setGenResult(res);
+      if (!dryRun) {
+        onAddAudit?.(
+          'GENERATE_MONTHLY_BILLING',
+          'billing',
+          genPeriod.trim(),
+          `Executed monthly billing run for ${genPeriod.trim()}`
+        );
+      }
+      setFeedback({
+        tone: 'ok',
+        text: dryRun
+          ? `Dry-run preview completed for ${genPeriod.trim()}.`
+          : `Monthly billing executed for ${genPeriod.trim()}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Monthly billing run failed.',
+      });
+    } finally {
+      setRunningGen(null);
+    }
+  };
+
+  const qrAssetValue: UploadedAsset | null = settings?.qrCodeUrl
+    ? {
+        key: 'payment-qr-current',
+        url: settings.qrCodeUrl,
+        name: 'School Payment QR',
+        contentType: 'image/png',
+        size: 1,
+      }
+    : null;
+
+  return (
+    <div className="space-y-5">
+      <FeedbackAlert feedback={feedback} onDismiss={() => setFeedback(null)} />
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white p-12 text-sm text-slate-600">
+          <Loader2 className="h-4 w-4 animate-spin text-[#0F2942]" aria-hidden="true" />
+          Loading billing settings...
+        </div>
+      ) : error && !settings ? (
+        <FeedbackAlert feedback={{ tone: 'err', text: error }} />
+      ) : settings ? (
+        <form onSubmit={(e) => void handleSaveSettings(e)} className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="lg:col-span-7 rounded-lg border border-slate-200 bg-white p-5 space-y-4 text-xs">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <CreditCard className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">UPI, Payee &amp; Billing Rules</h3>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="bs-upi-id" className="block font-medium text-slate-700">UPI ID</label>
+                <input
+                  id="bs-upi-id"
+                  value={settings.upiId || ''}
+                  onChange={(e) => setSettings({ ...settings, upiId: e.target.value })}
+                  placeholder="school@upi"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="bs-payee" className="block font-medium text-slate-700">Payee Display Name</label>
+                <input
+                  id="bs-payee"
+                  value={settings.upiPayeeName || ''}
+                  onChange={(e) => setSettings({ ...settings, upiPayeeName: e.target.value })}
+                  placeholder="Success Sarthi School Trust"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="bs-due-day" className="block font-medium text-slate-700">Due Day of Month (1–28)</label>
+                <input
+                  id="bs-due-day"
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={settings.dueDayOfMonth}
+                  onChange={(e) =>
+                    setSettings({ ...settings, dueDayOfMonth: Number(e.target.value) || 10 })
+                  }
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="bs-late-fee" className="block font-medium text-slate-700">Default Late Fee (₹)</label>
+                <input
+                  id="bs-late-fee"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={lateFeeRupees}
+                  onChange={(e) => setLateFeeRupees(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="bs-prefix" className="block font-medium text-slate-700">Receipt Prefix</label>
+                <input
+                  id="bs-prefix"
+                  value={settings.receiptPrefix || 'RCP'}
+                  onChange={(e) => setSettings({ ...settings, receiptPrefix: e.target.value })}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="bs-instructions" className="block font-medium text-slate-700">
+                Payment Instructions (shown to parents)
+              </label>
+              <textarea
+                id="bs-instructions"
+                rows={3}
+                value={settings.paymentInstructions || ''}
+                onChange={(e) => setSettings({ ...settings, paymentInstructions: e.target.value })}
+                placeholder="Scan QR or pay via UPI, then upload the payment screenshot and enter the 12-digit UTR number."
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-4">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.autoGenerateMonthly}
+                  onChange={(e) =>
+                    setSettings({ ...settings, autoGenerateMonthly: e.target.checked })
+                  }
+                />
+                <span className="font-medium text-slate-800">Auto-generate monthly invoices on the 1st</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.publicOfferBannerEnabled}
+                  onChange={(e) =>
+                    setSettings({ ...settings, publicOfferBannerEnabled: e.target.checked })
+                  }
+                />
+                <span className="font-medium text-slate-800">Show public offer banner on website</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end border-t border-slate-100 pt-3">
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+              >
+                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                Save QR &amp; Billing Settings
+              </button>
+            </div>
+          </div>
+
+          {/* QR Code Uploader Panel */}
+          <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+              <QrCode className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+              <h3 className="text-sm font-semibold text-[#0F2942]">School Payment QR Code</h3>
+            </div>
+            <UnifiedFileUploader
+              folder={'payment-qr' as UploadFolder}
+              schoolId={schoolId}
+              accept="image/jpeg,image/png,image/webp"
+              enableCrop={false}
+              label="Upload or Replace UPI QR Code"
+              hint="PNG, JPG, or WebP. Avoid cropping so QR modules remain scannable."
+              value={qrAssetValue}
+              onUploaded={(asset) => {
+                const single = Array.isArray(asset) ? asset[0] : asset;
+                if (single?.url) {
+                  setSettings((prev) => (prev ? { ...prev, qrCodeUrl: single.url } : prev));
+                  setFeedback({
+                    tone: 'info',
+                    text: 'QR image uploaded. Click "Save QR & Billing Settings" to publish it.',
+                  });
+                }
+              }}
+              onRemove={() => {
+                setSettings((prev) => (prev ? { ...prev, qrCodeUrl: '' } : prev));
+              }}
+            />
+            {settings.qrCodeUrl && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={settings.qrCodeUrl}
+                  alt="Configured school payment QR code"
+                  className="mx-auto max-h-48 w-auto rounded border border-white bg-white p-1 object-contain"
+                />
+                <p className="mt-2 text-[11px] text-slate-500">
+                  {settings.upiPayeeName || 'School Payee'} · {settings.upiId || 'No UPI ID set'}
+                </p>
+              </div>
+            )}
+          </div>
+        </form>
+      ) : null}
+
+      {/* Monthly Billing Generator */}
+      <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-semibold text-[#0F2942]">Monthly Billing Generator</h3>
+            <p className="text-xs text-slate-500">
+              Preview (dry run) or generate monthly full-month invoices idempotently for all active enrollments.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="gen-period" className="block text-xs font-medium text-slate-700">
+              Billing Period (YYYY-MM)
+            </label>
+            <input
+              id="gen-period"
+              type="month"
+              value={genPeriod}
+              onChange={(e) => setGenPeriod(e.target.value)}
+              className="mt-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleRunMonthlyGenerator(true)}
+            disabled={Boolean(runningGen) || !genPeriod}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {runningGen === 'dry' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            Dry-Run Preview
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleRunMonthlyGenerator(false)}
+            disabled={Boolean(runningGen) || !genPeriod}
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+          >
+            {runningGen === 'exec' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            Execute Monthly Billing
+          </button>
+        </div>
+
+        {genResult && (
+          <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs font-mono text-slate-800 space-y-1">
+            <pre className="whitespace-pre-wrap break-words text-[11px]">
+              {JSON.stringify(genResult, null, 2)}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// =============================================================================
+// Main Exported Container
+// =============================================================================
+
+export interface FeeManagementSubTabsProps {
+  schoolId: string;
+  students: StudentRecord[];
+  classes: SchoolClass[];
+  sectionsEnabled?: boolean;
+  activeTab: FeeSubTabKey;
+  onPendingCountChange?: (count: number) => void;
+  onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
+}
+
+export const FeeManagementSubTabs: React.FC<FeeManagementSubTabsProps> = ({
+  schoolId,
+  students,
+  classes,
+  sectionsEnabled = true,
+  activeTab,
+  onPendingCountChange,
+  onAddAudit,
+}) => {
+  if (activeTab === 'student_overview') {
+    return (
+      <StudentBillingOverviewTab
+        schoolId={schoolId}
+        students={students}
+        sectionsEnabled={sectionsEnabled}
+        onAddAudit={onAddAudit}
+      />
+    );
+  }
+  if (activeTab === 'verifications') {
+    return (
+      <PendingVerificationsTab
+        schoolId={schoolId}
+        students={students}
+        onPendingCountChange={onPendingCountChange}
+        onAddAudit={onAddAudit}
+      />
+    );
+  }
+  if (activeTab === 'offers') {
+    return (
+      <OffersAndBundlesTab
+        schoolId={schoolId}
+        students={students}
+        classes={classes}
+        onAddAudit={onAddAudit}
+      />
+    );
+  }
+  if (activeTab === 'settings') {
+    return <QrAndBillingSettingsTab schoolId={schoolId} onAddAudit={onAddAudit} />;
+  }
+  return null;
+};

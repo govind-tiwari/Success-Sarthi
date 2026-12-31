@@ -7,17 +7,30 @@ import com.successsarthi.app.attendance.ReaderMeResponse
 import com.successsarthi.app.attendance.VirtualCardResponse
 import com.successsarthi.app.config.AppEnvironmentConfig
 import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdminEnrollFeeRequest
+import com.successsarthi.app.data.model.AdminStudentFeeOverviewResponse
 import com.successsarthi.app.data.model.AdmissionSubmitRequest
 import com.successsarthi.app.data.model.AdmissionSubmitResult
 import com.successsarthi.app.data.model.AllocatedStudentIdResult
+import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeOfferDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
+import com.successsarthi.app.data.model.FeeQuoteDto
+import com.successsarthi.app.data.model.FeeQuoteRequest
+import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
+import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicOverviewResponse
 import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.SendFeeReminderRequest
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
+import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.SubmitMarksRequest
@@ -376,5 +389,100 @@ class ProductionAwsRepository(
             503,
             "AWS Amplify website rollback is pending AppSync wiring."
         )
+    }
+
+    override suspend fun loadBillingSettings(token: String?): BillingSettingsDto {
+        throw ApiException(503, "AWS Amplify fee billing settings endpoint is pending AppSync wiring.")
+    }
+
+    override suspend fun saveBillingSettings(idToken: String, settings: BillingSettingsDto): BillingSettingsDto {
+        throw ApiException(503, "AWS Amplify fee billing settings update is pending AppSync wiring.")
+    }
+
+    override suspend fun loadPublicFeeOffers(className: String?): List<FeeOfferDto> = emptyList()
+
+    override suspend fun loadFeeOffers(idToken: String): List<FeeOfferDto> {
+        throw ApiException(503, "AWS Amplify fee offers endpoint is pending AppSync wiring.")
+    }
+
+    override suspend fun createFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto {
+        throw ApiException(503, "AWS Amplify fee offer creation is pending AppSync wiring.")
+    }
+
+    override suspend fun updateFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto {
+        throw ApiException(503, "AWS Amplify fee offer update is pending AppSync wiring.")
+    }
+
+    override suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String?): FeeQuoteDto {
+        throw ApiException(503, "AWS Amplify fee quote endpoint is pending AppSync wiring.")
+    }
+
+    override suspend fun loadStudentFeeOverview(studentToken: String): StudentFeeOverviewResponse {
+        throw ApiException(503, "AWS Amplify student fee overview endpoint is pending AppSync wiring.")
+    }
+
+    override suspend fun submitFeePayment(
+        studentToken: String,
+        request: FeePaymentSubmissionRequest,
+    ): FeePaymentSubmissionDto {
+        throw ApiException(503, "AWS Amplify fee payment submission is pending AppSync wiring.")
+    }
+
+    override suspend fun loadAdminStudentFeeOverview(
+        idToken: String,
+        studentId: String,
+    ): AdminStudentFeeOverviewResponse {
+        throw ApiException(503, "AWS Amplify admin student fee overview is pending AppSync wiring.")
+    }
+
+    override suspend fun enrollStudentFee(
+        idToken: String,
+        request: AdminEnrollFeeRequest,
+    ) {
+        throw ApiException(503, "AWS Amplify student fee enrollment is pending AppSync wiring.")
+    }
+
+    override suspend fun generateMonthlyBilling(
+        idToken: String,
+        request: GenerateMonthlyBillingRequest,
+    ): GenerateMonthlyBillingResponse {
+        throw ApiException(503, "AWS Amplify monthly billing run is pending AppSync wiring.")
+    }
+
+    override suspend fun loadFeeSubmissions(
+        idToken: String,
+        status: String?,
+    ): List<FeePaymentSubmissionDto> {
+        throw ApiException(503, "AWS Amplify fee verification queue is pending AppSync wiring.")
+    }
+
+    override suspend fun verifyFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        verifiedAmountPaise: Long,
+    ): FeePaymentSubmissionDto {
+        throw ApiException(503, "AWS Amplify fee payment verification is pending AppSync wiring.")
+    }
+
+    override suspend fun rejectFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        reason: String,
+    ): FeePaymentSubmissionDto {
+        throw ApiException(503, "AWS Amplify fee payment rejection is pending AppSync wiring.")
+    }
+
+    override suspend fun sendFeeReminder(
+        idToken: String,
+        request: SendFeeReminderRequest,
+    ) {
+        throw ApiException(503, "AWS Amplify fee reminder dispatch is pending AppSync wiring.")
+    }
+
+    override suspend fun loadFeeReceipt(
+        bearerToken: String,
+        receiptId: String,
+    ): FeeReceiptDto {
+        throw ApiException(503, "AWS Amplify fee receipt endpoint is pending AppSync wiring.")
     }
 }

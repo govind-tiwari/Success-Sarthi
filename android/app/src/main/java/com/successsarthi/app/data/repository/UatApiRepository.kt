@@ -7,17 +7,37 @@ import com.successsarthi.app.attendance.ReaderMeResponse
 import com.successsarthi.app.attendance.VirtualCardResponse
 import com.successsarthi.app.config.AppEnvironmentConfig
 import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdminEnrollFeeRequest
+import com.successsarthi.app.data.model.AdminStudentFeeOverviewResponse
 import com.successsarthi.app.data.model.AdmissionSubmitRequest
 import com.successsarthi.app.data.model.AdmissionSubmitResult
 import com.successsarthi.app.data.model.AllocatedStudentIdResult
+import com.successsarthi.app.data.model.BillingSettingsDto
+import com.successsarthi.app.data.model.BillingSettingsEnvelope
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeOfferDto
+import com.successsarthi.app.data.model.FeeOfferEnvelope
+import com.successsarthi.app.data.model.FeeOffersEnvelope
+import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
+import com.successsarthi.app.data.model.FeeQuoteDto
+import com.successsarthi.app.data.model.FeeQuoteEnvelope
+import com.successsarthi.app.data.model.FeeQuoteRequest
+import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.FeeReceiptEnvelope
+import com.successsarthi.app.data.model.FeeSubmissionEnvelope
+import com.successsarthi.app.data.model.FeeSubmissionsEnvelope
+import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
+import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicOverviewResponse
 import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.SendFeeReminderRequest
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
+import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.SubmitMarksRequest
@@ -427,5 +447,196 @@ class UatApiRepository(
         }.toString()
         val raw = api.post("/api/uat/erp", payload, bearerToken = token)
         return api.json.decodeFromString(WebsitePublishResponse.serializer(), raw)
+    }
+
+    override suspend fun loadBillingSettings(token: String?): BillingSettingsDto {
+        val raw = api.get("/api/fees/settings?schoolId=${enc(schoolId)}", bearerToken = token?.takeIf { it.isNotBlank() })
+        return api.json.decodeFromString(BillingSettingsEnvelope.serializer(), raw).settings
+    }
+
+    override suspend fun saveBillingSettings(idToken: String, settings: BillingSettingsDto): BillingSettingsDto {
+        val payload = api.json.encodeToString(
+            BillingSettingsDto.serializer(),
+            settings.copy(schoolId = settings.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.put("/api/fees/settings", payload, bearerToken = idToken)
+        return api.json.decodeFromString(BillingSettingsEnvelope.serializer(), raw).settings
+    }
+
+    override suspend fun loadPublicFeeOffers(className: String?): List<FeeOfferDto> {
+        val clsQuery = if (!className.isNullOrBlank()) "&className=${enc(className.trim())}" else ""
+        val raw = api.get("/api/fees/offers/public?schoolId=${enc(schoolId)}$clsQuery")
+        return api.json.decodeFromString(FeeOffersEnvelope.serializer(), raw).offers
+    }
+
+    override suspend fun loadFeeOffers(idToken: String): List<FeeOfferDto> {
+        val raw = api.get("/api/fees/offers?schoolId=${enc(schoolId)}", bearerToken = idToken)
+        return api.json.decodeFromString(FeeOffersEnvelope.serializer(), raw).offers
+    }
+
+    override suspend fun createFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto {
+        val payload = api.json.encodeToString(
+            FeeOfferDto.serializer(),
+            offer.copy(schoolId = offer.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.post("/api/fees/offers", payload, bearerToken = idToken)
+        return runCatching {
+            api.json.decodeFromString(FeeOfferEnvelope.serializer(), raw).offer
+        }.getOrElse {
+            api.json.decodeFromString(FeeOfferDto.serializer(), raw)
+        }
+    }
+
+    override suspend fun updateFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto {
+        val payload = api.json.encodeToString(
+            FeeOfferDto.serializer(),
+            offer.copy(schoolId = offer.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.patch("/api/fees/offers", payload, bearerToken = idToken)
+        return runCatching {
+            api.json.decodeFromString(FeeOfferEnvelope.serializer(), raw).offer
+        }.getOrElse {
+            api.json.decodeFromString(FeeOfferDto.serializer(), raw)
+        }
+    }
+
+    override suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String?): FeeQuoteDto {
+        val payload = api.json.encodeToString(
+            FeeQuoteRequest.serializer(),
+            request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.post("/api/fees/quote", payload, bearerToken = bearerToken?.takeIf { it.isNotBlank() })
+        return api.json.decodeFromString(FeeQuoteEnvelope.serializer(), raw).quote
+    }
+
+    override suspend fun loadStudentFeeOverview(studentToken: String): StudentFeeOverviewResponse {
+        val raw = api.get("/api/fees/student/overview?schoolId=${enc(schoolId)}", bearerToken = studentToken)
+        return api.json.decodeFromString(StudentFeeOverviewResponse.serializer(), raw)
+    }
+
+    override suspend fun submitFeePayment(
+        studentToken: String,
+        request: FeePaymentSubmissionRequest,
+    ): FeePaymentSubmissionDto {
+        val payload = api.json.encodeToString(
+            FeePaymentSubmissionRequest.serializer(),
+            request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.post("/api/fees/submissions", payload, bearerToken = studentToken)
+        return runCatching {
+            api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
+        }.getOrElse {
+            api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
+        }
+    }
+
+    override suspend fun loadAdminStudentFeeOverview(
+        idToken: String,
+        studentId: String,
+    ): AdminStudentFeeOverviewResponse {
+        val raw = api.get(
+            "/api/fees/admin/students/${enc(studentId)}?schoolId=${enc(schoolId)}",
+            bearerToken = idToken,
+        )
+        return api.json.decodeFromString(AdminStudentFeeOverviewResponse.serializer(), raw)
+    }
+
+    override suspend fun enrollStudentFee(
+        idToken: String,
+        request: AdminEnrollFeeRequest,
+    ) {
+        val payload = api.json.encodeToString(
+            AdminEnrollFeeRequest.serializer(),
+            request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
+        )
+        api.post("/api/fees/admin/enroll", payload, bearerToken = idToken)
+    }
+
+    override suspend fun generateMonthlyBilling(
+        idToken: String,
+        request: GenerateMonthlyBillingRequest,
+    ): GenerateMonthlyBillingResponse {
+        val payload = api.json.encodeToString(
+            GenerateMonthlyBillingRequest.serializer(),
+            request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
+        )
+        val raw = api.post("/api/fees/admin/generate-monthly", payload, bearerToken = idToken)
+        return api.json.decodeFromString(GenerateMonthlyBillingResponse.serializer(), raw)
+    }
+
+    override suspend fun loadFeeSubmissions(
+        idToken: String,
+        status: String?,
+    ): List<FeePaymentSubmissionDto> {
+        val statusQuery = if (!status.isNullOrBlank() && status != "all") "&status=${enc(status)}" else ""
+        val raw = api.get(
+            "/api/fees/admin/submissions?schoolId=${enc(schoolId)}$statusQuery",
+            bearerToken = idToken,
+        )
+        return api.json.decodeFromString(FeeSubmissionsEnvelope.serializer(), raw).submissions
+    }
+
+    override suspend fun verifyFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        verifiedAmountPaise: Long,
+    ): FeePaymentSubmissionDto {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("verifiedAmountPaise", verifiedAmountPaise)
+        }.toString()
+        val raw = api.post(
+            "/api/fees/admin/submissions/${enc(submissionId)}/verify",
+            payload,
+            bearerToken = idToken,
+        )
+        return runCatching {
+            api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
+        }.getOrElse {
+            api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
+        }
+    }
+
+    override suspend fun rejectFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        reason: String,
+    ): FeePaymentSubmissionDto {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("reason", reason.trim())
+        }.toString()
+        val raw = api.post(
+            "/api/fees/admin/submissions/${enc(submissionId)}/reject",
+            payload,
+            bearerToken = idToken,
+        )
+        return runCatching {
+            api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
+        }.getOrElse {
+            api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
+        }
+    }
+
+    override suspend fun sendFeeReminder(
+        idToken: String,
+        request: SendFeeReminderRequest,
+    ) {
+        val payload = api.json.encodeToString(
+            SendFeeReminderRequest.serializer(),
+            request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
+        )
+        api.post("/api/fees/admin/remind", payload, bearerToken = idToken)
+    }
+
+    override suspend fun loadFeeReceipt(
+        bearerToken: String,
+        receiptId: String,
+    ): FeeReceiptDto {
+        val raw = api.get(
+            "/api/fees/receipts/${enc(receiptId)}?schoolId=${enc(schoolId)}",
+            bearerToken = bearerToken,
+        )
+        return api.json.decodeFromString(FeeReceiptEnvelope.serializer(), raw).receipt
     }
 }

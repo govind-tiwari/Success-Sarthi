@@ -6,17 +6,30 @@ import com.successsarthi.app.attendance.NfcTapRequest
 import com.successsarthi.app.attendance.ReaderMeResponse
 import com.successsarthi.app.attendance.VirtualCardResponse
 import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdminEnrollFeeRequest
+import com.successsarthi.app.data.model.AdminStudentFeeOverviewResponse
 import com.successsarthi.app.data.model.AdmissionSubmitRequest
 import com.successsarthi.app.data.model.AdmissionSubmitResult
 import com.successsarthi.app.data.model.AllocatedStudentIdResult
+import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeOfferDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
+import com.successsarthi.app.data.model.FeeQuoteDto
+import com.successsarthi.app.data.model.FeeQuoteRequest
+import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
+import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicOverviewResponse
 import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.SendFeeReminderRequest
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
+import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.SubmitMarksRequest
@@ -160,4 +173,68 @@ interface SchoolRepository {
         schoolId: String,
         version: Int,
     ): WebsitePublishResponse
+
+    // Fee Management, QR Payments, Offers & Receipts APIs (integer paise)
+    suspend fun loadBillingSettings(token: String? = null): BillingSettingsDto
+
+    suspend fun saveBillingSettings(idToken: String, settings: BillingSettingsDto): BillingSettingsDto
+
+    suspend fun loadPublicFeeOffers(className: String? = null): List<FeeOfferDto>
+
+    suspend fun loadFeeOffers(idToken: String): List<FeeOfferDto>
+
+    suspend fun createFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto
+
+    suspend fun updateFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto
+
+    suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String? = null): FeeQuoteDto
+
+    suspend fun loadStudentFeeOverview(studentToken: String): StudentFeeOverviewResponse
+
+    suspend fun submitFeePayment(
+        studentToken: String,
+        request: FeePaymentSubmissionRequest,
+    ): FeePaymentSubmissionDto
+
+    suspend fun loadAdminStudentFeeOverview(
+        idToken: String,
+        studentId: String,
+    ): AdminStudentFeeOverviewResponse
+
+    suspend fun enrollStudentFee(
+        idToken: String,
+        request: AdminEnrollFeeRequest,
+    )
+
+    suspend fun generateMonthlyBilling(
+        idToken: String,
+        request: GenerateMonthlyBillingRequest,
+    ): GenerateMonthlyBillingResponse
+
+    suspend fun loadFeeSubmissions(
+        idToken: String,
+        status: String? = null,
+    ): List<FeePaymentSubmissionDto>
+
+    suspend fun verifyFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        verifiedAmountPaise: Long,
+    ): FeePaymentSubmissionDto
+
+    suspend fun rejectFeeSubmission(
+        idToken: String,
+        submissionId: String,
+        reason: String,
+    ): FeePaymentSubmissionDto
+
+    suspend fun sendFeeReminder(
+        idToken: String,
+        request: SendFeeReminderRequest,
+    )
+
+    suspend fun loadFeeReceipt(
+        bearerToken: String,
+        receiptId: String,
+    ): FeeReceiptDto
 }

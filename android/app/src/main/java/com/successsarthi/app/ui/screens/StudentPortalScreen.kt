@@ -846,71 +846,13 @@ fun StudentPortalScreen(
                     }
                 }
                 3 -> {
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard(
-                                label = "Total Paid",
-                                value = formatInr(totalPaid),
-                                accent = SarthiColors.SuccessText,
-                                modifier = Modifier.weight(1f),
-                            )
-                            KpiCard(
-                                label = "Pending Due",
-                                value = formatInr(student.feeDue),
-                                accent = if (student.feeDue > 0) SarthiColors.GoldDark else SarthiColors.SuccessText,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    if (sortedBills.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Outlined.ReceiptLong,
-                                title = "No Bills Recorded",
-                                message = "Tuition, uniform, and book receipts will show here.",
-                            )
-                        }
-                    } else {
-                        items(sortedBills, key = { it.id }) { b ->
-                            Surface(
-                                color = SarthiColors.SurfaceWhite,
-                                shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, SarthiColors.Border),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            b.billNumber,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
-                                            color = SarthiColors.Navy,
-                                        )
-                                        Text(
-                                            "${b.dateKey} · ${b.paymentMode.uppercase(Locale.US)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = SarthiColors.InkSubtle,
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            formatInr(b.total),
-                                            style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
-                                            color = SarthiColors.Navy,
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        StatusPill(
-                                            b.status.replaceFirstChar { it.uppercase(Locale.US) },
-                                            if (b.status == "paid") SarthiColors.SuccessBg else SarthiColors.WarningBg,
-                                            if (b.status == "paid") SarthiColors.SuccessText else SarthiColors.WarningText,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    studentFeesTabItems(
+                        state = state,
+                        student = student,
+                        sortedBills = sortedBills,
+                        totalPaidLegacy = totalPaid,
+                        vm = vm,
+                    )
                 }
                 4 -> {
                     if (sortedNotices.isEmpty()) {

@@ -46,6 +46,13 @@ export type NotificationEventType =
   | 'billing.bill_created'
   | 'billing.bill_paid'
   | 'billing.bill_status_updated'
+  | 'billing.monthly_invoice_generated'
+  | 'billing.payment_reminder'
+  | 'billing.payment_submitted'
+  | 'billing.payment_verified'
+  | 'billing.payment_rejected'
+  | 'billing.advance_received'
+  | 'billing.offer_available'
   | 'inventory.item_issued'
   | 'holidays.published'
   | 'settings.updated'
@@ -301,6 +308,69 @@ export const NOTIFICATION_EVENT_MATRIX: Record<NotificationEventType, Notificati
     deliveryChannel: 'both',
     defaultActionRoute: 'fees',
     description: 'Invoice status changed (returned / cancelled / pending).',
+  },
+  'billing.monthly_invoice_generated': {
+    eventType: 'billing.monthly_invoice_generated',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'normal',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'Monthly fee invoice generated for a student.',
+  },
+  'billing.payment_reminder': {
+    eventType: 'billing.payment_reminder',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'high',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'Reminder sent for unpaid or overdue fee invoices.',
+  },
+  'billing.payment_submitted': {
+    eventType: 'billing.payment_submitted',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'high',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'Parent or student submitted a fee payment proof for verification.',
+  },
+  'billing.payment_verified': {
+    eventType: 'billing.payment_verified',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'high',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'School verified a submitted fee payment and issued a receipt.',
+  },
+  'billing.payment_rejected': {
+    eventType: 'billing.payment_rejected',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'high',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'School rejected a submitted fee payment with a reason.',
+  },
+  'billing.advance_received': {
+    eventType: 'billing.advance_received',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'normal',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'Overpayment recorded as advance fee credit for future periods.',
+  },
+  'billing.offer_available': {
+    eventType: 'billing.offer_available',
+    category: 'billing',
+    androidChannelId: 'sarthi_billing',
+    priority: 'normal',
+    deliveryChannel: 'both',
+    defaultActionRoute: 'fees',
+    description: 'New fee discount, bundle, or advance payment offer published.',
   },
   'inventory.item_issued': {
     eventType: 'inventory.item_issued',

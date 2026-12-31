@@ -1,0 +1,152 @@
+import crypto from 'node:crypto';
+import { NextResponse } from 'next/server';
+import { listPeriodsBetween } from '@/lib/fees/engine';
+import { getServerSupabaseForUat } from '@/lib/server/auth';
+import {
+  currentBillingPeriodIso,
+  getBillingSettings,
+  listAllSchoolIds,
+  syncLegacyStudentFeeDue,
+} from '@/lib/server/fees';
+import { notifyMonthlyInvoiceGenerated } from '@/lib/server/notificationTriggers';
+
+function isAuthorizedCronRequest(req: Request): boolean {
+  const secret = process.env.CRON_SECRET?.trim();
+  if (!secret) return false;
+  const authHeader = req.headers.get('authorization') || '';
+  if (!authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice(7).trim();
+  if (!provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(secret);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function runMonthlyBillingCron(req: Request) {
+  if (!isAuthorizedCronRequest(req)) {
+    return NextResponse.json({ error: 'Unauthorized cron request.' }, { status: 401 });
+  }
+
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const targetPeriod = currentBillingPeriodIso();
+  const schoolIds = await listAllSchoolIds(supabase);
+
+  const summary: Array<{
+    schoolId: string;
+    skipped: boolean;
+    reason?: string;
+    periodsProcessed: string[];
+    totalCreated: number;
+    totalSkipped: number;
+    totalPaise: number;
+  }> = [];
+
+  for (const schoolId of schoolIds) {
+    const settings = await getBillingSettings(supabase, schoolId);
+    if (!settings.autoGenerateMonthly) {
+      summary.push({
+        schoolId,
+        skipped: true,
+        reason: 'auto_generate_monthly disabled',
+        periodsProcessed: [],
+        totalCreated: 0,
+        totalSkipped: 0,
+        totalPaise: 0,
+      });
+      continue;
+    }
+
+    // Determine earliest active enrollment start_period to catch up any missed months
+    const { data: earliestRows } = await supabase
+      .from('student_fee_enrollments')
+      .select('start_period')
+      .eq('school_id', schoolId)
+      .eq('is_active', true)
+      .eq('status', 'active')
+      .order('start_period', { ascending: true })
+      .limit(1);
+
+    const earliest = earliestRows?.[0]?.start_period
+      ? String(earliestRows[0].start_period)
+      : targetPeriod;
+
+    const allPeriods = listPeriodsBetween(earliest, targetPeriod);
+    // Cap catch-up window to last 12 months per cron run for safety
+    const periods = allPeriods.slice(-12);
+
+    let totalCreated = 0;
+    let totalSkipped = 0;
+    let totalPaise = 0;
+
+    for (const period of periods) {
+      const { data, error } = await supabase.rpc('generate_monthly_invoices', {
+        p_school_id: schoolId,
+        p_period: period,
+        p_dry_run: false,
+      });
+
+      if (error) continue;
+
+      const r = (data || {}) as Record<string, unknown>;
+      const createdCount = Math.max(0, Math.trunc(Number(r.createdCount || 0)));
+      const skippedCount = Math.max(0, Math.trunc(Number(r.skippedCount || 0)));
+      const periodPaise = Math.max(0, Math.trunc(Number(r.totalPaise || 0)));
+
+      totalCreated += createdCount;
+      totalSkipped += skippedCount;
+      totalPaise += periodPaise;
+
+      if (createdCount > 0) {
+        await notifyMonthlyInvoiceGenerated(supabase, {
+          schoolId,
+          period,
+          createdCount,
+          totalPaise: periodPaise,
+          actorId: 'system:monthly-billing-cron',
+          actorName: 'Monthly Billing Cron',
+        }).catch(() => {});
+      }
+    }
+
+    if (totalCreated > 0) {
+      const { data: activeEnrollments } = await supabase
+        .from('student_fee_enrollments')
+        .select('student_id')
+        .eq('school_id', schoolId)
+        .eq('is_active', true)
+        .eq('status', 'active');
+
+      const studentIds = (activeEnrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
+      await Promise.allSettled(
+        studentIds.slice(0, 200).map((sid) => syncLegacyStudentFeeDue(supabase, schoolId, sid))
+      );
+    }
+
+    summary.push({
+      schoolId,
+      skipped: false,
+      periodsProcessed: periods,
+      totalCreated,
+      totalSkipped,
+      totalPaise,
+    });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    targetPeriod,
+    schoolsProcessed: summary.length,
+    summary,
+  });
+}
+
+export async function GET(req: Request) {
+  return runMonthlyBillingCron(req);
+}
+
+export async function POST(req: Request) {
+  return runMonthlyBillingCron(req);
+}

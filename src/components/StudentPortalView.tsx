@@ -19,6 +19,7 @@ import {
 import { SafeImage } from './SafeImage';
 import { SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { StudentMarksheetCard, summarizeMarksheet } from './StudentMarksheetCard';
+import { StudentFeesTab } from './student/StudentFeesTab';
 import { NotificationCenter } from './notifications/NotificationCenter';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import { getPresignedDownloadUrl } from '@/lib/storage/r2';
@@ -938,59 +939,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         )}
 
         {tab === 'fees' && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <p className="text-xs text-slate-500">Total Paid</p>
-                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-700">
-                  ₹{totalPaid.toLocaleString('en-IN')}
-                </p>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <p className="text-xs text-slate-500">Pending Fee Due</p>
-                <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-amber-700">
-                  ₹{student.feeDue.toLocaleString('en-IN')}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
-                <Receipt className="h-4 w-4" />
-                Fee Bills &amp; Receipts ({myBills.length})
-              </h2>
-              <div className="mt-4 divide-y divide-slate-100 text-xs">
-                {myBills.length === 0 ? (
-                  <p className="py-4 text-slate-500">No billing receipts recorded yet.</p>
-                ) : (
-                  myBills.map((b) => (
-                    <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                      <div>
-                        <p className="font-mono font-semibold text-slate-900">{b.billNumber}</p>
-                        <p className="text-slate-500">
-                          {b.dateKey} · {b.paymentMode.toUpperCase()}
-                        </p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-mono font-semibold text-[#0F2942]">
-                          ₹{b.total.toLocaleString('en-IN')}
-                        </p>
-                        <span
-                          className={`mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${
-                            b.status === 'paid'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-amber-50 text-amber-700 border-amber-200'
-                          }`}
-                        >
-                          {b.status}
-                        </span>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
+          <StudentFeesTab
+            schoolId={schoolId || student.schoolId || 'success-sarthi'}
+            schoolName={schoolName}
+            student={student}
+            fallbackBills={myBills}
+          />
         )}
 
         {tab === 'notices' && (

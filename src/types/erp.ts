@@ -450,3 +450,219 @@ export interface ErpSnapshot {
   users?: UserProfileRecord[];
 }
 
+// =============================================================================
+// Fee & Billing Management System (Integer Paise — zero float math)
+// =============================================================================
+
+export type FeeOfferType = 'fixed' | 'percentage' | 'bundle' | 'advance';
+
+export type FeeOfferScope = 'global' | 'class' | 'student';
+
+export type FeeInvoiceStatus = 'unpaid' | 'partial' | 'paid' | 'void';
+
+export type FeePaymentSubmissionStatus = 'pending_verification' | 'verified' | 'rejected';
+
+export interface BillingSettings {
+  schoolId: string;
+  currency: string;
+  receiptPrefix: string;
+  receiptNextSeq: number;
+  receiptPadding: number;
+  dueDayOfMonth: number;
+  lateFeePaise: number;
+  autoGenerateMonthly: boolean;
+  upiId?: string;
+  upiPayeeName?: string;
+  bankAccountName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankName?: string;
+  qrCodeUrl?: string;
+  paymentInstructions?: string;
+  publicOfferBannerEnabled: boolean;
+  updatedAt: string;
+}
+
+export interface StudentFeeEnrollment {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  studentName?: string;
+  className?: string;
+  section?: string;
+  monthlyFeePaise: number;
+  enrollmentDate: string; // YYYY-MM-DD
+  startPeriod: string; // YYYY-MM (always full month, never prorated)
+  endPeriod?: string | null;
+  status: 'active' | 'paused' | 'withdrawn';
+  isActive: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FeeOffer {
+  id: string;
+  schoolId: string;
+  code: string;
+  title: string;
+  description?: string;
+  offerType: FeeOfferType;
+  scope: FeeOfferScope;
+  isPublic: boolean;
+  targetClassNames: string[];
+  targetStudentIds: string[];
+  discountPaise: number;
+  discountBps: number; // basis points: 1000 = 10%, 10000 = 100%
+  bundleMonths: number;
+  bundleTotalPaise: number;
+  applicablePeriods: string[];
+  minMonths: number;
+  startDate: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD
+  maxRedemptions: number | null;
+  redemptionsCount: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FeeInvoice {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  studentName?: string;
+  className?: string;
+  billingPeriod: string; // YYYY-MM
+  dueDate: string; // YYYY-MM-DD
+  baseAmountPaise: number;
+  discountPaise: number;
+  lateFeePaise: number;
+  amountDuePaise: number;
+  amountPaidPaise: number;
+  status: FeeInvoiceStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FeePaymentSubmission {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  studentName?: string;
+  className?: string;
+  idempotencyKey: string;
+  selectedInvoiceIds: string[];
+  selectedPeriods: string[];
+  offerId?: string | null;
+  quotedBasePaise: number;
+  quotedDiscountPaise: number;
+  submittedAmountPaise: number;
+  verifiedAmountPaise?: number | null;
+  paymentMode: 'upi' | 'bank_transfer' | 'cash' | 'cheque' | 'card' | 'online';
+  referenceUtr?: string;
+  proofUrl?: string;
+  proofR2Key?: string;
+  notes?: string;
+  status: FeePaymentSubmissionStatus;
+  rejectionReason?: string | null;
+  verifiedById?: string | null;
+  verifiedByName?: string | null;
+  verifiedAt?: string | null;
+  submittedById?: string | null;
+  submittedByName?: string | null;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export interface FeePaymentAllocation {
+  id: string;
+  schoolId: string;
+  submissionId: string;
+  invoiceId: string;
+  billingPeriod: string;
+  allocatedPaise: number;
+  createdAt: string;
+}
+
+export type FeeLedgerEntryType =
+  | 'invoice_charge'
+  | 'payment_verified'
+  | 'discount_applied'
+  | 'advance_credit'
+  | 'advance_applied'
+  | 'late_fee'
+  | 'adjustment';
+
+export interface FeeLedgerEntry {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  invoiceId?: string | null;
+  submissionId?: string | null;
+  receiptId?: string | null;
+  entryType: FeeLedgerEntryType;
+  amountPaise: number;
+  direction: 'debit' | 'credit';
+  description: string;
+  createdBy?: string | null;
+  createdAt: string;
+}
+
+export interface FeeReceipt {
+  id: string;
+  schoolId: string;
+  receiptNumber: string; // RCP-YYYY-000001
+  submissionId: string;
+  studentId: string;
+  studentName?: string;
+  className?: string;
+  amountPaise: number;
+  discountPaise: number;
+  advanceCreditPaise: number;
+  paymentMode: string;
+  referenceUtr?: string;
+  issuedById?: string | null;
+  issuedByName?: string | null;
+  issuedAt: string;
+}
+
+export interface FeeQuoteLineItem {
+  period: string;
+  label: string;
+  amountPaise: number;
+}
+
+export interface FeeQuote {
+  basePaise: number;
+  discountPaise: number;
+  payablePaise: number;
+  lineItems: FeeQuoteLineItem[];
+  appliedOffer: Pick<FeeOffer, 'id' | 'code' | 'title' | 'offerType' | 'scope'> | null;
+  rejectionReason: string | null;
+}
+
+export interface StudentFinancialSummary {
+  totalGeneratedPaise: number;
+  totalVerifiedPaise: number;
+  outstandingPaise: number;
+  pendingVerificationPaise: number;
+  advanceBalancePaise: number;
+}
+
+export interface BillingAuditLog {
+  id: string;
+  schoolId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  reason?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+

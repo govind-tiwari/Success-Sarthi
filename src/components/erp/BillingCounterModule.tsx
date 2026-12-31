@@ -3,11 +3,17 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { formatClassLabel } from '../../lib/erpHelpers';
-import type { FeeBill, InventoryItem, StudentRecord } from '../../types/erp';
+import type { FeeBill, InventoryItem, SchoolClass, StudentRecord } from '../../types/erp';
+import {
+  FeeManagementSubTabs,
+  FeeSubTabBar,
+  type FeeSubTabKey,
+} from './FeeManagementSubTabs';
 
 interface Props {
   schoolId: string;
   students: StudentRecord[];
+  classes?: SchoolClass[];
   inventory: InventoryItem[];
   bills: FeeBill[];
   sectionsEnabled?: boolean;
@@ -21,6 +27,7 @@ interface Props {
 export const BillingCounterModule: React.FC<Props> = ({
   schoolId,
   students,
+  classes = [],
   inventory,
   bills,
   sectionsEnabled = true,
@@ -30,6 +37,8 @@ export const BillingCounterModule: React.FC<Props> = ({
   onDeleteBill,
   onAddAudit,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<FeeSubTabKey>('counter');
+  const [pendingVerificationsCount, setPendingVerificationsCount] = useState(0);
   const [lookup, setLookup] = useState(students[0]?.loginId || '');
   const [includeTuition, setIncludeTuition] = useState(true);
   const [selectedSkus, setSelectedSkus] = useState<string[]>([]);
@@ -239,16 +248,37 @@ export const BillingCounterModule: React.FC<Props> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            Export CSV
-          </button>
+          {activeSubTab === 'counter' && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Export CSV
+            </button>
+          )}
         </div>
       </div>
+
+      <FeeSubTabBar
+        activeTab={activeSubTab}
+        onTabChange={setActiveSubTab}
+        pendingCount={pendingVerificationsCount}
+      />
+
+      {activeSubTab !== 'counter' ? (
+        <FeeManagementSubTabs
+          schoolId={schoolId}
+          students={students}
+          classes={classes}
+          sectionsEnabled={sectionsEnabled}
+          activeTab={activeSubTab}
+          onPendingCountChange={setPendingVerificationsCount}
+          onAddAudit={onAddAudit}
+        />
+      ) : (
+        <>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 no-print">
         <div className="rounded-lg border border-slate-200 bg-white p-4">
@@ -689,6 +719,8 @@ export const BillingCounterModule: React.FC<Props> = ({
           </p>
         </div>
       </details>
+        </>
+      )}
     </div>
   );
 };

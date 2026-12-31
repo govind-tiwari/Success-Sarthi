@@ -1062,6 +1062,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <BillingCounterModule
               schoolId={props.settings.schoolId}
               students={props.students}
+              classes={props.classes}
               inventory={props.inventory}
               bills={props.bills}
               sectionsEnabled={areSectionsEnabled(props.settings)}

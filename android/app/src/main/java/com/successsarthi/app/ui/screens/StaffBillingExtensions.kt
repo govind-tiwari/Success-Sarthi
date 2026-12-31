@@ -1,0 +1,769 @@
+package com.successsarthi.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.successsarthi.app.data.model.BillingSettingsDto
+import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeOfferDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.formatPaiseInr
+import com.successsarthi.app.data.model.formatPeriodLabel
+import com.successsarthi.app.data.model.rupeesTextToPaise
+import com.successsarthi.app.ui.components.EmptyStateCard
+import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.StatusPill
+import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
+import com.successsarthi.app.ui.state.SarthiUiState
+import com.successsarthi.app.ui.state.SarthiViewModel
+import com.successsarthi.app.ui.theme.JetBrainsMonoFont
+import com.successsarthi.app.ui.theme.SarthiColors
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AdminStudentFeeOverviewTab(
+    snapshot: ErpSnapshot,
+    state: SarthiUiState,
+    vm: SarthiViewModel?,
+) {
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val studentOptions = remember(snapshot.students, sectionsEnabled) {
+        snapshot.students.map {
+            it.id to "${it.name} · ${formatClassLabel(it.className, it.section, sectionsEnabled)} (${it.loginId})"
+        }
+    }
+    var selectedStudentId by remember(snapshot.students) {
+        mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty())
+    }
+    var reminderMessage by remember { mutableStateOf("") }
+
+    LaunchedEffect(selectedStudentId) {
+        if (selectedStudentId.isNotBlank()) {
+            vm?.loadAdminStudentFeeOverview(selectedStudentId)
+        }
+    }
+
+    val overview = state.adminStudentFeeOverview
+    val summary = overview?.summary
+    val invoices = overview?.invoices.orEmpty()
+    val unpaidPeriods = invoices.filter { it.status == "unpaid" || it.status == "partial" }.map { it.billingPeriod }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Student Financial Overview", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                if (studentOptions.isNotEmpty()) {
+                    SarthiDropdown(
+                        label = "Select Student",
+                        selectedValue = selectedStudentId,
+                        options = studentOptions,
+                        onSelect = { selectedStudentId = it },
+                    )
+                }
+                if (state.adminFeeLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                }
+                if (summary != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KpiCard(
+                            label = "Outstanding",
+                            value = formatPaiseInr(summary.outstandingPaise),
+                            accent = if (summary.outstandingPaise > 0L) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        KpiCard(
+                            label = "Verified",
+                            value = formatPaiseInr(summary.totalVerifiedPaise),
+                            accent = SarthiColors.SuccessText,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KpiCard(
+                            label = "Pending Verify",
+                            value = formatPaiseInr(summary.pendingVerificationPaise),
+                            accent = SarthiColors.WarningText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        KpiCard(
+                            label = "Advance",
+                            value = formatPaiseInr(summary.advanceBalancePaise),
+                            accent = SarthiColors.InfoText,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (unpaidPeriods.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = reminderMessage,
+                        onValueChange = { reminderMessage = it },
+                        label = { Text("Reminder message (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            vm?.sendFeeReminder(
+                                studentId = selectedStudentId,
+                                billingPeriods = unpaidPeriods,
+                                message = reminderMessage,
+                            ) { ok -> if (ok) reminderMessage = "" }
+                        },
+                        enabled = !state.isBusy("fee_remind"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Send Fee Reminder (${unpaidPeriods.size} unpaid mo)")
+                    }
+                }
+            }
+        }
+
+        if (invoices.isNotEmpty()) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Invoices (${invoices.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    invoices.sortedByDescending { it.billingPeriod }.forEach { inv ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(formatPeriodLabel(inv.billingPeriod), style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                                Text(
+                                    "Total ${formatPaiseInr(inv.totalPaise)} · Paid ${formatPaiseInr(inv.paidPaise)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    formatPaiseInr(inv.duePaise),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.Navy,
+                                )
+                                FeeStatusPill(inv.status)
+                            }
+                        }
+                        HorizontalDivider(color = SarthiColors.Border)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminVerificationQueueTab(
+    state: SarthiUiState,
+    canWrite: Boolean,
+    vm: SarthiViewModel?,
+) {
+    var statusFilter by remember { mutableStateOf("pending_verification") }
+    LaunchedEffect(statusFilter) {
+        vm?.loadAdminFeeSubmissions(statusFilter)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                items(listOf("pending_verification", "verified", "rejected", "all")) { st ->
+                    FilterChip(
+                        selected = statusFilter == st,
+                        onClick = { statusFilter = st },
+                        label = {
+                            Text(
+                                when (st) {
+                                    "pending_verification" -> "Pending"
+                                    "all" -> "All"
+                                    else -> st.replaceFirstChar { it.uppercase(Locale.US) }
+                                }
+                            )
+                        },
+                    )
+                }
+            }
+            TextButton(onClick = { vm?.loadAdminFeeSubmissions(statusFilter) }) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh", modifier = Modifier.size(16.dp))
+            }
+        }
+
+        if (state.adminFeeSubmissions.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Outlined.CheckCircle,
+                title = "Queue Empty",
+                message = "No payment submissions match this filter.",
+            )
+        } else {
+            state.adminFeeSubmissions.forEach { sub ->
+                VerificationQueueCard(
+                    sub = sub,
+                    state = state,
+                    canWrite = canWrite,
+                    vm = vm,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerificationQueueCard(
+    sub: FeePaymentSubmissionDto,
+    state: SarthiUiState,
+    canWrite: Boolean,
+    vm: SarthiViewModel?,
+) {
+    var proofUrl by remember(sub.id, sub.proofDownloadUrl, sub.proofStorageKey) {
+        mutableStateOf(sub.proofDownloadUrl.takeIf { it.isNotBlank() })
+    }
+    var verifiedAmountText by remember(sub.id) {
+        val rs = sub.claimedAmountPaise / 100L
+        val ps = sub.claimedAmountPaise % 100L
+        mutableStateOf(if (ps == 0L) rs.toString() else "$rs.${ps.toString().padStart(2, '0')}")
+    }
+    var rejectReason by remember(sub.id) { mutableStateOf("") }
+    var showRejectField by remember(sub.id) { mutableStateOf(false) }
+
+    LaunchedEffect(sub.proofStorageKey) {
+        if (proofUrl.isNullOrBlank() && sub.proofStorageKey.isNotBlank() && vm != null) {
+            proofUrl = vm.presignDownloadUrl(sub.proofStorageKey).getOrNull()
+        }
+    }
+
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        sub.studentName.ifBlank { sub.studentId },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SarthiColors.Navy,
+                    )
+                    Text(
+                        "${sub.className} · UTR: ${sub.utrRef} · ${sub.paymentDate}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                        color = SarthiColors.InkSubtle,
+                    )
+                    Text(
+                        "Periods: ${sub.billingPeriods.joinToString(", ") { formatPeriodLabel(it) }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        formatPaiseInr(sub.claimedAmountPaise),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
+                        color = SarthiColors.Navy,
+                    )
+                    FeeStatusPill(sub.status)
+                }
+            }
+
+            if (!proofUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = proofUrl,
+                    contentDescription = "Payment proof screenshot",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SarthiColors.SurfaceSubtle),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+
+            if (!sub.remarks.isBlank()) {
+                Text("Remarks: ${sub.remarks}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+            }
+
+            if (!sub.rejectionReason.isNullOrBlank()) {
+                Text("Rejected: ${sub.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+            }
+
+            if (canWrite && sub.status == "pending_verification") {
+                OutlinedTextField(
+                    value = verifiedAmountText,
+                    onValueChange = { verifiedAmountText = it },
+                    label = { Text("Verified Amount Received (₹)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (showRejectField) {
+                    OutlinedTextField(
+                        value = rejectReason,
+                        onValueChange = { rejectReason = it },
+                        label = { Text("Rejection Reason *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val paise = rupeesTextToPaise(verifiedAmountText) ?: return@Button
+                            if (paise > 0L) {
+                                vm?.verifyFeeSubmission(sub.id, paise)
+                            }
+                        },
+                        enabled = !state.isBusy("fee_verify_${sub.id}"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.SuccessText),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Verify / Receive")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (!showRejectField) {
+                                showRejectField = true
+                            } else if (rejectReason.isNotBlank()) {
+                                vm?.rejectFeeSubmission(sub.id, rejectReason)
+                            }
+                        },
+                        enabled = !state.isBusy("fee_reject_${sub.id}"),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (showRejectField) "Confirm Reject" else "Reject", color = SarthiColors.DangerText)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminOffersManagerTab(
+    state: SarthiUiState,
+    canWrite: Boolean,
+    vm: SarthiViewModel?,
+) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var offerType by remember { mutableStateOf("fixed") }
+    var scope by remember { mutableStateOf("global") }
+    var isPublic by remember { mutableStateOf(true) }
+    var classNamesCsv by remember { mutableStateOf("") }
+    var amountOrBpsText by remember { mutableStateOf("") }
+    var minMonthsText by remember { mutableStateOf("1") }
+
+    LaunchedEffect(Unit) {
+        vm?.loadAdminBillingData()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (canWrite) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Create Offer / Bundle", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Offer Title *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Description") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("fixed", "percentage", "bundle", "advance")) { t ->
+                            FilterChip(selected = offerType == t, onClick = { offerType = t }, label = { Text(t.uppercase(Locale.US)) })
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("global", "class", "student")) { s ->
+                            FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text("Scope: $s") })
+                        }
+                    }
+                    if (scope == "class") {
+                        OutlinedTextField(
+                            value = classNamesCsv,
+                            onValueChange = { classNamesCsv = it },
+                            label = { Text("Target Classes (comma-separated)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = amountOrBpsText,
+                            onValueChange = { amountOrBpsText = it },
+                            label = {
+                                Text(
+                                    when (offerType) {
+                                        "percentage" -> "Discount (%)"
+                                        "bundle" -> "Bundle Total (₹)"
+                                        else -> "Discount (₹)"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = minMonthsText,
+                            onValueChange = { minMonthsText = it },
+                            label = { Text("Min Months") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Visible on Public Website", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
+                        Switch(checked = isPublic, onCheckedChange = { isPublic = it })
+                    }
+                    Button(
+                        onClick = {
+                            if (title.isBlank()) return@Button
+                            val minM = minMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                            val discountPaise = if (offerType == "fixed" || offerType == "advance") {
+                                rupeesTextToPaise(amountOrBpsText) ?: 0L
+                            } else 0L
+                            val discountBps = if (offerType == "percentage") {
+                                ((rupeesTextToPaise(amountOrBpsText) ?: 0L)).toInt()
+                            } else 0
+                            val bundleTotal = if (offerType == "bundle") rupeesTextToPaise(amountOrBpsText) else null
+                            val targets = classNamesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            vm?.saveFeeOffer(
+                                offer = FeeOfferDto(
+                                    schoolId = state.envConfig.schoolId,
+                                    title = title.trim(),
+                                    description = description.trim(),
+                                    offerType = offerType,
+                                    scope = scope,
+                                    isPublic = isPublic,
+                                    targetClassNames = targets,
+                                    discountPaise = discountPaise,
+                                    discountBps = discountBps,
+                                    bundleMonths = if (offerType == "bundle") minM else null,
+                                    bundleTotalPaise = bundleTotal,
+                                    minMonths = minM,
+                                    isActive = true,
+                                ),
+                                isEdit = false,
+                            ) { ok ->
+                                if (ok) {
+                                    title = ""
+                                    description = ""
+                                    amountOrBpsText = ""
+                                }
+                            }
+                        },
+                        enabled = !state.isBusy("fee_offer_save") && title.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Save Offer")
+                    }
+                }
+            }
+        }
+
+        if (state.adminFeeOffers.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Outlined.LocalOffer,
+                title = "No Offers Created",
+                message = "Create class-specific, bundle, or advance-payment fee offers here.",
+            )
+        } else {
+            state.adminFeeOffers.forEach { offer ->
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(offer.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                            Text(
+                                "${offer.offerType.uppercase(Locale.US)} · ${offer.scope} · ${if (offer.isPublic) "Public" else "Private"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            StatusPill(
+                                FeeOfferBadgeText(offer),
+                                SarthiColors.GoldSoft,
+                                SarthiColors.GoldDark,
+                            )
+                            if (canWrite) {
+                                TextButton(onClick = {
+                                    vm?.saveFeeOffer(offer.copy(isActive = !offer.isActive), isEdit = true)
+                                }) {
+                                    Text(if (offer.isActive) "Disable" else "Enable")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminQrAndMonthlyRunTab(
+    state: SarthiUiState,
+    canWrite: Boolean,
+    vm: SarthiViewModel?,
+) {
+    val existing = state.adminBillingSettings
+    var upiId by remember(existing.upiId) { mutableStateOf(existing.upiId) }
+    var payeeName by remember(existing.payeeName) { mutableStateOf(existing.payeeName) }
+    var qrKey by remember(existing.qrStorageKey) { mutableStateOf(existing.qrStorageKey) }
+    var qrUrl by remember(existing.qrImageUrl) { mutableStateOf(existing.qrImageUrl) }
+    var instructions by remember(existing.paymentInstructions) { mutableStateOf(existing.paymentInstructions) }
+    var dueDayText by remember(existing.dueDayOfMonth) { mutableStateOf(existing.dueDayOfMonth.toString()) }
+    var billingPeriod by remember {
+        mutableStateOf(SimpleDateFormat("yyyy-MM", Locale.US).format(Date()))
+    }
+
+    LaunchedEffect(Unit) {
+        vm?.loadAdminBillingData()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // School QR & UPI Config
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                    Text("School QR & UPI Settings", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                }
+                UnifiedFileUploaderBar(
+                    label = "Payment QR Image",
+                    folder = "payment-qr",
+                    allowDocuments = false,
+                    allowCrop = false,
+                    currentUrl = qrUrl.takeIf { it.isNotBlank() },
+                    currentName = qrKey.takeIf { it.isNotBlank() },
+                    onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                        vm?.uploadMediaToR2("payment-qr", fileName, contentType, bytes, width, height, magicHex)
+                            ?: Result.failure(IllegalStateException("Uploader unavailable."))
+                    },
+                    onUploaded = { res ->
+                        qrKey = res.key
+                        qrUrl = res.url
+                    },
+                    onRemove = {
+                        qrKey = ""
+                        qrUrl = ""
+                    },
+                )
+                OutlinedTextField(
+                    value = upiId,
+                    onValueChange = { upiId = it.trim() },
+                    label = { Text("UPI ID (e.g. school@upi)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = payeeName,
+                    onValueChange = { payeeName = it },
+                    label = { Text("Payee / Account Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = dueDayText,
+                    onValueChange = { dueDayText = it },
+                    label = { Text("Monthly Due Day (1–28)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = instructions,
+                    onValueChange = { instructions = it },
+                    label = { Text("Parent Payment Instructions") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (canWrite) {
+                    Button(
+                        onClick = {
+                            vm?.saveBillingSettings(
+                                BillingSettingsDto(
+                                    schoolId = state.envConfig.schoolId,
+                                    upiId = upiId,
+                                    payeeName = payeeName,
+                                    qrStorageKey = qrKey,
+                                    qrImageUrl = qrUrl,
+                                    dueDayOfMonth = dueDayText.toIntOrNull()?.coerceIn(1, 28) ?: 10,
+                                    paymentInstructions = instructions,
+                                )
+                            )
+                        },
+                        enabled = !state.isBusy("billing_settings_save"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.isBusy("billing_settings_save")) "Saving..." else "Save QR & UPI Settings")
+                    }
+                }
+            }
+        }
+
+        // Monthly Billing Run Trigger
+        if (canWrite) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Monthly Billing Run", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    OutlinedTextField(
+                        value = billingPeriod,
+                        onValueChange = { billingPeriod = it.trim() },
+                        label = { Text("Billing Period (YYYY-MM)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { vm?.triggerMonthlyBilling(billingPeriod, dryRun = true) },
+                            enabled = !state.isBusy("monthly_billing_run"),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Dry Run")
+                        }
+                        Button(
+                            onClick = { vm?.triggerMonthlyBilling(billingPeriod, dryRun = false) },
+                            enabled = !state.isBusy("monthly_billing_run"),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Generate Now")
+                        }
+                    }
+                    state.lastMonthlyBillingResult?.let { res ->
+                        Surface(
+                            color = SarthiColors.InfoBg,
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                "${if (res.dryRun) "[DRY RUN] " else ""}Period ${res.period}: created ${res.createdCount}, skipped ${res.skippedCount}, total ${formatPaiseInr(res.totalAmountPaise)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InfoText,
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

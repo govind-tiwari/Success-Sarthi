@@ -4,6 +4,12 @@
   "installCommand": "npm install",
   "buildCommand": "npm run build",
   "regions": ["bom1"],
+  "crons": [
+    {
+      "path": "/api/cron/monthly-billing",
+      "schedule": "0 0 1 * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

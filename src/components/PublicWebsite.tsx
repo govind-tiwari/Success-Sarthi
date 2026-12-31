@@ -1,17 +1,19 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, User, X } from 'lucide-react';
+import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { UnifiedFileUploader, type UploadedAsset } from './ui/UnifiedFileUploader';
 import { saveAdmissionEnquiry } from '../lib/db/provider';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
+import { formatPaiseInr } from '../lib/fees/engine';
 import { DEFAULT_WEBSITE_CONFIG } from '../lib/seedData';
 import type {
   AdmissionRecord,
   DbProviderId,
+  FeeOffer,
   PublicContentItem,
   PublicTopper,
   SchoolClass,
@@ -185,6 +187,40 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [publicOffers, setPublicOffers] = useState<FeeOffer[]>([]);
+
+  useEffect(() => {
+    if (!settings.schoolId || !targetClass) {
+      setPublicOffers([]);
+      return;
+    }
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/fees/offers/public?schoolId=${encodeURIComponent(settings.schoolId)}&className=${encodeURIComponent(targetClass)}`,
+          {
+            method: 'GET',
+            signal: controller.signal,
+            cache: 'no-store',
+          }
+        );
+        if (!res.ok) {
+          setPublicOffers([]);
+          return;
+        }
+        const data = (await res.json().catch(() => ({}))) as { offers?: FeeOffer[] };
+        const safeOffers = Array.isArray(data.offers)
+          ? data.offers.filter((o) => o.isPublic === true && o.isActive === true && o.scope !== 'student')
+          : [];
+        setPublicOffers(safeOffers);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setPublicOffers([]);
+      }
+    })();
+    return () => controller.abort();
+  }, [settings.schoolId, targetClass]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -808,6 +844,56 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   {sec.subheading ||
                     'Submit an enquiry online. Documents are uploaded securely.'}
                 </p>
+
+                {publicOffers.length > 0 && (
+                  <div className="mt-5 rounded-lg border border-amber-200 bg-amber-50/70 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold text-[#0F2942]">
+                        <Tag className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                        Active Fee Offers for {targetClass}
+                      </p>
+                      <span className="text-[11px] font-medium text-amber-900">
+                        {publicOffers.length} {publicOffers.length === 1 ? 'offer' : 'offers'} available
+                      </span>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {publicOffers.map((offer) => {
+                        const savingsLabel =
+                          offer.offerType === 'bundle' && offer.bundleMonths > 0 && offer.bundleTotalPaise > 0
+                            ? `${offer.bundleMonths} months @ ${formatPaiseInr(offer.bundleTotalPaise)}`
+                            : offer.offerType === 'percentage' && offer.discountBps > 0
+                              ? `${(offer.discountBps / 100).toFixed(offer.discountBps % 100 === 0 ? 0 : 1)}% OFF`
+                              : offer.discountPaise > 0
+                                ? `Save ${formatPaiseInr(offer.discountPaise)}`
+                                : null;
+                        return (
+                          <div
+                            key={offer.id}
+                            className="rounded-md border border-amber-200/80 bg-white px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-semibold text-[#0F2942]">{offer.title}</span>
+                              {savingsLabel && (
+                                <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                  {savingsLabel}
+                                </span>
+                              )}
+                            </div>
+                            {offer.description && (
+                              <p className="mt-1 text-[11px] text-slate-600">{offer.description}</p>
+                            )}
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-medium text-slate-700">
+                                {offer.scope === 'class' ? 'Class Offer' : 'All Classes'}
+                              </span>
+                              {offer.expiryDate && <span>Valid till {offer.expiryDate}</span>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <form onSubmit={handleSubmit} className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>

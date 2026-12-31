@@ -23,7 +23,9 @@ export type UploadFolder =
   | 'homework'
   | 'receipts'
   | 'certificates'
-  | 'svg-studio';
+  | 'svg-studio'
+  | 'payment-qr'
+  | 'payment-proofs';
 
 export interface UploadedAsset {
   key: string;

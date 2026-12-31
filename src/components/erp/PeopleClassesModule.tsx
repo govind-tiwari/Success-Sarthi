@@ -25,6 +25,8 @@ import { ModalDialog } from '../ui/ModalDialog';
 import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
+import { auth } from '../../lib/firebase';
+import { computeEnrollmentInitialPeriod, rupeesToPaise } from '../../lib/fees/engine';
 import type {
   AdmissionRecord,
   AttendanceEvent,
@@ -179,6 +181,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuPhotoR2Key, setStuPhotoR2Key] = useState<string>('');
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
+  // Optional Enrollment Billing state (gracefully skips if fee API unreachable)
+  const [enrollFeeEnabled, setEnrollFeeEnabled] = useState(true);
+  const [enrollDate, setEnrollDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [enrollMonthlyFeeRupees, setEnrollMonthlyFeeRupees] = useState(() => {
+    const initialCls = classes[0];
+    return String(initialCls?.monthlyFee ?? 3000);
+  });
+  const [enrollInitialNote, setEnrollInitialNote] = useState('');
   const [stuFeedback, setStuFeedback] = useState<string | null>(null);
   const [stuFeedbackTone, setStuFeedbackTone] = useState<'ok' | 'err'>('ok');
   const [isSavingStudent, setIsSavingStudent] = useState(false);
@@ -273,6 +283,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
         'D',
       ])
     );
+
+  const enrollStartPeriodPreview = useMemo(() => {
+    try {
+      return computeEnrollmentInitialPeriod(enrollDate);
+    } catch {
+      return '';
+    }
+  }, [enrollDate]);
+
+  // Keep Enrollment Billing monthly fee prefilled when selected class/section changes
+  React.useEffect(() => {
+    const resolvedSection = sectionsEnabled ? stuSection : '';
+    const match = classes.find(
+      (c) => c.name === stuClass && (!sectionsEnabled || c.section === resolvedSection)
+    );
+    if (match && typeof match.monthlyFee === 'number') {
+      setEnrollMonthlyFeeRupees(String(match.monthlyFee));
+    }
+  }, [stuClass, stuSection, sectionsEnabled, classes]);
 
   const findDuplicateCardOwner = (
     codeOrUid: string,
@@ -450,6 +479,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
       const clsMatch = classes.find(
         (c) => c.name === stuClass && (!sectionsEnabled || c.section === resolvedSection)
       );
+      const parsedMonthlyFeeRupees = Number(enrollMonthlyFeeRupees);
+      const effectiveMonthlyFeeRupees =
+        enrollFeeEnabled && Number.isFinite(parsedMonthlyFeeRupees) && parsedMonthlyFeeRupees >= 0
+          ? parsedMonthlyFeeRupees
+          : clsMatch?.monthlyFee ?? 3000;
       const resolvedCard =
         stuCard.trim().toUpperCase() ||
         (normalizedUid
@@ -475,7 +509,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         guardianPhone: stuPhone.trim() || '+91 98000 00000',
         parentalConsent: false,
         status: 'active',
-        feeDue: clsMatch?.monthlyFee ?? 3000,
+        feeDue: effectiveMonthlyFeeRupees,
         attendancePct: 100,
         lastRemarks: 'New enrolment record created.',
         achievements: [],
@@ -492,8 +526,38 @@ export const PeopleClassesModule: React.FC<Props> = ({
         rec.loginId,
         `Enrolled ${rec.name} (${resolvedStream}) in ${formatClassLabel(rec.className, rec.section, sectionsEnabled)}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
       );
+      let billingNote = '';
+      if (enrollFeeEnabled && effectiveMonthlyFeeRupees > 0) {
+        try {
+          const token = await auth.currentUser?.getIdToken?.().catch(() => undefined);
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const feeRes = await fetch('/api/fees/admin/enroll', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({
+              schoolId: settings.schoolId,
+              studentId: rec.id,
+              className: rec.className,
+              section: rec.section || undefined,
+              enrollmentDate: enrollDate,
+              monthlyFeePaise: rupeesToPaise(effectiveMonthlyFeeRupees),
+              initialPaymentStatus: enrollInitialNote.trim() ? 'pending_note' : 'unpaid',
+              notes: enrollInitialNote.trim() || undefined,
+            }),
+          });
+          if (feeRes.ok) {
+            billingNote = ` · Fee enrolled from ${enrollStartPeriodPreview || enrollDate} (₹${effectiveMonthlyFeeRupees}/mo)`;
+          } else {
+            billingNote = ` · (Fee enrollment pending: API returned HTTP ${feeRes.status})`;
+          }
+        } catch {
+          billingNote = ' · (Fee enrollment skipped: billing API unreachable)';
+        }
+      }
       setStuFeedbackTone('ok');
-      setStuFeedback(`Enrolled ${rec.name} (${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''} · Default Password: password (must change on first login)`);
+      setStuFeedback(`Enrolled ${rec.name} (${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''}${billingNote} · Default Password: password (must change on first login)`);
       setStuName('');
       setStuLoginOverride('');
       setStuRollNo('');
@@ -506,6 +570,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       setStuPhotoR2Key('');
       setStuGuardian('');
       setStuPhone('');
+      setEnrollInitialNote('');
       setNfcStatusMsg(null);
     } catch (err) {
       setStuFeedbackTone('err');
@@ -1147,6 +1212,68 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     </p>
                   )}
                   {nfcStatusMsg && <p role="status" aria-live="polite" className="text-[11px] text-[#0F2942]">{nfcStatusMsg}</p>}
+                </div>
+
+                {/* Optional Enrollment Billing Strip */}
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-[#0F2942] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enrollFeeEnabled}
+                        onChange={(e) => setEnrollFeeEnabled(e.target.checked)}
+                      />
+                      Enrollment Billing (optional)
+                    </label>
+                    {enrollFeeEnabled && enrollStartPeriodPreview && (
+                      <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800">
+                        Start month: {enrollStartPeriodPreview} (Full month)
+                      </span>
+                    )}
+                  </div>
+                  {enrollFeeEnabled && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <div>
+                        <label htmlFor="enroll-billing-date" className="block text-[10px] font-medium text-slate-600">
+                          Enrollment Date
+                        </label>
+                        <input
+                          id="enroll-billing-date"
+                          type="date"
+                          value={enrollDate}
+                          onChange={(e) => setEnrollDate(e.target.value)}
+                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="enroll-monthly-fee" className="block text-[10px] font-medium text-slate-600">
+                          Monthly Fee (₹)
+                        </label>
+                        <input
+                          id="enroll-monthly-fee"
+                          type="number"
+                          min={0}
+                          step="1"
+                          value={enrollMonthlyFeeRupees}
+                          onChange={(e) => setEnrollMonthlyFeeRupees(e.target.value)}
+                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="enroll-payment-note" className="block text-[10px] font-medium text-slate-600">
+                          Initial Payment Note (optional)
+                        </label>
+                        <input
+                          id="enroll-payment-note"
+                          type="text"
+                          value={enrollInitialNote}
+                          onChange={(e) => setEnrollInitialNote(e.target.value)}
+                          placeholder="e.g. Admission fee paid"
+                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2">

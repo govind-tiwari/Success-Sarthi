@@ -16,13 +16,24 @@ import com.successsarthi.app.config.AppEnvironmentConfig
 import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.AdminEnrollFeeRequest
+import com.successsarthi.app.data.model.AdminStudentFeeOverviewResponse
 import com.successsarthi.app.data.model.AdmissionRecord
 import com.successsarthi.app.data.model.AdmissionSubmitRequest
 import com.successsarthi.app.data.model.AttendanceEvent
 import com.successsarthi.app.data.model.BillLineItem
+import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.CardReaderDevice
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeBill
+import com.successsarthi.app.data.model.FeeOfferDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
+import com.successsarthi.app.data.model.FeeQuoteDto
+import com.successsarthi.app.data.model.FeeQuoteRequest
+import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
+import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
 import com.successsarthi.app.data.model.NoticeRecord
 import com.successsarthi.app.data.model.Permissions
@@ -32,7 +43,9 @@ import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicToppers
 import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.SendFeeReminderRequest
 import com.successsarthi.app.data.model.StaffRecord
+import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentPortalData
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksRequest
@@ -136,6 +149,25 @@ data class SarthiUiState(
     val notificationsCategory: String = "all",
     val notificationsError: String? = null,
     val pendingDeepLinkRoute: String? = null,
+
+    // Fee Management, QR Payments, Offers & Receipts state (integer paise)
+    val publicFeeOffers: List<FeeOfferDto> = emptyList(),
+    val publicFeeOffersLoading: Boolean = false,
+    val studentFeeOverview: StudentFeeOverviewResponse? = null,
+    val studentFeeLoading: Boolean = false,
+    val studentFeeError: String? = null,
+    val activeFeeQuote: FeeQuoteDto? = null,
+    val feeQuoteLoading: Boolean = false,
+    val lastFeeSubmission: FeePaymentSubmissionDto? = null,
+    val activeFeeReceipt: FeeReceiptDto? = null,
+    val feeReceiptLoading: Boolean = false,
+    val adminBillingSettings: BillingSettingsDto = BillingSettingsDto(),
+    val adminFeeOffers: List<FeeOfferDto> = emptyList(),
+    val adminFeeSubmissions: List<FeePaymentSubmissionDto> = emptyList(),
+    val adminStudentFeeOverview: AdminStudentFeeOverviewResponse? = null,
+    val adminFeeLoading: Boolean = false,
+    val adminFeeError: String? = null,
+    val lastMonthlyBillingResult: GenerateMonthlyBillingResponse? = null,
 ) {
     fun isBusy(key: String): Boolean = key in busyKeys
 }
@@ -1776,7 +1808,13 @@ class SarthiViewModel(
     ): Result<UploadedMediaResult> {
         return try {
             val staff = _uiState.value.staffSession
-            val token = if (staff != null) maybeRefreshStaffToken(staff).idToken else null
+            val student = _uiState.value.studentSession
+            val token = when {
+                folder.startsWith("payment-proofs") && student != null -> student.token
+                staff != null -> maybeRefreshStaffToken(staff).idToken
+                student != null -> student.token
+                else -> null
+            }
             val schoolId = _uiState.value.envConfig.schoolId
             val presign = repo.presignUpload(
                 token = token,
@@ -2109,6 +2147,430 @@ class SarthiViewModel(
 
     fun consumePendingDeepLink() {
         _uiState.update { it.copy(pendingDeepLinkRoute = null) }
+    }
+
+    // ---- Fee Management, QR Payments, Offers & Receipts ----
+
+    fun loadPublicFeeOffers(className: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(publicFeeOffersLoading = true) }
+            try {
+                val offers = repo.loadPublicFeeOffers(className)
+                _uiState.update { it.copy(publicFeeOffers = offers, publicFeeOffersLoading = false) }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(publicFeeOffersLoading = false) }
+            }
+        }
+    }
+
+    fun loadStudentFeeOverview() {
+        val token = _uiState.value.studentSession?.token ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(studentFeeLoading = true, studentFeeError = null) }
+            try {
+                val overview = repo.loadStudentFeeOverview(token)
+                _uiState.update {
+                    it.copy(
+                        studentFeeOverview = overview,
+                        studentFeeLoading = false,
+                        studentFeeError = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        studentFeeLoading = false,
+                        studentFeeError = e.message ?: "Unable to load fee details.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun calculateFeeQuote(
+        billingPeriods: List<String>,
+        offerId: String? = null,
+        studentId: String? = null,
+        className: String? = null,
+    ) {
+        if (billingPeriods.isEmpty()) {
+            _uiState.update { it.copy(activeFeeQuote = null) }
+            return
+        }
+        val bearer = _uiState.value.studentSession?.token
+            ?: _uiState.value.staffSession?.idToken
+        val schoolId = _uiState.value.envConfig.schoolId
+        viewModelScope.launch {
+            _uiState.update { it.copy(feeQuoteLoading = true) }
+            try {
+                val quote = repo.calculateFeeQuote(
+                    request = FeeQuoteRequest(
+                        schoolId = schoolId,
+                        studentId = studentId,
+                        className = className,
+                        billingPeriods = billingPeriods,
+                        offerId = offerId?.takeIf { it.isNotBlank() },
+                    ),
+                    bearerToken = bearer,
+                )
+                _uiState.update { it.copy(activeFeeQuote = quote, feeQuoteLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        activeFeeQuote = FeeQuoteDto(rejectionReason = e.message ?: "Unable to compute quote."),
+                        feeQuoteLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearActiveFeeQuote() {
+        _uiState.update { it.copy(activeFeeQuote = null) }
+    }
+
+    fun submitStudentFeePayment(
+        request: FeePaymentSubmissionRequest,
+        onResult: (Result<FeePaymentSubmissionDto>) -> Unit = {},
+    ) {
+        val token = _uiState.value.studentSession?.token ?: run {
+            onResult(Result.failure(IllegalStateException("Student sign-in required.")))
+            return
+        }
+        if (_uiState.value.isBusy("fee_submit")) return
+        viewModelScope.launch {
+            setBusy("fee_submit", true)
+            try {
+                val submitted = repo.submitFeePayment(token, request)
+                _uiState.update {
+                    it.copy(
+                        lastFeeSubmission = submitted,
+                        statusMessage = "Payment proof submitted for verification.",
+                        studentFeeError = null,
+                    )
+                }
+                loadStudentFeeOverview()
+                onResult(Result.success(submitted))
+            } catch (e: Exception) {
+                val msg = e.message ?: "Payment submission failed."
+                _uiState.update { it.copy(studentFeeError = msg) }
+                onResult(Result.failure(e))
+            } finally {
+                setBusy("fee_submit", false)
+            }
+        }
+    }
+
+    fun clearLastFeeSubmission() {
+        _uiState.update { it.copy(lastFeeSubmission = null) }
+    }
+
+    fun loadFeeReceipt(receiptId: String) {
+        val bearer = _uiState.value.studentSession?.token
+            ?: _uiState.value.staffSession?.idToken
+            ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(feeReceiptLoading = true) }
+            try {
+                val receipt = repo.loadFeeReceipt(bearer, receiptId)
+                _uiState.update { it.copy(activeFeeReceipt = receipt, feeReceiptLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        feeReceiptLoading = false,
+                        errorMessage = e.message ?: "Unable to load receipt.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearActiveFeeReceipt() {
+        _uiState.update { it.copy(activeFeeReceipt = null) }
+    }
+
+    fun loadAdminBillingData(statusFilter: String = "pending_verification") {
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val settings = runCatching { repo.loadBillingSettings(token) }.getOrNull()
+                val offers = runCatching { repo.loadFeeOffers(token) }.getOrNull()
+                val submissions = runCatching { repo.loadFeeSubmissions(token, statusFilter) }.getOrNull()
+                _uiState.update { prev ->
+                    prev.copy(
+                        adminBillingSettings = settings ?: prev.adminBillingSettings,
+                        adminFeeOffers = offers ?: prev.adminFeeOffers,
+                        adminFeeSubmissions = submissions ?: prev.adminFeeSubmissions,
+                        adminFeeLoading = false,
+                        adminFeeError = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminFeeLoading = false,
+                        adminFeeError = e.message ?: "Unable to load billing data.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadAdminFeeSubmissions(statusFilter: String = "all") {
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val submissions = repo.loadFeeSubmissions(token, statusFilter)
+                _uiState.update { it.copy(adminFeeSubmissions = submissions, adminFeeLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminFeeLoading = false,
+                        adminFeeError = e.message ?: "Unable to load payment submissions.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadAdminStudentFeeOverview(studentId: String) {
+        val session = _uiState.value.staffSession ?: return
+        if (studentId.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val overview = repo.loadAdminStudentFeeOverview(token, studentId)
+                _uiState.update { it.copy(adminStudentFeeOverview = overview, adminFeeLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        adminFeeLoading = false,
+                        adminFeeError = e.message ?: "Unable to load student fee ledger.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveBillingSettings(settings: BillingSettingsDto, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("billing_settings_save")) return
+        viewModelScope.launch {
+            setBusy("billing_settings_save", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val saved = repo.saveBillingSettings(token, settings)
+                _uiState.update {
+                    it.copy(
+                        adminBillingSettings = saved,
+                        statusMessage = "QR & UPI billing settings saved.",
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to save billing settings.") }
+                onResult(false)
+            } finally {
+                setBusy("billing_settings_save", false)
+            }
+        }
+    }
+
+    fun saveFeeOffer(offer: FeeOfferDto, isEdit: Boolean, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("fee_offer_save")) return
+        viewModelScope.launch {
+            setBusy("fee_offer_save", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val saved = if (isEdit && offer.id.isNotBlank()) {
+                    repo.updateFeeOffer(token, offer)
+                } else {
+                    repo.createFeeOffer(token, offer)
+                }
+                _uiState.update { prev ->
+                    val updated = if (isEdit) {
+                        prev.adminFeeOffers.map { if (it.id == saved.id) saved else it }
+                    } else {
+                        listOf(saved) + prev.adminFeeOffers
+                    }
+                    prev.copy(
+                        adminFeeOffers = updated,
+                        statusMessage = if (isEdit) "Offer updated." else "Offer created.",
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to save offer.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_offer_save", false)
+            }
+        }
+    }
+
+    fun verifyFeeSubmission(
+        submissionId: String,
+        verifiedAmountPaise: Long,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("fee_verify_$submissionId")) return
+        viewModelScope.launch {
+            setBusy("fee_verify_$submissionId", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val updated = repo.verifyFeeSubmission(token, submissionId, verifiedAmountPaise)
+                _uiState.update { prev ->
+                    prev.copy(
+                        adminFeeSubmissions = prev.adminFeeSubmissions.map {
+                            if (it.id == submissionId) updated else it
+                        },
+                        statusMessage = "Payment verified & receipt issued.",
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to verify payment.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_verify_$submissionId", false)
+            }
+        }
+    }
+
+    fun rejectFeeSubmission(
+        submissionId: String,
+        reason: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("fee_reject_$submissionId")) return
+        viewModelScope.launch {
+            setBusy("fee_reject_$submissionId", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val updated = repo.rejectFeeSubmission(token, submissionId, reason)
+                _uiState.update { prev ->
+                    prev.copy(
+                        adminFeeSubmissions = prev.adminFeeSubmissions.map {
+                            if (it.id == submissionId) updated else it
+                        },
+                        statusMessage = "Payment submission rejected.",
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to reject payment.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_reject_$submissionId", false)
+            }
+        }
+    }
+
+    fun triggerMonthlyBilling(
+        period: String?,
+        dryRun: Boolean,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("monthly_billing_run")) return
+        viewModelScope.launch {
+            setBusy("monthly_billing_run", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val resp = repo.generateMonthlyBilling(
+                    token,
+                    GenerateMonthlyBillingRequest(
+                        schoolId = _uiState.value.envConfig.schoolId,
+                        period = period?.takeIf { it.isNotBlank() },
+                        dryRun = dryRun,
+                    ),
+                )
+                _uiState.update {
+                    it.copy(
+                        lastMonthlyBillingResult = resp,
+                        statusMessage = resp.message ?: if (dryRun) {
+                            "Dry run complete: ${resp.createdCount} invoice(s) would be generated."
+                        } else {
+                            "Generated ${resp.createdCount} invoice(s) for ${resp.period}."
+                        },
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Monthly billing run failed.") }
+                onResult(false)
+            } finally {
+                setBusy("monthly_billing_run", false)
+            }
+        }
+    }
+
+    fun enrollStudentFeePlan(
+        request: AdminEnrollFeeRequest,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("fee_enroll")) return
+        viewModelScope.launch {
+            setBusy("fee_enroll", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.enrollStudentFee(token, request)
+                _uiState.update { it.copy(statusMessage = "Student fee enrollment saved.", adminFeeError = null) }
+                loadAdminStudentFeeOverview(request.studentId)
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to enroll fee plan.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_enroll", false)
+            }
+        }
+    }
+
+    fun sendFeeReminder(
+        studentId: String,
+        billingPeriods: List<String>,
+        message: String? = null,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (_uiState.value.isBusy("fee_remind")) return
+        viewModelScope.launch {
+            setBusy("fee_remind", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.sendFeeReminder(
+                    token,
+                    SendFeeReminderRequest(
+                        schoolId = _uiState.value.envConfig.schoolId,
+                        studentId = studentId,
+                        billingPeriods = billingPeriods,
+                        message = message?.takeIf { it.isNotBlank() },
+                    ),
+                )
+                _uiState.update { it.copy(statusMessage = "Fee reminder sent to parent.", adminFeeError = null) }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to send reminder.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_remind", false)
+            }
+        }
     }
 
     override fun onCleared() {
