@@ -622,7 +622,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     <p className="mt-1 text-slate-600">{latestNotice.body}</p>
                   </div>
                 ) : (
-                  <p className="mt-3 text-xs text-slate-500">No notices published for your class yet.</p>
+                  <p className="mt-3 text-xs text-slate-500">You&apos;re all caught up — new notices for your class will appear right here.</p>
                 )}
               </div>
 
@@ -956,7 +956,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               </h2>
               <div className="mt-4 space-y-3 text-xs">
                 {myNotices.length === 0 ? (
-                  <p className="py-4 text-slate-500">No notices right now.</p>
+                  <p className="py-4 text-sm text-slate-500">You&apos;re all caught up — new circulars and reminders will show up here.</p>
                 ) : (
                   myNotices.map((n) => (
                     <div key={n.id} className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5">

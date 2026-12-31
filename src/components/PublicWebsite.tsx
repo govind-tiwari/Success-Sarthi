@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
+import { ArrowRight, Award, Check, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { LiquidHeartButton, MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -186,6 +186,14 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [notes, setNotes] = useState('');
   const [uploadedDoc, setUploadedDoc] = useState<UploadedAsset | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [copiedContact, setCopiedContact] = useState<'phone' | 'email' | null>(null);
+  const copyContact = (kind: 'phone' | 'email', value: string) => {
+    if (!value || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(value).then(() => {
+      setCopiedContact(kind);
+      window.setTimeout(() => setCopiedContact((cur) => (cur === kind ? null : cur)), 1800);
+    }).catch(() => {});
+  };
   const [likedPhotos, setLikedPhotos] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -845,14 +853,32 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <MapPin className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
                     <span>{settings.schoolAddress || 'Campus address updating shortly'}</span>
                   </p>
-                  <p className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-3.5 border border-slate-100">
-                    <Phone className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => settings.schoolPhone && copyContact('phone', settings.schoolPhone)}
+                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 hover:border-slate-300 hover:bg-white cursor-pointer"
+                    title={settings.schoolPhone ? 'Click to copy phone number' : undefined}
+                  >
+                    {copiedContact === 'phone' ? (
+                      <Check className="mt-0.5 h-4 w-4 text-emerald-600 shrink-0 anim-origin-pop" />
+                    ) : (
+                      <Phone className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
+                    )}
                     <span>{settings.schoolPhone || 'Contact school office'}</span>
-                  </p>
-                  <p className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-3.5 border border-slate-100">
-                    <Mail className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => settings.schoolEmail && copyContact('email', settings.schoolEmail)}
+                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 hover:border-slate-300 hover:bg-white cursor-pointer"
+                    title={settings.schoolEmail ? 'Click to copy email address' : undefined}
+                  >
+                    {copiedContact === 'email' ? (
+                      <Check className="mt-0.5 h-4 w-4 text-emerald-600 shrink-0 anim-origin-pop" />
+                    ) : (
+                      <Mail className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
+                    )}
                     <span>{settings.schoolEmail || 'admissions@successsarathi.com'}</span>
-                  </p>
+                  </button>
                 </div>
               </div>
             </div>
