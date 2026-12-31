@@ -46,7 +46,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
   ariaLabel,
   closeOnBackdrop = true,
   maxWidthClass = 'max-w-lg',
-  overlayClassName = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[3px] p-3 sm:p-4',
+  overlayClassName = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 sm:p-4',
   panelClassName = 'max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-xl bg-white p-4 sm:p-6 shadow-2xl',
   showCloseButton = false,
   closeButtonLabel = 'Close dialog',
@@ -76,12 +76,21 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     }
 
     const panel = panelRef.current;
-    // Compute origin-aware transform origin from last click within 1s
+    // Compute origin-aware transform origin from last click within 1s using unscaled layout box
     if (panel && lastPointerOrigin && Date.now() - lastPointerOrigin.ts < 1000) {
-      const rect = panel.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const rx = Math.max(0, Math.min(100, ((lastPointerOrigin.x - rect.left) / rect.width) * 100));
-        const ry = Math.max(0, Math.min(100, ((lastPointerOrigin.y - rect.top) / rect.height) * 100));
+      const width = panel.offsetWidth;
+      const height = panel.offsetHeight;
+      if (width > 0 && height > 0) {
+        let left = 0;
+        let top = 0;
+        let node: HTMLElement | null = panel;
+        while (node) {
+          left += node.offsetLeft - node.scrollLeft;
+          top += node.offsetTop - node.scrollTop;
+          node = node.offsetParent as HTMLElement | null;
+        }
+        const rx = Math.max(0, Math.min(100, ((lastPointerOrigin.x - left) / width) * 100));
+        const ry = Math.max(0, Math.min(100, ((lastPointerOrigin.y - top) / height) * 100));
         setTransformOrigin(`${rx.toFixed(1)}% ${ry.toFixed(1)}%`);
       } else {
         setTransformOrigin('50% 50%');
@@ -176,7 +185,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
           transformOrigin,
           transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
         }}
-        className={`${maxWidthClass} ${panelClassName} overscroll-contain focus:outline-none transition-[transform,opacity] duration-[240ms] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+        className={`${maxWidthClass} ${panelClassName} overscroll-contain focus:outline-none transition-[opacity,translate,scale] duration-[240ms] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:scale-none motion-reduce:opacity-100 ${
           entered
             ? 'opacity-100 scale-100 translate-y-0'
             : 'opacity-0 scale-[0.94] translate-y-2'

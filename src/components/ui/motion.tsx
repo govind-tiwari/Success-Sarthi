@@ -73,8 +73,8 @@ const MOTION_KEYFRAMES_CSS = `
   100% { transform: scale(1); }
 }
 @keyframes mk-shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(100%, 0, 0); }
 }
 @keyframes mk-indeterminate {
   0% { transform: translateX(-100%); }
@@ -150,8 +150,86 @@ export const MagneticButton = React.forwardRef<HTMLButtonElement, MagneticButton
     ref
   ) {
     const reduced = usePrefersReducedMotion();
-    const [offset, setOffset] = useState({ x: 0, y: 0 });
-    const [active, setActive] = useState(false);
+    const buttonRef = useRef<HTMLButtonElement | null>(null);
+    const innerRef = useRef<HTMLSpanElement | null>(null);
+    const rafRef = useRef<number | null>(null);
+    const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingOffsetRef = useRef({ x: 0, y: 0, active: false });
+
+    const setRefs = useCallback(
+      (node: HTMLButtonElement | null) => {
+        buttonRef.current = node;
+        if (typeof ref === 'function') ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref]
+    );
+
+    const flushTransform = useCallback(() => {
+      rafRef.current = null;
+      const btn = buttonRef.current;
+      const inner = innerRef.current;
+      if (!btn || !inner) return;
+      const { x, y, active } = pendingOffsetRef.current;
+
+      if (reduced) {
+        btn.style.transform = '';
+        btn.style.transition = 'none';
+        inner.style.transform = '';
+        inner.style.transition = 'none';
+        return;
+      }
+
+      if (!active && x === 0 && y === 0) {
+        btn.style.transition = `transform 420ms ${EASE_SPRING}`;
+        btn.style.transform = '';
+        inner.style.transition = `transform 460ms ${EASE_SPRING}`;
+        inner.style.transform = '';
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = setTimeout(() => {
+          if (!pendingOffsetRef.current.active && buttonRef.current && innerRef.current) {
+            buttonRef.current.style.transition = '';
+            innerRef.current.style.transition = '';
+          }
+        }, 480);
+        return;
+      }
+
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+      btn.style.transition = `transform 110ms ${EASE_OUT_EXPO}`;
+      btn.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+      inner.style.transition = `transform 130ms ${EASE_OUT_EXPO}`;
+      inner.style.transform = `translate3d(${(x * (innerMultiplier - 1)).toFixed(2)}px, ${(y * (innerMultiplier - 1)).toFixed(2)}px, 0)`;
+    }, [innerMultiplier, reduced]);
+
+    const scheduleFlush = useCallback(() => {
+      if (rafRef.current !== null) return;
+      rafRef.current = requestAnimationFrame(flushTransform);
+    }, [flushTransform]);
+
+    useEffect(() => {
+      return () => {
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+      };
+    }, []);
+
+    useEffect(() => {
+      if (reduced) {
+        pendingOffsetRef.current = { x: 0, y: 0, active: false };
+        if (buttonRef.current) {
+          buttonRef.current.style.transform = '';
+          buttonRef.current.style.transition = 'none';
+        }
+        if (innerRef.current) {
+          innerRef.current.style.transform = '';
+          innerRef.current.style.transition = 'none';
+        }
+      }
+    }, [reduced]);
 
     const handlePointerMove = useCallback(
       (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -163,62 +241,42 @@ export const MagneticButton = React.forwardRef<HTMLButtonElement, MagneticButton
         if (!rect.width || !rect.height) return;
         const relX = (e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
         const relY = (e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
-        setActive(true);
-        setOffset({
+        pendingOffsetRef.current = {
           x: Math.max(-1, Math.min(1, relX)) * strength,
           y: Math.max(-1, Math.min(1, relY)) * strength,
-        });
+          active: true,
+        };
+        scheduleFlush();
       },
-      [disabled, disableMagnetic, reduced, strength, onPointerMove]
+      [disabled, disableMagnetic, reduced, strength, onPointerMove, scheduleFlush]
     );
 
     const handlePointerLeave = useCallback(
       (e: React.PointerEvent<HTMLButtonElement>) => {
         onPointerLeave?.(e);
-        setActive(false);
-        setOffset({ x: 0, y: 0 });
+        pendingOffsetRef.current = { x: 0, y: 0, active: false };
+        scheduleFlush();
       },
-      [onPointerLeave]
+      [onPointerLeave, scheduleFlush]
     );
-
-    const outerTransition = reduced
-      ? 'none'
-      : active
-        ? `transform 110ms ${EASE_OUT_EXPO}`
-        : `transform 420ms ${EASE_SPRING}`;
-
-    const innerTransition = reduced
-      ? 'none'
-      : active
-        ? `transform 130ms ${EASE_OUT_EXPO}`
-        : `transform 460ms ${EASE_SPRING}`;
 
     return (
       <button
-        ref={ref}
+        ref={setRefs}
         type={type}
         disabled={disabled}
         onPointerMove={handlePointerMove}
         onPointerLeave={handlePointerLeave}
         className={cx(
-          'mk-anim relative inline-flex items-center justify-center will-change-transform',
+          'mk-anim relative inline-flex items-center justify-center',
           className
         )}
-        style={{
-          transform: reduced ? undefined : `translate3d(${offset.x.toFixed(2)}px, ${offset.y.toFixed(2)}px, 0)`,
-          transition: outerTransition,
-          ...style,
-        }}
+        style={style}
         {...rest}
       >
         <span
-          className={cx('inline-flex items-center justify-center gap-2 will-change-transform', innerClassName)}
-          style={{
-            transform: reduced
-              ? undefined
-              : `translate3d(${(offset.x * (innerMultiplier - 1)).toFixed(2)}px, ${(offset.y * (innerMultiplier - 1)).toFixed(2)}px, 0)`,
-            transition: innerTransition,
-          }}
+          ref={innerRef}
+          className={cx('inline-flex items-center justify-center gap-2', innerClassName)}
         >
           {children}
         </span>
@@ -280,8 +338,9 @@ export const HoldToConfirmButton = React.forwardRef<
   const reduced = usePrefersReducedMotion();
   const [holding, setHolding] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const [progress, setProgress] = useState(0);
 
+  const fillRef = useRef<HTMLSpanElement | null>(null);
+  const srRef = useRef<HTMLSpanElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const startTimeRef = useRef<number | null>(null);
   const progressRef = useRef(0);
@@ -315,7 +374,12 @@ export const HoldToConfirmButton = React.forwardRef<
   const setProgressValue = useCallback((val: number) => {
     const clamped = Math.max(0, Math.min(1, val));
     progressRef.current = clamped;
-    setProgress(clamped);
+    if (fillRef.current) {
+      fillRef.current.style.transform = `scaleX(${clamped.toFixed(4)})`;
+    }
+    if (srRef.current && holdingRef.current) {
+      srRef.current.textContent = `Hold progress ${Math.round(clamped * 100)}%`;
+    }
     onProgressRef.current?.(clamped);
   }, []);
 
@@ -439,6 +503,7 @@ export const HoldToConfirmButton = React.forwardRef<
       {...rest}
     >
       <span
+        ref={fillRef}
         aria-hidden="true"
         className={cx(
           'pointer-events-none absolute inset-y-0 left-0 origin-left',
@@ -446,7 +511,7 @@ export const HoldToConfirmButton = React.forwardRef<
         )}
         style={{
           width: '100%',
-          transform: `scaleX(${progress.toFixed(4)})`,
+          transform: 'scaleX(0)',
           transition: reduced ? 'none' : holding ? 'none' : `transform 160ms ${EASE_OUT_EXPO}`,
         }}
       />
@@ -457,11 +522,11 @@ export const HoldToConfirmButton = React.forwardRef<
             ? holdingLabel
             : children}
       </span>
-      <span className="sr-only">
+      <span ref={srRef} className="sr-only">
         {confirmed
           ? 'Confirmed'
           : holding
-            ? `Hold progress ${Math.round(progress * 100)}%`
+            ? `Hold progress ${Math.round(progressRef.current * 100)}%`
             : 'Press and hold to confirm'}
       </span>
     </button>
@@ -526,7 +591,7 @@ export const ProgressMorphButton = React.forwardRef<
         aria-busy={isLoading}
         data-status={status}
         className={cx(
-          'mk-anim relative inline-flex items-center justify-center overflow-hidden transition-all',
+          'mk-anim relative inline-flex items-center justify-center overflow-hidden transition-[background-color,color,box-shadow,transform,opacity]',
           isLoading && 'pointer-events-none',
           isSuccess && 'bg-emerald-600 text-white',
           className
@@ -534,9 +599,6 @@ export const ProgressMorphButton = React.forwardRef<
         style={{
           transitionDuration: reduced ? '0ms' : '280ms',
           transitionTimingFunction: EASE_OUT_EXPO,
-          minHeight: isLoading ? `${morphHeightPx}px` : undefined,
-          paddingTop: isLoading ? 0 : undefined,
-          paddingBottom: isLoading ? 0 : undefined,
           ...style,
         }}
         {...rest}
@@ -544,7 +606,7 @@ export const ProgressMorphButton = React.forwardRef<
         {/* Label layer */}
         <span
           className={cx(
-            'inline-flex items-center justify-center gap-2 transition-all',
+            'inline-flex items-center justify-center gap-2 transition-[transform,opacity]',
             isLoading || isSuccess ? 'scale-90 opacity-0' : 'scale-100 opacity-100'
           )}
           style={{
@@ -559,7 +621,7 @@ export const ProgressMorphButton = React.forwardRef<
         <span
           aria-hidden={!isLoading}
           className={cx(
-            'pointer-events-none absolute inset-0 flex items-center transition-opacity',
+            'pointer-events-none absolute inset-0 flex items-center px-2 transition-opacity',
             isLoading ? 'opacity-100' : 'opacity-0'
           )}
           style={{ transitionDuration: reduced ? '0ms' : '200ms' }}
@@ -570,10 +632,10 @@ export const ProgressMorphButton = React.forwardRef<
           >
             {clampedProgress !== null ? (
               <span
-                className={cx('block h-full rounded-full', barClassName)}
+                className={cx('block h-full w-full origin-left rounded-full', barClassName)}
                 style={{
-                  width: `${clampedProgress}%`,
-                  transition: reduced ? 'none' : `width 200ms ${EASE_OUT_EXPO}`,
+                  transform: `scaleX(${(clampedProgress / 100).toFixed(4)})`,
+                  transition: reduced ? 'none' : `transform 200ms ${EASE_OUT_EXPO}`,
                 }}
               />
             ) : (
@@ -682,8 +744,9 @@ export function SquashToggle({
       ? { track: 'h-6 w-11 p-0.5', thumb: 20, stretchW: 26, shift: 20 }
       : { track: 'h-7 w-13 p-0.5', thumb: 24, stretchW: 32, shift: 24 };
 
-  const thumbWidth = stretching && !reduced ? dims.stretchW : dims.thumb;
-  const translateX = checked ? dims.shift - (thumbWidth - dims.thumb) : 0;
+  const scaleX = stretching && !reduced ? dims.stretchW / dims.thumb : 1;
+  const stretchOffset = stretching && !reduced ? (dims.stretchW - dims.thumb) / 2 : 0;
+  const translateX = checked ? dims.shift - stretchOffset : stretchOffset;
 
   return (
     <div className={cx('inline-flex items-center gap-2.5', className)}>
@@ -707,14 +770,12 @@ export function SquashToggle({
       >
         <span
           aria-hidden="true"
-          className={cx('block rounded-full shadow-sm will-change-transform', thumbClassName)}
+          className={cx('block rounded-full shadow-sm', thumbClassName)}
           style={{
             height: `${dims.thumb}px`,
-            width: `${thumbWidth}px`,
-            transform: `translate3d(${translateX}px, 0, 0) scaleY(${stretching && !reduced ? 0.92 : 1})`,
-            transition: reduced
-              ? 'none'
-              : `transform 260ms ${EASE_SPRING}, width 160ms ${EASE_OUT_EXPO}`,
+            width: `${dims.thumb}px`,
+            transform: `translate3d(${translateX}px, 0, 0) scaleX(${scaleX.toFixed(3)}) scaleY(${stretching && !reduced ? 0.92 : 1})`,
+            transition: reduced ? 'none' : `transform 260ms ${EASE_SPRING}`,
           }}
         />
       </button>
@@ -777,10 +838,9 @@ export function SlidingTabPill<T extends string = string>({
 
   const [pill, setPill] = useState<{
     left: number;
-    right: number;
+    width: number;
     ready: boolean;
-    dir: 'left' | 'right';
-  }>({ left: 0, right: 0, ready: false, dir: 'right' });
+  }>({ left: 0, width: 0, ready: false });
 
   const measure = useCallback(() => {
     const container = containerRef.current;
@@ -789,17 +849,14 @@ export function SlidingTabPill<T extends string = string>({
 
     const cRect = container.getBoundingClientRect();
     const aRect = activeEl.getBoundingClientRect();
-    const nextLeft = aRect.left - cRect.left;
-    const nextRight = cRect.right - aRect.right;
-    const dir =
-      prevLeftRef.current === null || nextLeft >= prevLeftRef.current ? 'right' : 'left';
+    const nextLeft = Math.max(0, aRect.left - cRect.left);
+    const nextWidth = Math.max(0, aRect.width);
     prevLeftRef.current = nextLeft;
 
     setPill({
-      left: Math.max(0, nextLeft),
-      right: Math.max(0, nextRight),
+      left: nextLeft,
+      width: nextWidth,
       ready: true,
-      dir,
     });
   }, [value]);
 
@@ -815,10 +872,6 @@ export function SlidingTabPill<T extends string = string>({
     return () => ro.disconnect();
   }, [measure]);
 
-  // Leading edge moves faster than trailing edge for elastic stretch glide
-  const leftDuration = pill.dir === 'right' ? '320ms' : '180ms';
-  const rightDuration = pill.dir === 'right' ? '180ms' : '320ms';
-
   return (
     <div
       ref={containerRef}
@@ -832,13 +885,13 @@ export function SlidingTabPill<T extends string = string>({
       {pill.ready && (
         <span
           aria-hidden="true"
-          className={cx('mk-anim pointer-events-none absolute top-1 bottom-1 rounded-lg', pillClassName)}
+          className={cx('mk-anim pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg', pillClassName)}
           style={{
-            left: `${pill.left}px`,
-            right: `${pill.right}px`,
+            width: `${pill.width}px`,
+            transform: `translate3d(${pill.left}px, 0, 0)`,
             transition: reduced
               ? 'none'
-              : `left ${leftDuration} ${EASE_OUT_EXPO}, right ${rightDuration} ${EASE_OUT_EXPO}`,
+              : `transform 260ms ${EASE_OUT_EXPO}, width 260ms ${EASE_OUT_EXPO}`,
           }}
         />
       )}
@@ -898,7 +951,7 @@ export function BlurMorphIcon({
   const reduced = usePrefersReducedMotion();
   const transition = reduced
     ? 'none'
-    : `opacity ${durationMs}ms ${EASE_OUT_EXPO}, transform ${durationMs}ms ${EASE_OUT_EXPO}, filter ${durationMs}ms ${EASE_OUT_EXPO}`;
+    : `opacity ${durationMs}ms ${EASE_OUT_EXPO}, transform ${durationMs}ms ${EASE_OUT_EXPO}`;
 
   return (
     <span className={cx('relative inline-flex items-center justify-center', className)}>
@@ -907,8 +960,7 @@ export function BlurMorphIcon({
         className="mk-anim inline-flex items-center justify-center"
         style={{
           opacity: active ? 0 : 1,
-          transform: reduced ? undefined : active ? 'scale(0.65) rotate(-12deg)' : 'scale(1) rotate(0deg)',
-          filter: reduced ? undefined : active ? 'blur(4px)' : 'blur(0px)',
+          transform: reduced ? undefined : active ? 'scale(0.65) rotate(-12deg)' : undefined,
           transition,
         }}
       >
@@ -919,8 +971,7 @@ export function BlurMorphIcon({
         className="mk-anim absolute inset-0 inline-flex items-center justify-center"
         style={{
           opacity: active ? 1 : 0,
-          transform: reduced ? undefined : active ? 'scale(1) rotate(0deg)' : 'scale(0.65) rotate(12deg)',
-          filter: reduced ? undefined : active ? 'blur(0px)' : 'blur(4px)',
+          transform: reduced ? undefined : active ? undefined : 'scale(0.65) rotate(12deg)',
           transition,
         }}
       >
@@ -1174,7 +1225,7 @@ export function SearchExpand({
   return (
     <div
       className={cx(
-        'mk-anim relative inline-flex h-10 items-center overflow-hidden rounded-full border border-slate-200 bg-white transition-all focus-within:border-[#0F2942] focus-within:ring-2 focus-within:ring-[#0F2942]/15',
+        'mk-anim relative inline-flex h-10 items-center overflow-hidden rounded-full border border-slate-200 bg-white transition-[width,border-color,box-shadow] focus-within:border-[#0F2942] focus-within:ring-2 focus-within:ring-[#0F2942]/15',
         expanded ? expandedWidthClassName : 'w-10',
         className
       )}
@@ -1297,7 +1348,7 @@ export function SkeletonHandoff({
 
   const transition = reduced
     ? 'none'
-    : `opacity ${durationMs}ms ${EASE_OUT_EXPO}, transform ${durationMs}ms ${EASE_OUT_EXPO}, filter ${durationMs}ms ${EASE_OUT_EXPO}`;
+    : `opacity ${durationMs}ms ${EASE_OUT_EXPO}, transform ${durationMs}ms ${EASE_OUT_EXPO}`;
 
   return (
     <>
@@ -1307,8 +1358,7 @@ export function SkeletonHandoff({
           className="mk-anim"
           style={{
             opacity: loading ? 0 : 1,
-            transform: reduced ? undefined : loading ? 'translateY(4px)' : 'translateY(0)',
-            filter: reduced ? undefined : loading ? 'blur(2px)' : 'blur(0)',
+            transform: reduced || !loading ? undefined : 'translate3d(0, 4px, 0) scale(0.985)',
             transition,
           }}
         >
@@ -1325,14 +1375,18 @@ export function SkeletonHandoff({
           >
             {skeleton ?? (
               <div
-                className={cx('h-full w-full', skeletonClassName)}
-                style={{
-                  backgroundImage:
-                    'linear-gradient(90deg, rgba(226,232,240,0.9) 25%, rgba(241,245,249,1) 50%, rgba(226,232,240,0.9) 75%)',
-                  backgroundSize: '200% 100%',
-                  animation: reduced ? 'none' : 'mk-shimmer 1.35s ease-in-out infinite',
-                }}
-              />
+                className={cx('relative h-full w-full overflow-hidden bg-slate-200/90', skeletonClassName)}
+              >
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    transform: 'translate3d(-100%, 0, 0)',
+                    background:
+                      'linear-gradient(90deg, transparent 0%, rgba(241,245,249,0.95) 50%, transparent 100%)',
+                    animation: reduced ? 'none' : 'mk-shimmer 1.35s ease-in-out infinite',
+                  }}
+                />
+              </div>
             )}
           </div>
         )}
@@ -1372,20 +1426,88 @@ export const VelocityTiltCard = React.forwardRef<HTMLDivElement, VelocityTiltCar
     ref
   ) {
     const reduced = usePrefersReducedMotion();
+    const cardRef = useRef<HTMLDivElement | null>(null);
     const lastRef = useRef<{ x: number; y: number; t: number } | null>(null);
     const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [tilt, setTilt] = useState({ rx: 0, ry: 0, active: false });
+    const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const rafRef = useRef<number | null>(null);
+    const pendingTiltRef = useRef<{ rx: number; ry: number; active: boolean }>({
+      rx: 0,
+      ry: 0,
+      active: false,
+    });
+
+    const setRefs = useCallback(
+      (node: HTMLDivElement | null) => {
+        cardRef.current = node;
+        if (typeof ref === 'function') ref(node);
+        else if (ref) ref.current = node;
+      },
+      [ref]
+    );
+
+    const flushTilt = useCallback(() => {
+      rafRef.current = null;
+      const el = cardRef.current;
+      if (!el) return;
+      const { rx, ry, active } = pendingTiltRef.current;
+
+      if (reduced) {
+        el.style.transform = '';
+        el.style.transition = 'none';
+        return;
+      }
+
+      if (!active) {
+        el.style.transition = `transform 460ms ${EASE_SPRING}`;
+        el.style.transform = '';
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = setTimeout(() => {
+          if (!pendingTiltRef.current.active && cardRef.current) {
+            cardRef.current.style.transition = '';
+          }
+        }, 480);
+        return;
+      }
+
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+      el.style.transition = `transform 100ms ${EASE_OUT_EXPO}`;
+      el.style.transform = `perspective(${perspectivePx}px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+    }, [perspectivePx, reduced]);
+
+    const scheduleTilt = useCallback(() => {
+      if (rafRef.current !== null) return;
+      rafRef.current = requestAnimationFrame(flushTilt);
+    }, [flushTilt]);
 
     useEffect(() => {
       return () => {
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
       };
     }, []);
 
+    useEffect(() => {
+      if (reduced && cardRef.current) {
+        pendingTiltRef.current = { rx: 0, ry: 0, active: false };
+        cardRef.current.style.transform = '';
+        cardRef.current.style.transition = 'none';
+      }
+    }, [reduced]);
+
     const resetTilt = useCallback(() => {
       lastRef.current = null;
-      setTilt({ rx: 0, ry: 0, active: false });
-    }, []);
+      if (settleTimerRef.current) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+      pendingTiltRef.current = { rx: 0, ry: 0, active: false };
+      scheduleTilt();
+    }, [scheduleTilt]);
 
     const handlePointerMove = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1399,20 +1521,22 @@ export const VelocityTiltCard = React.forwardRef<HTMLDivElement, VelocityTiltCar
           const vy = ((e.clientY - prev.y) / dt) * 16;
           const ry = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, vx * velocityFactor * 8));
           const rx = Math.max(-maxTiltDeg, Math.min(maxTiltDeg, -vy * velocityFactor * 8));
-          setTilt({ rx, ry, active: true });
+          pendingTiltRef.current = { rx, ry, active: true };
+          scheduleTilt();
           if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
           settleTimerRef.current = setTimeout(() => {
-            setTilt({ rx: 0, ry: 0, active: false });
+            pendingTiltRef.current = { rx: 0, ry: 0, active: false };
+            scheduleTilt();
           }, 90);
         }
         lastRef.current = { x: e.clientX, y: e.clientY, t: now };
       },
-      [maxTiltDeg, onPointerMove, reduced, velocityFactor]
+      [maxTiltDeg, onPointerMove, reduced, scheduleTilt, velocityFactor]
     );
 
     return (
       <div
-        ref={ref}
+        ref={setRefs}
         onPointerMove={handlePointerMove}
         onPointerLeave={(e) => {
           onPointerLeave?.(e);
@@ -1422,18 +1546,8 @@ export const VelocityTiltCard = React.forwardRef<HTMLDivElement, VelocityTiltCar
           onPointerUp?.(e);
           resetTilt();
         }}
-        className={cx('mk-anim will-change-transform', className)}
-        style={{
-          transform: reduced
-            ? undefined
-            : `perspective(${perspectivePx}px) rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
-          transition: reduced
-            ? 'none'
-            : tilt.active
-              ? `transform 100ms ${EASE_OUT_EXPO}`
-              : `transform 460ms ${EASE_SPRING}`,
-          ...style,
-        }}
+        className={cx('mk-anim', className)}
+        style={style}
         {...rest}
       >
         {children}
@@ -1491,21 +1605,21 @@ export function MaskReveal({
 }: MaskRevealProps) {
   const reduced = usePrefersReducedMotion();
   const ref = useRef<HTMLDivElement | null>(null);
-  // Start visible on SSR / without IntersectionObserver so content is never trapped invisible
+  // Start visible on SSR / above-the-fold / without IntersectionObserver to prevent flicker
   const [revealed, setRevealed] = useState(true);
+  const [settled, setSettled] = useState(true);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (reduced) {
+    return () => {
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (reduced || immediate || typeof IntersectionObserver === 'undefined') {
       setRevealed(true);
-      return;
-    }
-    if (immediate) {
-      setRevealed(false);
-      const id = requestAnimationFrame(() => setRevealed(true));
-      return () => cancelAnimationFrame(id);
-    }
-    if (typeof IntersectionObserver === 'undefined') {
-      setRevealed(true);
+      setSettled(true);
       return;
     }
     const el = ref.current;
@@ -1514,17 +1628,23 @@ export function MaskReveal({
     const rect = el.getBoundingClientRect();
     if (rect.top < window.innerHeight && rect.bottom > 0) {
       setRevealed(true);
+      setSettled(true);
       return;
     }
 
+    setSettled(false);
     setRevealed(false);
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting) {
             setRevealed(true);
+            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+            settleTimerRef.current = setTimeout(() => setSettled(true), delayMs + durationMs + 30);
             if (once) observer.disconnect();
           } else if (!once) {
+            if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+            setSettled(false);
             setRevealed(false);
           }
         }
@@ -1533,20 +1653,21 @@ export function MaskReveal({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [immediate, once, reduced, threshold]);
+  }, [delayMs, durationMs, immediate, once, reduced, threshold]);
 
   const show = reduced || revealed;
+  const clearEffects = reduced || (show && settled);
 
   return (
     <div
       ref={ref}
-      className={cx('mk-anim will-change-transform', className)}
+      className={cx('mk-anim', className)}
       style={{
-        clipPath: show ? 'inset(0% 0% 0% 0%)' : HIDDEN_CLIPS[direction],
+        clipPath: clearEffects ? undefined : show ? 'inset(0% 0% 0% 0%)' : HIDDEN_CLIPS[direction],
         opacity: show ? 1 : 0,
-        transform: show ? 'translate3d(0, 0, 0)' : HIDDEN_OFFSETS[direction],
-        transition: reduced
-          ? 'none'
+        transform: clearEffects ? undefined : show ? 'translate3d(0, 0, 0)' : HIDDEN_OFFSETS[direction],
+        transition: reduced || clearEffects
+          ? undefined
           : `clip-path ${durationMs}ms ${EASE_OUT_EXPO} ${delayMs}ms, opacity ${Math.round(durationMs * 0.7)}ms ${EASE_OUT_EXPO} ${delayMs}ms, transform ${durationMs}ms ${EASE_OUT_EXPO} ${delayMs}ms`,
         ...style,
       }}
@@ -1720,16 +1841,65 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
   ) {
     const reduced = usePrefersReducedMotion();
     const internalRef = useRef<HTMLDivElement | null>(null);
+    const contentRef = useRef<HTMLDivElement | null>(null);
     const touchStartYRef = useRef<number | null>(null);
     const wheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [pullY, setPullY] = useState(0);
-    const [pulling, setPulling] = useState(false);
+    const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const rafRef = useRef<number | null>(null);
+    const pullStateRef = useRef({ y: 0, pulling: false });
+
+    const flushPull = useCallback(() => {
+      rafRef.current = null;
+      const content = contentRef.current;
+      if (!content) return;
+      const { y, pulling } = pullStateRef.current;
+
+      if (reduced) {
+        content.style.transform = '';
+        content.style.transition = 'none';
+        return;
+      }
+
+      if (pulling && y !== 0) {
+        if (clearTimerRef.current) {
+          clearTimeout(clearTimerRef.current);
+          clearTimerRef.current = null;
+        }
+        content.style.transition = 'none';
+        content.style.transform = `translate3d(0, ${y}px, 0)`;
+        return;
+      }
+
+      content.style.transition = `transform 420ms ${EASE_SPRING}`;
+      content.style.transform = '';
+      if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = setTimeout(() => {
+        if (!pullStateRef.current.pulling && contentRef.current) {
+          contentRef.current.style.transition = '';
+        }
+      }, 440);
+    }, [reduced]);
+
+    const schedulePull = useCallback(() => {
+      if (rafRef.current !== null) return;
+      rafRef.current = requestAnimationFrame(flushPull);
+    }, [flushPull]);
 
     useEffect(() => {
       return () => {
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
+        if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
       };
     }, []);
+
+    useEffect(() => {
+      if (reduced && contentRef.current) {
+        pullStateRef.current = { y: 0, pulling: false };
+        contentRef.current.style.transform = '';
+        contentRef.current.style.transition = 'none';
+      }
+    }, [reduced]);
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -1750,9 +1920,9 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
 
     const release = useCallback(() => {
       touchStartYRef.current = null;
-      setPulling(false);
-      setPullY(0);
-    }, []);
+      pullStateRef.current = { y: 0, pulling: false };
+      schedulePull();
+    }, [schedulePull]);
 
     const handleTouchStart = useCallback(
       (e: React.TouchEvent<HTMLDivElement>) => {
@@ -1776,14 +1946,14 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
         const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
 
         if ((atTop && delta > 0) || (atBottom && delta < 0)) {
-          setPulling(true);
-          setPullY(rubber(delta));
-        } else if (pullY !== 0) {
-          setPulling(false);
-          setPullY(0);
+          pullStateRef.current = { y: rubber(delta), pulling: true };
+          schedulePull();
+        } else if (pullStateRef.current.y !== 0) {
+          pullStateRef.current = { y: 0, pulling: false };
+          schedulePull();
         }
       },
-      [onTouchMove, pullY, reduced, rubber]
+      [onTouchMove, reduced, rubber, schedulePull]
     );
 
     const handleWheel = useCallback(
@@ -1796,19 +1966,20 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
         const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
 
         if ((atTop && e.deltaY < 0) || (atBottom && e.deltaY > 0)) {
-          setPulling(true);
-          setPullY((prev) => {
-            const next = prev + rubber(-e.deltaY * 0.25);
-            return Math.max(-maxPullPx * 0.45, Math.min(maxPullPx * 0.45, next));
-          });
+          const next = pullStateRef.current.y + rubber(-e.deltaY * 0.25);
+          pullStateRef.current = {
+            y: Math.max(-maxPullPx * 0.45, Math.min(maxPullPx * 0.45, next)),
+            pulling: true,
+          };
+          schedulePull();
           if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
           wheelTimerRef.current = setTimeout(() => {
-            setPulling(false);
-            setPullY(0);
+            pullStateRef.current = { y: 0, pulling: false };
+            schedulePull();
           }, 110);
         }
       },
-      [maxPullPx, onWheel, reduced, rubber]
+      [maxPullPx, onWheel, reduced, rubber, schedulePull]
     );
 
     return (
@@ -1829,17 +2000,7 @@ export const RubberBandScroll = React.forwardRef<HTMLDivElement, RubberBandScrol
         style={style}
         {...rest}
       >
-        <div
-          className="mk-anim will-change-transform"
-          style={{
-            transform: reduced || pullY === 0 ? undefined : `translate3d(0, ${pullY}px, 0)`,
-            transition: reduced
-              ? 'none'
-              : pulling
-                ? 'none'
-                : `transform 420ms ${EASE_SPRING}`,
-          }}
-        >
+        <div ref={contentRef} className="mk-anim">
           {children}
         </div>
       </div>

@@ -41,7 +41,6 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [gatewayPaymentId, setGatewayPaymentId] = useState('');
   const [gatewaySignature, setGatewaySignature] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string; seq?: number } | null>(null);
-  const [feedbackSeq, setFeedbackSeq] = useState(0);
   const [isIssuing, setIsIssuing] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<FeeBill | null>(null);
   const [returnBillId, setReturnBillId] = useState<string | null>(null);
@@ -118,13 +117,11 @@ export const BillingCounterModule: React.FC<Props> = ({
         const hasAnyGatewayField = Boolean(orderId || paymentId || signature);
         if (hasAnyGatewayField) {
           if (!orderId || !paymentId || !signature) {
-            const nextSeq = feedbackSeq + 1;
-            setFeedbackSeq(nextSeq);
-            setFeedback({
+            setFeedback((prev) => ({
               tone: 'err',
               text: 'To cryptographically verify an online payment, enter Order ID, Payment ID, and Signature together (or leave all three blank to record as a manual counter reference).',
-              seq: nextSeq,
-            });
+              seq: (prev?.seq ?? 0) + 1,
+            }));
             return;
           }
           const res = await fetch('/api/payments/verify', {
@@ -141,9 +138,11 @@ export const BillingCounterModule: React.FC<Props> = ({
           });
           const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
           if (!res.ok || !verify?.verified) {
-            const nextSeq = feedbackSeq + 1;
-            setFeedbackSeq(nextSeq);
-            setFeedback({ tone: 'err', text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}`, seq: nextSeq });
+            setFeedback((prev) => ({
+              tone: 'err',
+              text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}`,
+              seq: (prev?.seq ?? 0) + 1,
+            }));
             return;
           }
           gatewayEventId = paymentId;
@@ -188,13 +187,17 @@ export const BillingCounterModule: React.FC<Props> = ({
         gatewayEventId && gatewayEventId.startsWith('manual_ref_')
           ? ' (recorded as manual payment reference — unverified online)'
           : '';
-      const nextSeq = feedbackSeq + 1;
-      setFeedbackSeq(nextSeq);
-      setFeedback({ tone: 'ok', text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.`, seq: nextSeq });
+      setFeedback((prev) => ({
+        tone: 'ok',
+        text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.`,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
     } catch (err) {
-      const nextSeq = feedbackSeq + 1;
-      setFeedbackSeq(nextSeq);
-      setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to issue receipt.', seq: nextSeq });
+      setFeedback((prev) => ({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to issue receipt.',
+        seq: (prev?.seq ?? 0) + 1,
+      }));
     } finally {
       setIsIssuing(false);
     }
@@ -228,29 +231,6 @@ export const BillingCounterModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <style>{`
-        @keyframes ss-billing-shake {
-          0%, 100% { transform: translateX(0); }
-          18% { transform: translateX(-6px); }
-          36% { transform: translateX(6px); }
-          54% { transform: translateX(-4px); }
-          72% { transform: translateX(3px); }
-          88% { transform: translateX(-1px); }
-        }
-        @keyframes ss-billing-pulse-ok {
-          0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.35); transform: scale(0.99); }
-          50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); transform: scale(1.005); }
-          100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); transform: scale(1); }
-        }
-        @keyframes ss-billing-receipt-in {
-          0% { opacity: 0.4; transform: translateY(6px) scale(0.985); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.25); }
-          60% { opacity: 1; transform: translateY(0) scale(1.005); box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
-          100% { opacity: 1; transform: translateY(0) scale(1); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
-        }
-        .ss-billing-shake { animation: ss-billing-shake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
-        .ss-billing-pulse-ok { animation: ss-billing-pulse-ok 520ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-billing-receipt-in { animation: ss-billing-receipt-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-      `}</style>
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 no-print">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Unified Billing Counter</h2>
@@ -319,7 +299,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                 <div
                   key="no-lookup-match"
                   role="alert"
-                  className="ss-billing-shake mt-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+                  className="anim-shake-error mt-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
                 >
                   No student matches &ldquo;{lookup.trim()}&rdquo;
                 </div>
@@ -347,7 +327,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                     type="button"
                     onClick={() => toggleSku(item.sku)}
                     disabled={item.stock <= 0}
-                    className={`flex items-center justify-between rounded-md border px-3 py-2.5 text-left text-xs transition-all duration-150 ease-out active:scale-[0.98] cursor-pointer ${
+                    className={`flex items-center justify-between rounded-md border px-3 py-2.5 text-left text-xs transition-[color,background-color,border-color,transform] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
                       checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942] shadow-xs' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
                     }`}
                   >
@@ -460,7 +440,7 @@ export const BillingCounterModule: React.FC<Props> = ({
               type="button"
               onClick={() => void handleIssueBill()}
               disabled={!matchedStudent || cartItems.length === 0 || isIssuing}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#0F2942] px-6 py-3 text-sm font-semibold text-white shadow-sm transition-all duration-150 ease-out hover:bg-[#1A3D5C] hover:shadow-md active:scale-[0.97] disabled:opacity-50 disabled:shadow-none cursor-pointer"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#0F2942] px-6 py-3 text-sm font-semibold text-white shadow-sm transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-[#1A3D5C] hover:shadow-md active:scale-[0.97] disabled:opacity-50 disabled:shadow-none cursor-pointer"
             >
               {isIssuing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Receipt className="h-4 w-4" aria-hidden="true" />}
               {isIssuing ? 'Issuing Receipt...' : 'Issue Receipt'}
@@ -474,8 +454,8 @@ export const BillingCounterModule: React.FC<Props> = ({
               aria-live="polite"
               className={`rounded-md border px-3.5 py-2.5 text-xs font-medium transition-colors ${
                 feedback.tone === 'err'
-                  ? 'ss-billing-shake border-rose-200 bg-rose-50 text-rose-900'
-                  : 'ss-billing-pulse-ok border-emerald-200 bg-emerald-50 text-emerald-900'
+                  ? 'anim-shake-error border-rose-200 bg-rose-50 text-rose-900'
+                  : 'anim-pulse-confirm border-emerald-200 bg-emerald-50 text-emerald-900'
               }`}
             >
               {feedback.text}
@@ -498,7 +478,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             )}
           </div>
           {activeReceipt ? (
-            <div key={activeReceipt.id} className="ss-billing-receipt-in print-only-area mt-4 space-y-3 rounded-lg border-t border-slate-200 pt-4 text-xs">
+            <div key={activeReceipt.id} className="print-only-area mt-4 space-y-3 rounded-lg border-t border-slate-200 pt-4 text-xs">
               <div className="flex justify-between">
                 <div>
                   <p className="font-display text-lg font-semibold text-[#0F2942]">Success Sarthi</p>
@@ -682,7 +662,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                 setReturnBillId(null);
                 setReturnReason('');
               }}
-              className="inline-flex min-h-[38px] items-center rounded-md bg-rose-700 px-4 py-2 text-xs font-semibold text-white transition-all duration-150 hover:bg-rose-800 active:scale-[0.97] cursor-pointer"
+              className="inline-flex min-h-[38px] items-center rounded-md bg-rose-700 px-4 py-2 text-xs font-semibold text-white transition-[color,background-color,border-color,transform] duration-150 hover:bg-rose-800 active:scale-[0.97] cursor-pointer"
             >
               Confirm Return
             </button>

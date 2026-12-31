@@ -852,29 +852,6 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <style>{`
-        @keyframes ss-people-stagger-in {
-          0% { opacity: 0; transform: translateY(6px); }
-          100% { opacity: 1; transform: translateY(0); }
-        }
-        @keyframes ss-people-confirm-pop {
-          0% { opacity: 0; transform: scale(0.88); }
-          70% { opacity: 1; transform: scale(1.04); }
-          100% { opacity: 1; transform: scale(1); }
-        }
-        @keyframes ss-people-danger-ring {
-          0%, 100% { box-shadow: 0 0 0 0 rgba(190, 18, 60, 0.35); }
-          50% { box-shadow: 0 0 0 4px rgba(190, 18, 60, 0); }
-        }
-        @keyframes ss-people-pulse-ok {
-          0% { opacity: 0.6; transform: translateY(2px); }
-          100% { opacity: 1; transform: translateY(0); }
-        }
-        .ss-people-stagger { animation: ss-people-stagger-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-people-confirm { animation: ss-people-confirm-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-people-confirm-btn { animation: ss-people-danger-ring 1.4s ease-in-out infinite; }
-        .ss-people-pulse-ok { animation: ss-people-pulse-ok 200ms ease-out both; }
-      `}</style>
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 no-print">
         <div>
           <h2 className="font-display text-2xl font-semibold text-[#0F2942]">People, Admissions & Classes</h2>
@@ -888,7 +865,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               key={t}
               type="button"
               onClick={() => setSubTab(t)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-all duration-150 ease-out active:scale-[0.97] cursor-pointer ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-[color,background-color,border-color,transform] duration-150 ease-out active:scale-[0.97] cursor-pointer ${
                 subTab === t ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -972,7 +949,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </button>
               </div>
             </div>
-            {seqSavedMsg && <p role="status" aria-live="polite" className="ss-people-pulse-ok mt-2 text-xs font-medium text-emerald-700">{seqSavedMsg}</p>}
+            {seqSavedMsg && <p role="status" aria-live="polite" className="anim-pulse-confirm mt-2 text-xs font-medium text-emerald-700">{seqSavedMsg}</p>}
           </form>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -1270,13 +1247,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredStudents.map((s, idx) => {
+                      {filteredStudents.map((s) => {
                         const delKey = `stu:${s.id}`;
                         return (
                           <tr
                             key={s.id}
-                            className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
-                            style={{ animationDelay: `${Math.min(idx * 22, 220)}ms` }}
+                            className="hover:bg-slate-50 transition-colors duration-150"
                           >
                             <td className="px-4 py-2.5">
                               <div className="flex items-center gap-2.5">
@@ -1363,7 +1339,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                                 {confirmDeleteKey === delKey ? (
-                                  <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
+                                  <span className="anim-origin-pop inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -1372,7 +1348,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                         onAddAudit('DELETE_STUDENT', 'student', s.loginId, `Deleted student ${s.name}`);
                                         setConfirmDeleteKey(null);
                                       }}
-                                      className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
+                                      className="ring-1 ring-rose-300 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                     >
                                       Confirm
                                     </button>
@@ -2237,13 +2213,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {admissionsPagination.pageItems.map((a, idx) => {
+                  {admissionsPagination.pageItems.map((a) => {
                     const delKey = `adm:${a.id}`;
                     return (
                       <tr
                         key={a.id}
-                        className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
-                        style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
+                        className="hover:bg-slate-50 transition-colors duration-150"
                       >
                         <td className="px-4 py-2.5">
                           <p className="font-semibold text-slate-900">{a.applicantName}</p>
@@ -2323,7 +2298,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                             {confirmDeleteKey === delKey ? (
-                              <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
+                              <span className="anim-origin-pop inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -2331,7 +2306,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                     onAddAudit('DELETE_ADMISSION', 'admission', a.id, `Deleted enquiry ${a.applicantName}`);
                                     setConfirmDeleteKey(null);
                                   }}
-                                  className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
+                                  className="ring-1 ring-rose-300 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                 >
                                   Confirm
                                 </button>
@@ -2455,14 +2430,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
       {subTab === 'classes' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {classes.map((c, idx) => {
+            {classes.map((c) => {
               const liveCount = getClassStudentCount(c);
               const delKey = `cls:${c.id}`;
               return (
                 <div
                   key={c.id}
-                  className="ss-people-stagger rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3 transition-shadow duration-150 hover:shadow-sm"
-                  style={{ animationDelay: `${Math.min(idx * 40, 320)}ms` }}
+                  className="rounded-lg border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3 transition-shadow duration-150 hover:shadow-sm"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -2485,7 +2459,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         {confirmDeleteKey === delKey ? (
-                          <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
+                          <span className="anim-origin-pop inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                             <button
                               type="button"
                               onClick={() => {
@@ -2493,7 +2467,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 onAddAudit('DELETE_CLASS', 'class', formatClassLabel(c.name, c.section, sectionsEnabled), 'Deleted class record');
                                 setConfirmDeleteKey(null);
                               }}
-                              className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
+                              className="ring-1 ring-rose-300 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                             >
                               Del
                             </button>
@@ -2650,13 +2624,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {staff.map((st, idx) => {
+                    {staff.map((st) => {
                       const delKey = `stf:${st.id}`;
                       return (
                         <tr
                           key={st.id}
-                          className="ss-people-stagger hover:bg-slate-50 transition-colors duration-150"
-                          style={{ animationDelay: `${Math.min(idx * 25, 220)}ms` }}
+                          className="hover:bg-slate-50 transition-colors duration-150"
                         >
                           <td className="px-4 py-2.5">
                             <p className="font-semibold text-slate-900">{st.name}</p>
@@ -2704,7 +2677,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                               {confirmDeleteKey === delKey ? (
-                                <span className="ss-people-confirm inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
+                                <span className="anim-origin-pop inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5">
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2712,7 +2685,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                       onAddAudit('DELETE_STAFF', 'staff', st.loginId, `Deleted staff ${st.name}`);
                                       setConfirmDeleteKey(null);
                                     }}
-                                    className="ss-people-confirm-btn rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
+                                    className="ring-1 ring-rose-300 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
                                   >
                                     Del
                                   </button>

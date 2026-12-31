@@ -240,18 +240,17 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [exitingImpersonation, setExitingImpersonation] = useState(false);
 
-  // Sliding tab pill geometry (front edge leads, back edge catches up)
+  // Sliding tab pill geometry (GPU-composited transform only, zero layout thrash)
   const navContainerRef = useRef<HTMLElement | null>(null);
   const navBtnRefs = useRef<Partial<Record<ModuleKey, HTMLButtonElement | null>>>({});
-  const prevPillTopRef = useRef<number | null>(null);
   const [pillStyle, setPillStyle] = useState<{
     top: number;
-    bottom: number;
-    direction: 'down' | 'up';
+    height: number;
     ready: boolean;
-  }>({ top: 0, bottom: 0, direction: 'down', ready: false });
+  }>({ top: 0, height: 0, ready: false });
 
-  // Stagger arrival flag on module switches (Doherty-threshold snappy <=320ms)
+  // Stagger arrival flag on module switches (skip initial mount to prevent blink/double-render)
+  const prevModuleRef = useRef<ModuleKey | null>(null);
   const [moduleEntered, setModuleEntered] = useState(true);
 
   useEffect(() => {
@@ -332,12 +331,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       const container = navContainerRef.current;
       const activeBtn = navBtnRefs.current[currentModule];
       if (!container || !activeBtn) return;
-      const top = activeBtn.offsetTop;
-      const bottom = Math.max(0, container.scrollHeight - (activeBtn.offsetTop + activeBtn.offsetHeight));
-      const prevTop = prevPillTopRef.current;
-      const direction: 'down' | 'up' = prevTop !== null && top < prevTop ? 'up' : 'down';
-      prevPillTopRef.current = top;
-      setPillStyle({ top, bottom, direction, ready: true });
+      setPillStyle({
+        top: activeBtn.offsetTop,
+        height: activeBtn.offsetHeight,
+        ready: true,
+      });
     };
 
     updatePill();
@@ -346,6 +344,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   }, [currentModule, visibleNav.length, effectiveRole, sidebarOpen]);
 
   useEffect(() => {
+    if (prevModuleRef.current === null) {
+      prevModuleRef.current = currentModule;
+      return;
+    }
+    if (prevModuleRef.current === currentModule) return;
+    prevModuleRef.current = currentModule;
+
     if (typeof window === 'undefined') return;
     const reduce =
       typeof window.matchMedia === 'function' &&
@@ -503,7 +508,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       {sidebarOpen && (
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[2px] transition-opacity duration-200 lg:hidden motion-reduce:transition-none"
+          className="fixed inset-0 z-40 bg-slate-900/45 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
@@ -547,11 +552,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             <span
               aria-hidden="true"
               style={{
-                top: `${pillStyle.top}px`,
-                bottom: `${pillStyle.bottom}px`,
-                transitionProperty: 'top, bottom',
-                transitionDuration:
-                  pillStyle.direction === 'down' ? '290ms, 170ms' : '170ms, 290ms',
+                top: 0,
+                height: `${pillStyle.height}px`,
+                transform: `translate3d(0, ${pillStyle.top}px, 0)`,
+                transitionProperty: 'transform',
+                transitionDuration: '240ms',
                 transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
               }}
               className="pointer-events-none absolute left-3 right-3 rounded-md bg-[#0F2942] shadow-xs motion-reduce:transition-none"
@@ -677,13 +682,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             >
               <span className="relative flex h-5 w-5 items-center justify-center">
                 <Menu
-                  className={`absolute h-5 w-5 transition-[opacity,transform,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+                  className={`absolute h-5 w-5 transition-[opacity,scale,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:scale-none motion-reduce:blur-none ${
                     sidebarOpen ? 'opacity-0 scale-75 blur-[2px]' : 'opacity-100 scale-100 blur-0'
                   }`}
                   aria-hidden="true"
                 />
                 <X
-                  className={`absolute h-5 w-5 transition-[opacity,transform,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:blur-none ${
+                  className={`absolute h-5 w-5 transition-[opacity,scale,filter] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:scale-none motion-reduce:blur-none ${
                     sidebarOpen ? 'opacity-100 scale-100 blur-0' : 'opacity-0 scale-75 blur-[2px]'
                   }`}
                   aria-hidden="true"
@@ -782,8 +787,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         <main id="main-content" className="flex-1 p-4 sm:p-6 max-w-[1200px] w-full mx-auto">
           <div
             key={currentModule}
-            className={`transition-[opacity,transform] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
-              moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
+            className={`transition-opacity duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:opacity-100 ${
+              moduleEntered ? 'opacity-100' : 'opacity-0'
             }`}
           >
           {!isAuthorizedForActive && activeKey !== 'overview' && (
@@ -907,7 +912,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   <div
                     key={stat.label}
                     style={{ transitionDelay: `${idx * 40}ms` }}
-                    className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-xs motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                    className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-xs motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                       moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                     }`}
                   >
@@ -923,7 +928,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <div
                   style={{ transitionDelay: '120ms' }}
-                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                     moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                   }`}
                 >
@@ -939,7 +944,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                             props.onTrackModule(action.key);
                           }}
                           style={{ transitionDelay: `${140 + idx * 35}ms` }}
-                          className={`min-h-[44px] rounded-md border border-slate-200 bg-slate-50/80 p-3 text-left transition-[opacity,transform,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#0F2942] hover:bg-white cursor-pointer motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                          className={`min-h-[44px] rounded-md border border-slate-200 bg-slate-50/80 p-3 text-left transition-[opacity,translate,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#0F2942] hover:bg-white cursor-pointer motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                             moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
                           }`}
                         >
@@ -957,7 +962,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
                 <div
                   style={{ transitionDelay: '160ms' }}
-                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:transform-none motion-reduce:opacity-100 ${
+                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                     moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                   }`}
                 >

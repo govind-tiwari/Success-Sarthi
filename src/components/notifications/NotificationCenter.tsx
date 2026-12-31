@@ -257,24 +257,6 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
   return (
     <div ref={panelRef} className="relative no-print print:hidden">
-      <style>{`
-        @keyframes ss-notif-menu-grow {
-          0% { opacity: 0; transform: scale(0.92) translateY(-4px); }
-          100% { opacity: 1; transform: scale(1) translateY(0); }
-        }
-        @keyframes ss-notif-blur-morph {
-          0% { opacity: 0; filter: blur(4px); transform: scale(0.72); }
-          100% { opacity: 1; filter: blur(0); transform: scale(1); }
-        }
-        @keyframes ss-notif-item-in {
-          0% { opacity: 0; transform: translateY(6px); }
-          100% { opacity: 1; transform: translateY(0); }
-        }
-        .ss-notif-menu { transform-origin: top right; animation: ss-notif-menu-grow 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-notif-badge { animation: ss-notif-blur-morph 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-notif-item { animation: ss-notif-item-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-        .ss-notif-scroll { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
-      `}</style>
       <button
         ref={bellRef}
         type="button"
@@ -287,13 +269,12 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         aria-haspopup="dialog"
         aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
         data-testid="notification-bell-button"
-        className="relative inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 transition-all duration-150 ease-out hover:bg-slate-50 hover:text-[#0F2942] active:scale-95 cursor-pointer"
+        className="relative inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-slate-50 hover:text-[#0F2942] active:scale-95 cursor-pointer"
       >
         <Bell className={`h-4 w-4 transition-transform duration-200 ${open ? 'scale-110 rotate-[-8deg] text-[#0F2942]' : ''}`} aria-hidden="true" />
         {unreadCount > 0 && (
           <span
-            key={unreadCount}
-            className="ss-notif-badge absolute -right-1.5 -top-1.5 flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm"
+            className="absolute -right-1.5 -top-1.5 flex min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
@@ -304,7 +285,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         <div
           role="dialog"
           aria-label="Notification Center"
-          className="ss-notif-menu fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+          className="anim-origin-pop [--origin-x:50%] [--origin-y:0%] sm:[--origin-x:100%] sm:[--origin-y:0%] fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
             <div>
@@ -401,7 +382,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             </div>
           )}
 
-          <div className="ss-notif-scroll max-h-[380px] overflow-y-auto divide-y divide-slate-100">
+          <div className="overscroll-rubber max-h-[380px] overflow-y-auto divide-y divide-slate-100">
             {loading && items.length === 0 ? (
               <div className="flex items-center justify-center py-12 text-slate-500">
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -415,13 +396,12 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 </p>
               </div>
             ) : (
-              items.map((item, idx) => (
+              items.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => void handleClickItem(item)}
-                  style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
-                  className={`ss-notif-item flex w-full items-start gap-2.5 px-4 py-3 text-left transition-colors duration-150 hover:bg-slate-50 active:scale-[0.99] cursor-pointer ${
+                  className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-[color,background-color,transform] duration-150 hover:bg-slate-50 active:scale-[0.99] cursor-pointer ${
                     item.isRead ? 'bg-white' : 'bg-amber-50/40'
                   }`}
                 >
