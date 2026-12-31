@@ -3,6 +3,8 @@ package com.successsarthi.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -878,17 +880,33 @@ fun PublicHomeScreen(
                                             ContactLine(Icons.Outlined.LocationOn, campusAddress)
                                             CopyableContactCard(
                                                 icon = Icons.Outlined.Phone,
-                                                label = "Phone",
+                                                label = "Tap to call",
                                                 value = campusPhone,
-                                                copied = copiedContact == "phone",
-                                                onCopy = { copyContact("phone", campusPhone) },
+                                                copied = false,
+                                                onCopy = {
+                                                    val digits = campusPhone.filter { it.isDigit() || it == '+' }
+                                                    if (digits.isNotBlank()) {
+                                                        haptics.tap()
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")))
+                                                        }
+                                                    }
+                                                },
                                             )
                                             CopyableContactCard(
                                                 icon = Icons.Outlined.MailOutline,
-                                                label = "Email",
+                                                label = "Tap to email",
                                                 value = campusEmail,
-                                                copied = copiedContact == "email",
-                                                onCopy = { copyContact("email", campusEmail) },
+                                                copied = false,
+                                                onCopy = {
+                                                    val cleanEmail = campusEmail.trim()
+                                                    if (cleanEmail.contains("@")) {
+                                                        haptics.tap()
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$cleanEmail")))
+                                                        }
+                                                    }
+                                                },
                                             )
                                             HorizontalDivider(
                                                 modifier = Modifier.padding(vertical = SarthiSpacing.xs),

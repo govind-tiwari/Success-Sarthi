@@ -360,6 +360,12 @@ fun StudentPortalScreen(
             return@Scaffold
         }
 
+        LaunchedEffect(state.statusMessage, state.errorMessage) {
+            if (!state.statusMessage.isNullOrBlank() || !state.errorMessage.isNullOrBlank()) {
+                kotlinx.coroutines.delay(1_000L)
+                vm?.clearBanner()
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
