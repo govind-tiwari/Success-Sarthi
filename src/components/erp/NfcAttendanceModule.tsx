@@ -352,6 +352,51 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     }
   };
 
+  const handleRegisterThisDeviceAsReader = () => {
+    if (isSavingReader) return;
+    setIsSavingReader(true);
+    try {
+      const storageKey = 'sarthi_web_reader_code';
+      let deviceCode = '';
+      if (typeof window !== 'undefined') {
+        try {
+          deviceCode = localStorage.getItem(storageKey) || '';
+          if (!deviceCode) {
+            deviceCode = `PHN-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+            localStorage.setItem(storageKey, deviceCode);
+          }
+        } catch {
+          deviceCode = `PHN-${Date.now().toString(36).slice(-6).toUpperCase()}`;
+        }
+      } else {
+        deviceCode = `PHN-${Date.now().toString(36).slice(-6).toUpperCase()}`;
+      }
+      const existing = readers.find((r) => r.deviceCode.toUpperCase() === deviceCode.toUpperCase());
+      if (existing) {
+        const updated: CardReaderDevice = { ...existing, approved: true, lastSeen: 'Active now' };
+        onUpdateReader(updated);
+        setSelectedReaderId(updated.id);
+        onAddAudit('UPDATE_READER', 'reader', updated.deviceCode, `Approved current device ${updated.name}`);
+      } else {
+        const isMobile = typeof navigator !== 'undefined' && /android|iphone|ipad|mobile/i.test(navigator.userAgent);
+        const created: CardReaderDevice = {
+          id: `rdr-dev-${deviceCode.toLowerCase()}`,
+          name: isMobile ? 'Phone Scanner' : 'Web Counter Scanner',
+          deviceCode,
+          gate: 'Main Gate',
+          kind: isMobile ? 'android-phone' : 'nfc-reader',
+          approved: true,
+          lastSeen: 'Just added',
+        };
+        onAddReader(created);
+        setSelectedReaderId(created.id);
+        onAddAudit('ADD_READER', 'reader', created.deviceCode, `Registered current device as reader (${created.name})`);
+      }
+    } finally {
+      setIsSavingReader(false);
+    }
+  };
+
   const matchLocalPerson = (rawUpper: string, compactUid: string) => {
     const stu = students.find((s) => {
       if (s.cardUid && compactUid.length >= 4 && normalizeNfcUid(s.cardUid) === compactUid) return true;
@@ -1207,15 +1252,29 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 id="nfc-active-reader"
                 value={selectedReaderId}
                 onChange={(e) => setSelectedReaderId(e.target.value)}
-                disabled={isProcessingTap}
+                disabled={isProcessingTap || readers.length === 0}
                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm disabled:opacity-60"
               >
+                {readers.length === 0 && (
+                  <option value="">No readers registered — add below</option>
+                )}
                 {readers.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name} ({r.gate}) — {r.approved ? 'Approved' : 'Blocked'}
                   </option>
                 ))}
               </select>
+              {readers.length === 0 && (
+                <button
+                  type="button"
+                  disabled={isSavingReader}
+                  onClick={handleRegisterThisDeviceAsReader}
+                  className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                >
+                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                  Use This Phone / Device as Reader
+                </button>
+              )}
             </div>
             <div className="flex-1">
               <label htmlFor="nfc-card-input" className="block text-xs font-medium text-slate-700">Tap / Enter Card UID or Code</label>
@@ -1430,7 +1489,18 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
         {/* Readers CRUD */}
         <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-[#0F2942]">Approved Readers & Phones</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#0F2942]">Approved Readers & Phones</h3>
+            <button
+              type="button"
+              disabled={isSavingReader}
+              onClick={handleRegisterThisDeviceAsReader}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942] bg-white px-2.5 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            >
+              <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+              Use This Device
+            </button>
+          </div>
           <div className="divide-y divide-slate-100">
             {readers.map((r) => {
               const delKey = `rdr:${r.id}`;

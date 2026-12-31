@@ -367,10 +367,24 @@ fun StaffErpScreen(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (canScanAttendance && nfcReady) {
+                                        val hasApprovedReader = state.availableReaders.any { it.approved } ||
+                                            snapshot?.readers?.any { it.approved } == true
                                         StatusPill(
-                                            text = if (registrationScanCallback != null) "Link Card" else "Scanner On",
-                                            containerColor = if (registrationScanCallback != null) SarthiColors.GoldSoft else SarthiColors.SuccessBg,
-                                            contentColor = if (registrationScanCallback != null) SarthiColors.GoldDark else SarthiColors.SuccessText,
+                                            text = when {
+                                                registrationScanCallback != null -> "Link Card"
+                                                hasApprovedReader -> "Scanner On"
+                                                else -> "Setup Reader"
+                                            },
+                                            containerColor = when {
+                                                registrationScanCallback != null -> SarthiColors.GoldSoft
+                                                hasApprovedReader -> SarthiColors.SuccessBg
+                                                else -> SarthiColors.WarningBg
+                                            },
+                                            contentColor = when {
+                                                registrationScanCallback != null -> SarthiColors.GoldDark
+                                                hasApprovedReader -> SarthiColors.SuccessText
+                                                else -> SarthiColors.WarningText
+                                            },
                                         )
                                     }
                                 }
@@ -582,17 +596,40 @@ fun StaffErpScreen(
                 }
                 PortalModuleKey.ATTENDANCE -> {
                     item {
+                        val canManageReaders = Permissions.canWriteCollection(role, approval, "readers")
                         NfcAttendanceModule(
                             snapshot = snapshot,
+                            readers = state.availableReaders.ifEmpty { snapshot.readers },
+                            selectedReaderId = state.selectedReaderId,
                             lastScannedCode = state.lastScannedNfcCode,
+                            lastAttendanceResult = state.lastAttendanceResult,
                             isProcessingTap = state.nfcProcessingTap,
+                            simulateOffline = state.simulateOffline,
+                            pendingOfflineCount = state.pendingOfflineTapsCount,
+                            isSyncingOffline = state.isSyncingOffline,
                             voiceAlertsEnabled = state.voiceAlertsEnabled,
+                            canManageReaders = canManageReaders,
+                            busyKeys = state.busyKeys,
                             currentUserEmail = staff?.email,
                             currentUserName = staff?.displayName,
                             currentUserRole = role,
                             onOpenReaderMode = onOpenNfcReaderMode,
+                            onToggleSimulateOffline = { vm?.setSimulateOffline(it) },
+                            onSyncOfflineQueue = { vm?.syncPendingNfcQueue() },
                             onToggleVoiceAlerts = onToggleVoiceAlerts,
                             onTestVoiceAlert = onTestVoiceAlert,
+                            onSelectReader = { vm?.selectNfcReader(it) },
+                            onUseThisPhoneAsReader = { name, gate ->
+                                vm?.registerCurrentPhoneAsReader(context, name, gate)
+                            },
+                            onSaveReader = { reader, selectAfter, cb ->
+                                vm?.upsertReader(reader, selectAfter, cb) ?: cb(false)
+                            },
+                            onToggleReaderApproval = { vm?.toggleReaderApproval(it) },
+                            onDeleteReader = { vm?.deleteReader(it) },
+                            onRecordManualCorrection = { stu, reason, cb ->
+                                vm?.recordManualAttendanceCorrection(stu, reason, cb) ?: cb(false)
+                            },
                             onRecordTap = onRecordNfcTap,
                         )
                     }
@@ -730,6 +767,24 @@ fun StaffErpScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     AttendanceResultCard(result = popupResult)
+                    val isReaderUnauthorized = popupResult.outcome ==
+                        com.successsarthi.app.attendance.AttendanceOutcome.READER_UNAUTHORIZED
+                    val canApproveReader = Permissions.canWriteCollection(role, approval, "readers")
+                    if (isReaderUnauthorized && canApproveReader) {
+                        Button(
+                            onClick = {
+                                vm?.registerCurrentPhoneAsReader(context)
+                            },
+                            enabled = "reader_save" !in state.busyKeys,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SarthiColors.GoldDark,
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text("Use This Phone as Reader", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

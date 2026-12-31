@@ -34,6 +34,7 @@ class AttendanceProcessor(
         reader: CardReaderDevice?,
         session: AttendanceSessionOption?,
         offlineQueueEnabled: Boolean,
+        simulateOffline: Boolean = false,
     ): AttendanceProcessResult {
         val nowMs = System.currentTimeMillis()
         val clientEventId = "nfc-${UUID.randomUUID()}"
@@ -67,7 +68,38 @@ class AttendanceProcessor(
             )
         }
 
-        // 2. Check reader device authorization before sending
+        // 2. Simulated offline queue mode (matches Web "Simulate Offline" toggle)
+        val normalizedCredentialEarly = if (cardResult.credentialType.equals("RAW_UID", ignoreCase = true)) {
+            ApduProtocol.normalizeNfcIdentifier(cardResult.credential)
+        } else {
+            cardResult.credential.trim()
+        }
+        if (simulateOffline) {
+            val queuedRequest = NfcTapRequest(
+                schoolId = schoolId,
+                readerId = reader?.id?.ifBlank { "unknown" } ?: "unknown",
+                credentialType = cardResult.credentialType,
+                credential = normalizedCredentialEarly,
+                technology = cardResult.technology,
+                sessionId = session?.id?.ifBlank { defaultSessionId() } ?: defaultSessionId(),
+                clientEventId = clientEventId,
+                timestamp = formatIsoIst(nowMs),
+            )
+            val current = sessionStore.loadPendingNfcTaps()
+            sessionStore.savePendingNfcTaps(listOf(queuedRequest) + current.take(99))
+            return AttendanceProcessResult(
+                outcome = AttendanceOutcome.PENDING_SYNC,
+                title = "Saved to Offline Queue",
+                message = "Card ${maskCredential(normalizedCredentialEarly)} queued locally. Attendance will be confirmed after syncing to the server.",
+                technology = cardResult.technology,
+                credentialType = cardResult.credentialType,
+                credentialPreview = maskCredential(normalizedCredentialEarly),
+                clientEventId = clientEventId,
+                timestampMs = nowMs,
+            )
+        }
+
+        // 3. Check reader device authorization before sending
         if (reader == null || !reader.approved) {
             return AttendanceProcessResult(
                 outcome = AttendanceOutcome.READER_UNAUTHORIZED,
@@ -81,12 +113,8 @@ class AttendanceProcessor(
             )
         }
 
-        // 3. Build backend request payload (authoritative attendance decision happens on server)
-        val normalizedCredential = if (cardResult.credentialType.equals("RAW_UID", ignoreCase = true)) {
-            ApduProtocol.normalizeNfcIdentifier(cardResult.credential)
-        } else {
-            cardResult.credential.trim()
-        }
+        // 4. Build backend request payload (authoritative attendance decision happens on server)
+        val normalizedCredential = normalizedCredentialEarly
         val request = NfcTapRequest(
             schoolId = schoolId,
             readerId = reader.id,

@@ -31,11 +31,13 @@ import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -79,10 +82,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.SarthiApplication
+import com.successsarthi.app.attendance.AttendanceProcessResult
 import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
 import com.successsarthi.app.data.model.AssignableRole
+import com.successsarthi.app.data.model.CardReaderDevice
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeBill
 import com.successsarthi.app.data.model.NoticeRecord
@@ -93,6 +98,7 @@ import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.model.areSectionsEnabled
 import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.data.model.splitClassTag
+import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.DEFAULT_EXAMS
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
 import com.successsarthi.app.ui.components.DEFAULT_SUBJECTS
@@ -118,75 +124,204 @@ import kotlinx.coroutines.launch
 @Composable
 fun NfcAttendanceModule(
     snapshot: ErpSnapshot,
+    readers: List<CardReaderDevice> = snapshot.readers,
+    selectedReaderId: String = "",
     lastScannedCode: String?,
+    lastAttendanceResult: AttendanceProcessResult? = null,
     isProcessingTap: Boolean = false,
+    simulateOffline: Boolean = false,
+    pendingOfflineCount: Int = 0,
+    isSyncingOffline: Boolean = false,
     voiceAlertsEnabled: Boolean = true,
+    canManageReaders: Boolean = false,
+    busyKeys: Set<String> = emptySet(),
     currentUserEmail: String? = null,
     currentUserName: String? = null,
     currentUserRole: String? = null,
     onOpenReaderMode: () -> Unit = {},
+    onToggleSimulateOffline: (Boolean) -> Unit = {},
+    onSyncOfflineQueue: () -> Unit = {},
     onToggleVoiceAlerts: () -> Unit = {},
     onTestVoiceAlert: () -> Unit = {},
+    onSelectReader: (String) -> Unit = {},
+    onUseThisPhoneAsReader: (customName: String?, gate: String) -> Unit = { _, _ -> },
+    onSaveReader: (CardReaderDevice, selectAfterSave: Boolean, onResult: (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) },
+    onToggleReaderApproval: (CardReaderDevice) -> Unit = {},
+    onDeleteReader: (String) -> Unit = {},
+    onRecordManualCorrection: (StudentRecord, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) },
     onRecordTap: (cardCode: String, eventType: String) -> Unit,
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     var manualCode by remember(lastScannedCode) { mutableStateOf(lastScannedCode.orEmpty()) }
+    val allReaders = remember(readers, snapshot.readers) {
+        if (readers.isNotEmpty()) readers else snapshot.readers
+    }
+    val activeReader = remember(allReaders, selectedReaderId) {
+        allReaders.find { it.id == selectedReaderId }
+            ?: allReaders.firstOrNull { it.approved }
+            ?: allReaders.firstOrNull()
+    }
+    val hasApprovedReader = remember(allReaders) { allReaders.any { it.approved } }
+    val readerOptions = remember(allReaders) {
+        allReaders.map { r ->
+            r.id to "${r.name} (${r.gate.ifBlank { "Main Gate" }}) — ${if (r.approved) "Approved" else "Blocked"}"
+        }
+    }
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = subTab == 0,
-                onClick = { subTab = 0 },
-                label = { Text("Daily Report") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SarthiColors.Navy,
-                    selectedLabelColor = Color.White,
-                ),
+        // Header matching Web "Attendance & Reports"
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Attendance & Reports",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = SarthiColors.Navy,
             )
-            FilterChip(
-                selected = subTab == 1,
-                onClick = { subTab = 1 },
-                label = { Text("Card Scanner & Logs (${snapshot.attendance.size})") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = SarthiColors.Navy,
-                    selectedLabelColor = Color.White,
-                ),
+            Text(
+                text = "Daily class register, Excel/PDF exports & 13.56 MHz RFID/NFC scanner · Cut-off ${snapshot.settings.cutoffTime} IST",
+                style = MaterialTheme.typography.bodySmall,
+                color = SarthiColors.InkSubtle,
             )
         }
 
-        // Voice Alert Controls (active across Daily Report & NFC Scanner tabs)
+        // Mode Tabs (matching Web "Daily Report" | "NFC Scanner & Logs")
         Surface(
             color = SarthiColors.SurfaceWhite,
             shape = MaterialTheme.shapes.medium,
             border = BorderStroke(1.dp, SarthiColors.Border),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = subTab == 0,
+                    onClick = { subTab = 0 },
+                    label = { Text("Daily Report", maxLines = 1) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SarthiColors.Navy,
+                        selectedLabelColor = Color.White,
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                )
+                FilterChip(
+                    selected = subTab == 1,
+                    onClick = { subTab = 1 },
+                    label = { Text("NFC Scanner & Logs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SarthiColors.Navy,
+                        selectedLabelColor = Color.White,
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                )
+            }
+        }
+
+        // Action row on Scanner tab (matching Web "Simulate Offline" & "Phone Scanner Mode")
+        if (subTab == 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = if (voiceAlertsEnabled) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
-                    contentDescription = null,
-                    tint = if (voiceAlertsEnabled) SarthiColors.SuccessText else SarthiColors.InkSubtle,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = if (voiceAlertsEnabled) "Voice Alerts On" else "Voice Muted",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SarthiColors.Navy,
-                    modifier = Modifier.weight(1f),
-                )
                 OutlinedButton(
-                    onClick = onTestVoiceAlert,
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    onClick = { onToggleSimulateOffline(!simulateOffline) },
+                    border = BorderStroke(
+                        1.dp,
+                        if (simulateOffline) SarthiColors.WarningText.copy(alpha = 0.6f) else SarthiColors.Border,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (simulateOffline) SarthiColors.WarningBg else SarthiColors.SurfaceWhite,
+                        contentColor = if (simulateOffline) SarthiColors.WarningText else SarthiColors.Ink,
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("simulate_offline_button"),
                 ) {
-                    Text("Test Voice")
+                    Icon(Icons.Outlined.WifiOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (simulateOffline) "Offline Queue On" else "Simulate Offline",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Switch(
-                    checked = voiceAlertsEnabled,
-                    onCheckedChange = { onToggleVoiceAlerts() },
-                )
+                Button(
+                    onClick = onOpenReaderMode,
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("phone_scanner_mode_button"),
+                ) {
+                    Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Phone Scanner Mode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        // Reader Status & Voice Controls Bar (active across Daily Report & NFC Scanner tabs)
+        Surface(
+            color = SarthiColors.SurfaceWhite,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, SarthiColors.Border),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusPill(
+                        text = when {
+                            activeReader?.approved == true -> "Reader Ready"
+                            hasApprovedReader -> "Select Reader"
+                            else -> "Setup Reader"
+                        },
+                        containerColor = if (activeReader?.approved == true) SarthiColors.SuccessBg else SarthiColors.WarningBg,
+                        contentColor = if (activeReader?.approved == true) SarthiColors.SuccessText else SarthiColors.WarningText,
+                    )
+                    Text(
+                        text = activeReader?.name ?: "Tap cards on phone NFC or add a reader",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.InkSubtle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onToggleVoiceAlerts,
+                        border = BorderStroke(
+                            1.dp,
+                            if (voiceAlertsEnabled) SarthiColors.SuccessText.copy(alpha = 0.5f) else SarthiColors.Border,
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (voiceAlertsEnabled) SarthiColors.SuccessBg else SarthiColors.SurfaceWhite,
+                            contentColor = if (voiceAlertsEnabled) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (voiceAlertsEnabled) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (voiceAlertsEnabled) "Voice On" else "Voice Muted", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onTestVoiceAlert,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Voice", maxLines = 1)
+                    }
+                }
             }
         }
 
@@ -198,69 +333,147 @@ fun NfcAttendanceModule(
                 currentUserRole = currentUserRole,
             )
         } else {
-            Surface(
-                color = SarthiColors.Navy,
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Nfc, contentDescription = null, tint = SarthiColors.Gold, modifier = Modifier.size(22.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Smart Card Attendance Scanner", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                    }
-                    Text(
-                        text = "Tap any registered student smart card on this phone, or open the full-screen scanner.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
-                    )
-                    Button(
-                        onClick = onOpenReaderMode,
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Gold, contentColor = SarthiColors.NavyDeep),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("Open Smart Card Scanner", fontWeight = FontWeight.SemiBold) }
-                }
-            }
-
+            // Active Reader / Phone + Tap / Enter Card UID + Quick Tap + Manual Correction (matches Web)
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Manual Card Check-In", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    OutlinedTextField(
-                        value = manualCode,
-                        onValueChange = { manualCode = it },
-                        label = { Text("Card Number / Code") },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = JetBrainsMonoFont),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        modifier = Modifier.fillMaxWidth(),
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Active Reader / Phone",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = SarthiColors.Navy,
                     )
-                    Button(
-                        onClick = { onRecordTap(manualCode, "tap_in") },
-                        enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        if (isProcessingTap) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Processing...")
-                        } else {
-                            Text("Submit Check-In")
+                    if (allReaders.isNotEmpty()) {
+                        SarthiDropdown(
+                            label = "Select Reader or Phone",
+                            selectedValue = activeReader?.id.orEmpty(),
+                            options = readerOptions,
+                            onSelect = onSelectReader,
+                        )
+                    } else {
+                        Surface(
+                            color = SarthiColors.WarningBg,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, SarthiColors.WarningText.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "No reader/phone registered yet. Add this phone as an approved reader to mark attendance.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.WarningText,
+                                )
+                                if (canManageReaders) {
+                                    Button(
+                                        onClick = { onUseThisPhoneAsReader(null, "Main Gate") },
+                                        enabled = "reader_save" !in busyKeys,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = SarthiColors.Navy,
+                                            contentColor = Color.White,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("inline_use_phone_reader_button"),
+                                    ) {
+                                        Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Use This Phone as Reader", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
+
+                    Text(
+                        text = "Tap / Enter Card UID or Code",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = SarthiColors.Navy,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = manualCode,
+                            onValueChange = { manualCode = it },
+                            placeholder = { Text("04A28811 or NTAG-04A2") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onRecordTap(manualCode, "tap_in") },
+                            enabled = !isProcessingTap && manualCode.trim().isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                            modifier = Modifier.heightIn(min = 52.dp).testTag("attendance_tap_button"),
+                        ) {
+                            if (isProcessingTap) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                            } else {
+                                Icon(Icons.Outlined.Nfc, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Tap")
+                            }
+                        }
+                    }
+
+                    QuickTapLinkedCardsSection(
+                        students = snapshot.students,
+                        staff = snapshot.staff,
+                        isProcessingTap = isProcessingTap,
+                        onQuickTap = { token -> onRecordTap(token, "quick_tap") },
+                    )
+
+                    lastAttendanceResult?.let { latest ->
+                        AttendanceResultCard(result = latest)
+                    }
+
+                    OfflineQueueBanner(
+                        pendingCount = pendingOfflineCount,
+                        isSyncing = isSyncingOffline,
+                        onSyncNow = onSyncOfflineQueue,
+                    )
+
+                    ManualAttendanceCorrectionCard(
+                        students = snapshot.students,
+                        sectionsEnabled = sectionsEnabled,
+                        isSaving = "manual_attendance" in busyKeys,
+                        onSubmitCorrection = onRecordManualCorrection,
+                    )
                 }
             }
 
+            // Approved Readers & Phones CRUD (matches Web right column)
+            ApprovedReadersCard(
+                readers = allReaders,
+                selectedReaderId = activeReader?.id.orEmpty(),
+                canManageReaders = canManageReaders,
+                isSaving = "reader_save" in busyKeys,
+                busyKeys = busyKeys,
+                onSelectReader = onSelectReader,
+                onUseThisPhone = onUseThisPhoneAsReader,
+                onSaveReader = onSaveReader,
+                onToggleApproval = onToggleReaderApproval,
+                onDeleteReader = onDeleteReader,
+            )
+
+            // Live Attendance Log
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Recent Attendance Logs (${snapshot.attendance.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text(
+                        "Live Attendance Log (${snapshot.attendance.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SarthiColors.Navy,
+                    )
                     if (snapshot.attendance.isEmpty()) {
                         EmptyStateCard(
                             icon = Icons.Outlined.Nfc,
@@ -276,37 +489,37 @@ fun NfcAttendanceModule(
                             )
                         }
                         snapshot.attendance.take(40).forEach { evt ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(evt.personName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                Text(
-                                    "${evt.dateKey} · ${com.successsarthi.app.ui.components.formatIstClockShort(evt.timestampMs)} · ${evt.cardCode}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                    color = SarthiColors.InkSubtle,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(evt.personName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                    Text(
+                                        "${evt.dateKey} · ${com.successsarthi.app.ui.components.formatIstClockShort(evt.timestampMs)} · ${evt.cardCode}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                        color = SarthiColors.InkSubtle,
+                                    )
+                                }
+                                val badgeText = evt.attendanceStatus?.takeIf { it.isNotBlank() } ?: evt.eventType.replace('_', ' ').uppercase()
+                                StatusPill(
+                                    badgeText,
+                                    when {
+                                        evt.eventType.startsWith("rejected") -> SarthiColors.DangerBg
+                                        evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoBg
+                                        evt.attendanceStatus == "LATE" -> SarthiColors.WarningBg
+                                        else -> SarthiColors.SuccessBg
+                                    },
+                                    when {
+                                        evt.eventType.startsWith("rejected") -> SarthiColors.DangerText
+                                        evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoText
+                                        evt.attendanceStatus == "LATE" -> SarthiColors.WarningText
+                                        else -> SarthiColors.SuccessText
+                                    },
                                 )
                             }
-                            val badgeText = evt.attendanceStatus?.takeIf { it.isNotBlank() } ?: evt.eventType.replace('_', ' ').uppercase()
-                            StatusPill(
-                                badgeText,
-                                when {
-                                    evt.eventType.startsWith("rejected") -> SarthiColors.DangerBg
-                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoBg
-                                    evt.attendanceStatus == "LATE" -> SarthiColors.WarningBg
-                                    else -> SarthiColors.SuccessBg
-                                },
-                                when {
-                                    evt.eventType.startsWith("rejected") -> SarthiColors.DangerText
-                                    evt.eventType == "tap_out" || evt.attendanceStatus == "TAP_OUT" -> SarthiColors.InfoText
-                                    evt.attendanceStatus == "LATE" -> SarthiColors.WarningText
-                                    else -> SarthiColors.SuccessText
-                                },
-                            )
-                        }
-                        HorizontalDivider(color = SarthiColors.Border)
+                            HorizontalDivider(color = SarthiColors.Border)
                         }
                     }
                 }

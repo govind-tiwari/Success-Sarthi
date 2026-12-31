@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
+import android.provider.Settings
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -136,6 +138,7 @@ data class SarthiUiState(
     val isSyncingOffline: Boolean = false,
     val busyKeys: Set<String> = emptySet(),
     val offlineQueueEnabled: Boolean = true,
+    val simulateOffline: Boolean = false,
     val voiceAlertsEnabled: Boolean = true,
     val pendingOfflineTapsCount: Int = 0,
     val lastAttendanceResult: AttendanceProcessResult? = null,
@@ -909,6 +912,19 @@ class SarthiViewModel(
         _uiState.update { it.copy(offlineQueueEnabled = enabled) }
     }
 
+    fun setSimulateOffline(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                simulateOffline = enabled,
+                statusMessage = if (enabled) {
+                    "Offline Queue Simulation enabled — taps will buffer locally until synced."
+                } else {
+                    "Live server attendance mode active."
+                },
+            )
+        }
+    }
+
     fun toggleVoiceAlerts() {
         val next = !_uiState.value.voiceAlertsEnabled
         container.voiceAnnouncer.setEnabled(next)
@@ -957,6 +973,7 @@ class SarthiViewModel(
                 reader = reader,
                 session = session,
                 offlineQueueEnabled = state.offlineQueueEnabled,
+                simulateOffline = state.simulateOffline,
             )
             val pendingCount = attendanceProcessor.getPendingQueue().size
             _uiState.update { current ->
@@ -1113,14 +1130,225 @@ class SarthiViewModel(
     fun recordNfcTap(cardCode: String, eventType: String) {
         val code = cardCode.trim()
         if (code.isBlank()) return
+        val looksRawUid = Regex("^[0-9A-Fa-f:\\-\\s]{8,}$").matches(code)
+        val credType = if (looksRawUid) {
+            com.successsarthi.app.nfc.models.CredentialTypes.RAW_UID
+        } else {
+            com.successsarthi.app.nfc.models.CredentialTypes.NDEF
+        }
         processNfcCardRead(
             CardReadResult(
-                technology = "MANUAL / DIAGNOSTIC ($eventType)",
-                credentialType = com.successsarthi.app.nfc.models.CredentialTypes.NDEF,
+                technology = if (eventType.startsWith("quick")) "QUICK_TAP" else "MANUAL / DIAGNOSTIC ($eventType)",
+                credentialType = credType,
                 credential = code,
                 success = true,
             )
         )
+    }
+
+    fun upsertReader(
+        reader: CardReaderDevice,
+        selectAfterSave: Boolean = false,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run {
+            onResult(false)
+            return
+        }
+        if (_uiState.value.isBusy("reader_save")) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            setBusy("reader_save", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.upsertRecords(token, "readers", listOf(reader), CardReaderDevice.serializer())
+                _uiState.update { current ->
+                    val merged = (current.availableReaders.filterNot { it.id == reader.id } + reader)
+                        .sortedBy { it.name.lowercase() }
+                    val nextSelected = when {
+                        selectAfterSave -> reader.id
+                        current.selectedReaderId.isBlank() && reader.approved -> reader.id
+                        else -> current.selectedReaderId
+                    }
+                    val updatedSnapshot = current.erpSnapshot?.let { snap ->
+                        snap.copy(
+                            readers = (snap.readers.filterNot { it.id == reader.id } + reader)
+                                .sortedBy { it.name.lowercase() }
+                        )
+                    }
+                    current.copy(
+                        availableReaders = merged,
+                        selectedReaderId = nextSelected,
+                        erpSnapshot = updatedSnapshot,
+                        statusMessage = "Reader \"${reader.name}\" saved (${if (reader.approved) "Approved" else "Blocked"}).",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save reader.") }
+                onResult(false)
+            } finally {
+                setBusy("reader_save", false)
+            }
+        }
+    }
+
+    fun toggleReaderApproval(reader: CardReaderDevice) {
+        upsertReader(
+            reader = reader.copy(approved = !reader.approved, lastSeen = "Updated from app"),
+            selectAfterSave = !reader.approved,
+        )
+    }
+
+    fun deleteReader(readerId: String, onResult: (Boolean) -> Unit = {}) {
+        val session = _uiState.value.staffSession ?: run {
+            onResult(false)
+            return
+        }
+        val busyKey = "reader_del_$readerId"
+        if (_uiState.value.isBusy(busyKey)) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.deleteRecord(token, "readers", readerId)
+                _uiState.update { current ->
+                    val remaining = current.availableReaders.filterNot { it.id == readerId }
+                    val nextSelected = if (current.selectedReaderId == readerId) {
+                        remaining.firstOrNull { it.approved }?.id ?: remaining.firstOrNull()?.id.orEmpty()
+                    } else {
+                        current.selectedReaderId
+                    }
+                    val updatedSnapshot = current.erpSnapshot?.let { snap ->
+                        snap.copy(readers = snap.readers.filterNot { it.id == readerId })
+                    }
+                    current.copy(
+                        availableReaders = remaining,
+                        selectedReaderId = nextSelected,
+                        erpSnapshot = updatedSnapshot,
+                        statusMessage = "Reader removed.",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to remove reader.") }
+                onResult(false)
+            } finally {
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
+    fun registerCurrentPhoneAsReader(
+        context: Context,
+        customName: String? = null,
+        gate: String = "Main Gate",
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val rawAndroidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty().replace(Regex("[^A-Za-z0-9]"), "").uppercase()
+        val shortCode = rawAndroidId.takeLast(6).ifBlank {
+            (System.currentTimeMillis() % 1_000_000L).toString().padStart(6, '0')
+        }
+        val deviceCode = "PHN-$shortCode"
+        val modelLabel = listOfNotNull(
+            Build.MANUFACTURER?.trim()?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() },
+            Build.MODEL?.trim()?.takeIf { it.isNotBlank() },
+        ).joinToString(" ").ifBlank { "Android Phone" }
+        val existing = _uiState.value.availableReaders.find {
+            it.deviceCode.equals(deviceCode, ignoreCase = true)
+        } ?: _uiState.value.erpSnapshot?.readers?.find {
+            it.deviceCode.equals(deviceCode, ignoreCase = true)
+        }
+        val reader = CardReaderDevice(
+            id = existing?.id?.ifBlank { "rdr-phone-${shortCode.lowercase()}" } ?: "rdr-phone-${shortCode.lowercase()}",
+            name = customName?.trim()?.takeIf { it.isNotBlank() } ?: existing?.name?.ifBlank { "$modelLabel (Phone)" } ?: "$modelLabel (Phone)",
+            deviceCode = deviceCode,
+            gate = gate.trim().ifBlank { existing?.gate?.ifBlank { "Main Gate" } ?: "Main Gate" },
+            kind = "android-phone",
+            approved = true,
+            lastSeen = "Active on app",
+        )
+        upsertReader(reader = reader, selectAfterSave = true) { ok ->
+            if (ok) {
+                _uiState.update { it.copy(attendancePopupResult = null) }
+            }
+            onResult(ok)
+        }
+    }
+
+    fun recordManualAttendanceCorrection(
+        student: StudentRecord,
+        reason: String,
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val session = _uiState.value.staffSession ?: run {
+            onResult(false)
+            return
+        }
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 5) {
+            _uiState.update {
+                it.copy(errorMessage = "Manual corrections require a clear reason (min 5 characters).")
+            }
+            onResult(false)
+            return
+        }
+        if (_uiState.value.isBusy("manual_attendance")) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            setBusy("manual_attendance", true)
+            try {
+                val nowMs = System.currentTimeMillis()
+                val istFormat = SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                }
+                val dateKey = istFormat.format(Date(nowMs))
+                val evt = AttendanceEvent(
+                    id = "att-man-$nowMs",
+                    schoolId = _uiState.value.envConfig.schoolId,
+                    cardCode = student.cardUid?.takeIf { it.isNotBlank() } ?: student.cardCode.ifBlank { "MANUAL" },
+                    readerId = "admin-override",
+                    personId = student.id,
+                    personName = student.name,
+                    personType = "student",
+                    eventType = "manual_correction",
+                    timestampMs = nowMs,
+                    dateKey = dateKey,
+                    reason = cleanReason,
+                    offlineSynced = true,
+                    attendanceStatus = "PRESENT",
+                )
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.upsertRecords(token, "attendance", listOf(evt), AttendanceEvent.serializer())
+                _uiState.update { current ->
+                    val updatedSnapshot = current.erpSnapshot?.let { snap ->
+                        snap.copy(attendance = listOf(evt) + snap.attendance.filterNot { it.id == evt.id })
+                    }
+                    current.copy(
+                        erpSnapshot = updatedSnapshot,
+                        statusMessage = "Manual correction recorded for ${student.name} on $dateKey.",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to record manual correction.") }
+                onResult(false)
+            } finally {
+                setBusy("manual_attendance", false)
+            }
+        }
     }
 
     fun updateAdmissionStatus(admission: AdmissionRecord, newStatus: String) {

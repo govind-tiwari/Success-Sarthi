@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Contactless
 import androidx.compose.material.icons.outlined.Nfc
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
@@ -79,6 +80,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.successsarthi.app.R
+import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.models.CredentialTypes
 import com.successsarthi.app.nfc.protocol.ApduProtocol
@@ -386,12 +388,32 @@ fun NfcReaderScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text("Authorized Reader", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        val canManageReaders = Permissions.canWriteCollection(
+                            state.staffSession?.role,
+                            state.staffSession?.approvalStatus,
+                            "readers",
+                        )
                         if (state.availableReaders.isEmpty()) {
                             Text(
-                                "No scanner profiles loaded. Tap refresh to load scanner settings.",
+                                "No scanner profiles loaded. Register this phone as an approved reader or refresh settings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SarthiColors.InkSubtle,
                             )
+                            if (canManageReaders) {
+                                Button(
+                                    onClick = { vm?.registerCurrentPhoneAsReader(context) },
+                                    enabled = "reader_save" !in state.busyKeys,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SarthiColors.Navy,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("reader_screen_use_phone_button"),
+                                ) {
+                                    Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Use This Phone as Reader", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(state.availableReaders, key = { it.id }) { reader ->
@@ -413,10 +435,21 @@ fun NfcReaderScreen(
                             }
                             if (selectedReader != null && !selectedReader.approved) {
                                 Text(
-                                    text = "This handset is not approved by Admin. Select an approved reader (✓) above to record attendance.",
+                                    text = "This handset is not approved by Admin. Select an approved reader (✓) above or register this phone.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SarthiColors.DangerText,
                                 )
+                            }
+                            if (canManageReaders && state.availableReaders.none { it.kind == "android-phone" && it.approved }) {
+                                OutlinedButton(
+                                    onClick = { vm?.registerCurrentPhoneAsReader(context) },
+                                    enabled = "reader_save" !in state.busyKeys,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) {
+                                    Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Use This Phone as Reader")
+                                }
                             }
                         }
 
