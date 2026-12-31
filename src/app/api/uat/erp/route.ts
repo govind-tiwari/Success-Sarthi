@@ -387,7 +387,7 @@ function mapSettingsRow(
     schoolLogoUrl: brandingData?.schoolLogoUrl ?? base.schoolLogoUrl,
     showTopperBanner: brandingData?.showTopperBanner ?? true,
     featuredTopperStudentId: brandingData?.featuredTopperStudentId ?? '',
-    libraryCountDisplay: brandingData?.libraryCountDisplay ?? '6,400+',
+    libraryCountDisplay: brandingData?.libraryCountDisplay ?? '',
     sectionsEnabled: brandingData?.sectionsEnabled !== false && base.sectionsEnabled !== false,
     hasCoaching: Boolean(brandingData?.hasCoaching ?? base.hasCoaching ?? false),
     coachingIdPrefix: String(brandingData?.coachingIdPrefix ?? base.coachingIdPrefix ?? 'SC-2026-'),

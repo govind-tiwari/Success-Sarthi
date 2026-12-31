@@ -415,7 +415,7 @@ data class SchoolSettings(
     val schoolLogoUrl: String? = null,
     val showTopperBanner: Boolean? = true,
     val featuredTopperStudentId: String? = "",
-    val libraryCountDisplay: String? = "6,400+",
+    val libraryCountDisplay: String? = "",
     val dbProvider: String = "postgres-rest",
     val r2BucketName: String = "success-sarthi-media",
     val r2PublicBaseUrl: String = "",

@@ -26,6 +26,7 @@ import {
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { NotificationCenter } from './notifications/NotificationCenter';
+import { RollingNumberText } from './ui/motion';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
@@ -886,25 +887,29 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 {[
                   {
                     label: 'Students Enrolled',
-                    value: String(props.students.length),
+                    num: props.students.length,
+                    prefix: '',
                     valueClass: 'text-[#0F2942]',
                     sub: `${props.classes.length} active classes`,
                   },
                   {
                     label: 'Present Today (NFC)',
-                    value: String(todayPresent),
+                    num: todayPresent,
+                    prefix: '',
                     valueClass: 'text-emerald-700',
                     sub: `Cut-off ${props.settings.cutoffTime}`,
                   },
                   {
                     label: 'Collected Billing',
-                    value: `₹${totalCollected.toLocaleString('en-IN')}`,
+                    num: totalCollected,
+                    prefix: '₹',
                     valueClass: 'text-[#0F2942]',
                     sub: 'Fees + Books + Uniforms',
                   },
                   {
                     label: 'Pending Dues',
-                    value: `₹${pendingDues.toLocaleString('en-IN')}`,
+                    num: pendingDues,
+                    prefix: '₹',
                     valueClass: 'text-amber-700',
                     sub: `${props.admissions.filter((a) => a.status === 'pending').length} new enquiries`,
                   },
@@ -918,7 +923,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   >
                     <p className="text-xs text-slate-500">{stat.label}</p>
                     <p className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${stat.valueClass}`}>
-                      {stat.value}
+                      <RollingNumberText value={stat.num} prefix={stat.prefix} />
                     </p>
                     <p className="mt-1 text-xs text-slate-500">{stat.sub}</p>
                   </div>

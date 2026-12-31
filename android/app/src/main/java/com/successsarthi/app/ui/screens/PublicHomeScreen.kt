@@ -437,7 +437,7 @@ fun PublicHomeScreen(
                                             )
                                             KpiCard(
                                                 label = "Library Books",
-                                                value = state.publicSettings.libraryCountDisplay?.ifBlank { null } ?: "6,400+",
+                                                value = state.publicSettings.libraryCountDisplay?.ifBlank { null } ?: "—",
                                                 accent = SarthiColors.GoldDark,
                                                 subtitle = "Academic ${state.publicSettings.academicSession ?: "2026–27"}",
                                                 modifier = Modifier.weight(1f),

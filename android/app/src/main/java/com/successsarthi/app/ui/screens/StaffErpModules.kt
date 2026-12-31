@@ -1674,7 +1674,7 @@ fun CloudScopeSettingsModule(
     var schoolPhone by remember(settings) { mutableStateOf(settings.schoolPhone.orEmpty()) }
     var schoolEmail by remember(settings) { mutableStateOf(settings.schoolEmail.orEmpty()) }
     var schoolLogoUrl by remember(settings) { mutableStateOf(settings.schoolLogoUrl.orEmpty()) }
-    var libraryCountDisplay by remember(settings) { mutableStateOf(settings.libraryCountDisplay ?: "6,400+") }
+    var libraryCountDisplay by remember(settings) { mutableStateOf(settings.libraryCountDisplay ?: "") }
     var showTopperBanner by remember(settings) { mutableStateOf(settings.showTopperBanner ?: true) }
     var featuredTopperId by remember(settings) { mutableStateOf(settings.featuredTopperStudentId.orEmpty()) }
     var cutoffTime by remember(settings) { mutableStateOf(settings.cutoffTime) }

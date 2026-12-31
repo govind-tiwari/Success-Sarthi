@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Award, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
+import { RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { UnifiedFileUploader, type UploadedAsset } from './ui/UnifiedFileUploader';
@@ -477,7 +478,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                       className={`mt-4 font-display font-semibold tracking-tight leading-[1.1] ${tone.heading}`}
                       style={{ fontSize: 'clamp(2.25rem, 4vw, 3.25rem)', textWrap: 'balance' }}
                     >
-                      {heroHeading}
+                      <WordRevealText text={heroHeading} staggerMs={35} />
                     </h1>
                     <p className={`mt-5 text-[15px] leading-relaxed max-w-[52ch] ${tone.subtext}`}>
                       {heroSubheading}
@@ -557,13 +558,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   <p className="text-xs text-slate-500">Enrolled Students</p>
                   <p className="mt-1 font-mono text-xl sm:text-2xl font-semibold tabular-nums text-[#0F2942]">
                     {typeof studentCount === 'number' && studentCount > 0
-                      ? studentCount.toLocaleString('en-IN')
+                      ? <RollingNumberText value={studentCount} />
                       : '—'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
                     {typeof classCount === 'number' && classCount > 0
                       ? `${classCount} active ${sectionsEnabled ? 'class section(s)' : 'class(es)'}`
-                      : 'Grades 1 through 10'}
+                      : 'Active campus classes'}
                   </p>
                 </div>
                 <div className="border-b border-slate-200 p-5 lg:border-r lg:border-b-0">
@@ -578,7 +579,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <div className="border-r border-slate-200 p-5">
                   <p className="text-xs text-slate-500">Library Collection</p>
                   <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">
-                    {settings.libraryCountDisplay || '6,400+'}
+                    {settings.libraryCountDisplay || '—'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">Cataloged print titles</p>
                 </div>
