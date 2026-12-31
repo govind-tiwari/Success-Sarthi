@@ -2,6 +2,11 @@ package com.successsarthi.app.ui.screens
 
 import android.app.Activity
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +57,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -395,10 +401,6 @@ fun StaffErpScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        NotificationBellButton(
-                            unreadCount = state.unreadNotificationCount,
-                            onClick = onOpenNotifications,
-                        )
                         Box {
                             IconButton(onClick = { overflowMenuOpen = true }) {
                                 Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)
@@ -479,12 +481,6 @@ fun StaffErpScreen(
                     visible = state.offlineBannerVisible,
                     onDismiss = { vm?.dismissOfflineBanner() },
                 )
-            }
-            if (!state.statusMessage.isNullOrBlank()) {
-                item { InlineNoticeBanner(state.statusMessage, isSuccess = true) }
-            }
-            if (!state.errorMessage.isNullOrBlank()) {
-                item { InlineNoticeBanner(state.errorMessage, isError = true) }
             }
 
             if (snapshot == null) {
@@ -668,10 +664,29 @@ fun StaffErpScreen(
                 }
                 PortalModuleKey.OPERATIONS -> {
                     item {
-                        InventoryModule(
-                            snapshot = snapshot,
-                            canWrite = Permissions.canWriteCollection(role, approval, "inventory"),
-                        )
+                        var operationsSubTab by remember { mutableIntStateOf(0) }
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            GlidingSegmentedTabs(
+                                tabs = listOf(
+                                    "Inventory (${snapshot.inventory.size})",
+                                    "Holidays (${snapshot.holidays.size})",
+                                ),
+                                selectedIndex = operationsSubTab,
+                                onSelect = { operationsSubTab = it },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (operationsSubTab == 0) {
+                                InventoryModule(
+                                    snapshot = snapshot,
+                                    canWrite = Permissions.canWriteCollection(role, approval, "inventory"),
+                                )
+                            } else {
+                                StaffHolidaysModule(
+                                    snapshot = snapshot,
+                                    canWrite = Permissions.canWriteCollection(role, approval, "holidays"),
+                                )
+                            }
+                        }
                     }
                 }
                 PortalModuleKey.CMS -> {
@@ -718,6 +733,23 @@ fun StaffErpScreen(
                 .imePadding()
                 .padding(end = 16.dp, bottom = 16.dp),
         )
+        AnimatedVisibility(
+            visible = !state.statusMessage.isNullOrBlank() || !state.errorMessage.isNullOrBlank(),
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            val isErr = !state.errorMessage.isNullOrBlank()
+            val bannerText = if (isErr) state.errorMessage.orEmpty() else state.statusMessage.orEmpty()
+            InlineNoticeBanner(
+                message = bannerText,
+                isSuccess = !isErr,
+                isError = isErr,
+            )
+        }
     }
 
     // Immediate feedback while verifying a tapped RFID/NFC card with the server

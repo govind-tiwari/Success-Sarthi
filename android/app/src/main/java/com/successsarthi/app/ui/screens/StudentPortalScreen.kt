@@ -39,11 +39,13 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -274,10 +276,6 @@ fun StudentPortalScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                        NotificationBellButton(
-                            unreadCount = state.unreadNotificationCount,
-                            onClick = onOpenNotifications,
-                        )
                         Box {
                             IconButton(onClick = { overflowMenuOpen = true }) {
                                 Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = SarthiColors.Navy)
@@ -420,8 +418,8 @@ fun StudentPortalScreen(
                 item {
                     EmptyStateCard(
                         icon = Icons.Outlined.Dashboard,
-                        title = "Loading Student Profile",
-                        message = "Tap refresh if your data does not appear right away.",
+                        title = "Getting your profile ready",
+                        message = "Your details will appear in just a moment. Pull down or tap retry if it takes longer.",
                     )
                 }
                 return@LazyColumn
@@ -478,7 +476,7 @@ fun StudentPortalScreen(
                                         }
                                     }
                                     Text(
-                                        text = "${student.guardianPhone} · Photo: ${if (student.parentalConsent) "Granted" else "Private"}",
+                                        text = student.guardianPhone,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SarthiColors.InkMuted,
                                     )
@@ -505,6 +503,65 @@ fun StudentPortalScreen(
                         }
                     }
                     item {
+                        Surface(
+                            color = if (student.parentalConsent) SarthiColors.SuccessBg else SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(
+                                1.dp,
+                                if (student.parentalConsent) SarthiColors.SuccessText.copy(alpha = 0.3f) else SarthiColors.Border,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (student.parentalConsent) Icons.Outlined.VerifiedUser else Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.Navy,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "DPDP Photo Consent",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.Navy,
+                                        )
+                                        StatusPill(
+                                            text = if (student.parentalConsent) "Granted" else "Private",
+                                            containerColor = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
+                                            contentColor = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (student.parentalConsent) {
+                                            "Parental consent is on record. Your name and photo may appear on the school honour roll and campus highlights."
+                                        } else {
+                                            "Your photo stays private to your family portal and will not appear on public banners or the campus gallery."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (student.parentalConsent) SarthiColors.SuccessText.copy(alpha = 0.9f) else SarthiColors.InkMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard(
                                 label = "Attendance (${attendanceSummary.distinctDays}d)",
@@ -522,6 +579,65 @@ fun StudentPortalScreen(
                                 accent = SarthiColors.GoldDark,
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+                    }
+                    item {
+                        Surface(
+                            color = if (student.parentalConsent) SarthiColors.SuccessBg else SarthiColors.SurfaceWhite,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(
+                                1.dp,
+                                if (student.parentalConsent) SarthiColors.SuccessText.copy(alpha = 0.3f) else SarthiColors.Border,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (student.parentalConsent) Icons.Outlined.VerifiedUser else Icons.Outlined.Lock,
+                                            contentDescription = null,
+                                            tint = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.Navy,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "DPDP Photo Consent",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.Navy,
+                                        )
+                                        StatusPill(
+                                            text = if (student.parentalConsent) "Granted" else "Private",
+                                            containerColor = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
+                                            contentColor = if (student.parentalConsent) SarthiColors.SuccessText else SarthiColors.InkMuted,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (student.parentalConsent) {
+                                            "Parental consent is on record. Your name and photo may appear on the school honour roll and campus highlights."
+                                        } else {
+                                            "Your photo stays private to your family portal and will not appear on public banners or the campus gallery."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (student.parentalConsent) SarthiColors.SuccessText.copy(alpha = 0.9f) else SarthiColors.InkMuted,
+                                    )
+                                }
+                            }
                         }
                     }
                     item {
@@ -563,7 +679,11 @@ fun StudentPortalScreen(
                                 }
                                 val latest = sortedNotices.firstOrNull()
                                 if (latest == null) {
-                                    Text("No notices published for your class yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                    Text(
+                                        "You're all caught up — no new notices for your class right now.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkSubtle,
+                                    )
                                 } else {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         StatusPill(noticeAudienceLabel(latest, portal.sectionsEnabled != false), SarthiColors.Navy.copy(alpha = 0.08f), SarthiColors.Navy)
@@ -736,11 +856,11 @@ fun StudentPortalScreen(
                             item {
                                 EmptyStateCard(
                                     icon = if (marksSubTab == 1) Icons.Outlined.MenuBook else Icons.Outlined.Book,
-                                    title = if (marksSubTab == 1) "No Homework Assigned" else "No Exams or Timetable Posts",
+                                    title = if (marksSubTab == 1) "You're all caught up" else "Nothing scheduled yet",
                                     message = if (marksSubTab == 1) {
-                                        "Homework instructions, due dates, and worksheets for your class will appear here."
+                                        "No homework is pending right now. New instructions, due dates, and worksheets will appear here."
                                     } else {
-                                        "Timetables and exam schedules for your class will appear here."
+                                        "You're all caught up — upcoming exam schedules and class timetables will appear here as soon as they're published."
                                     },
                                 )
                             }
@@ -810,39 +930,48 @@ fun StudentPortalScreen(
                                     StatusPill("$absentDaysCount Absent", SarthiColors.DangerBg, SarthiColors.DangerText)
                                 }
                                 HorizontalDivider(color = SarthiColors.Border)
-                                dailyRows.forEachIndexed { idx, row ->
-                                    val (bg, fg) = when (row.status) {
-                                        "PRESENT" -> SarthiColors.SuccessBg to SarthiColors.SuccessText
-                                        "LATE" -> SarthiColors.WarningBg to SarthiColors.WarningText
-                                        else -> SarthiColors.DangerBg to SarthiColors.DangerText
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = com.successsarthi.app.ui.components.formatIstDatePretty(row.dateKey) + if (row.dateKey == todayKey) " · Today" else "",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = SarthiColors.Navy,
-                                            )
-                                            Text(
-                                                text = if (row.status == "ABSENT") {
-                                                    "No tap-in recorded"
-                                                } else {
-                                                    "In: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapInMs)}  ·  Out: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapOutMs)}"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                                color = SarthiColors.InkMuted,
-                                            )
+                                if (dailyRows.isEmpty()) {
+                                    EmptyStateCard(
+                                        icon = Icons.Outlined.Nfc,
+                                        title = "No attendance records yet",
+                                        message = "You're all set — once you tap your smart ID card at school, your daily check-in history will show up right here.",
+                                        modifier = Modifier.padding(14.dp),
+                                    )
+                                } else {
+                                    dailyRows.forEachIndexed { idx, row ->
+                                        val (bg, fg) = when (row.status) {
+                                            "PRESENT" -> SarthiColors.SuccessBg to SarthiColors.SuccessText
+                                            "LATE" -> SarthiColors.WarningBg to SarthiColors.WarningText
+                                            else -> SarthiColors.DangerBg to SarthiColors.DangerText
                                         }
-                                        StatusPill(row.status, bg, fg)
-                                    }
-                                    if (idx < dailyRows.lastIndex) {
-                                        HorizontalDivider(color = SarthiColors.Border)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = com.successsarthi.app.ui.components.formatIstDatePretty(row.dateKey) + if (row.dateKey == todayKey) " · Today" else "",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = SarthiColors.Navy,
+                                                )
+                                                Text(
+                                                    text = if (row.status == "ABSENT") {
+                                                        "No tap-in recorded"
+                                                    } else {
+                                                        "In: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapInMs)}  ·  Out: ${com.successsarthi.app.ui.components.formatIstClockShort(row.tapOutMs)}"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                                    color = SarthiColors.InkMuted,
+                                                )
+                                            }
+                                            StatusPill(row.status, bg, fg)
+                                        }
+                                        if (idx < dailyRows.lastIndex) {
+                                            HorizontalDivider(color = SarthiColors.Border)
+                                        }
                                     }
                                 }
                             }
@@ -871,8 +1000,8 @@ fun StudentPortalScreen(
                         item {
                             EmptyStateCard(
                                 icon = Icons.Outlined.Campaign,
-                                title = "No Notices Right Now",
-                                message = "School announcements for your class will appear here.",
+                                title = "You're all caught up",
+                                message = "There are no new announcements for your class right now. Check back anytime for school updates.",
                             )
                         }
                     } else {

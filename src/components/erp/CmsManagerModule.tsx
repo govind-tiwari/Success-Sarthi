@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { SafeImage } from '../SafeImage';
 import { PublicWebsite } from '../PublicWebsite';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ModalDialog } from '../ui/ModalDialog';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { isOwnerRole, normalizeRole } from '../../lib/auth/permissions';
@@ -432,7 +433,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
                 >
                   <Eye className="h-3.5 w-3.5" />
                   Preview Live Website
@@ -441,7 +442,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   type="button"
                   disabled={!onSaveWebsiteDraft || builderAction !== null}
                   onClick={() => void handleSaveDraft()}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942] bg-white px-3 py-2 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[#0F2942] bg-white px-3 py-2 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
                   {builderAction === 'draft' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                   Save Draft
@@ -456,13 +457,13 @@ export const CmsManagerModule: React.FC<Props> = ({
                 value={publishNote}
                 onChange={(e) => setPublishNote(e.target.value)}
                 placeholder="Optional release note (e.g., Added admissions CTA & updated notice order)..."
-                className="flex-1 min-w-[220px] rounded-md border border-slate-300 px-3 py-2 text-xs"
+                className="flex-1 min-w-[220px] min-h-[40px] rounded-md border border-slate-300 px-3 py-2 text-xs"
               />
               <button
                 type="button"
                 disabled={!onPublishWebsite || builderAction !== null}
                 onClick={() => void handlePublish()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
               >
                 {builderAction === 'publish' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Rocket className="h-3.5 w-3.5" aria-hidden="true" />}
                 Publish Changes
@@ -739,9 +740,12 @@ export const CmsManagerModule: React.FC<Props> = ({
               <h3 className="text-sm font-semibold text-[#0F2942]">Version History &amp; Rollback</h3>
             </div>
             {historyList.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                No published snapshots yet. Click &ldquo;Publish Changes&rdquo; above to create your first versioned snapshot.
-              </p>
+              <EmptyStateCard
+                compact
+                icon={History}
+                title="No published snapshots yet"
+                subtitle='Click "Publish Changes" above to create your first versioned rollback snapshot.'
+              />
             ) : (
               <div className="divide-y divide-slate-100 text-xs">
                 {historyList.map((entry) => (
@@ -864,7 +868,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
               >
                 {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                 {isSubmitting ? 'Publishing...' : 'Publish Entry'}
@@ -989,7 +993,14 @@ export const CmsManagerModule: React.FC<Props> = ({
               </div>
             ))}
             {filtered.length === 0 && (
-              <p className="p-6 text-center text-xs text-slate-500">No entries in {section} yet.</p>
+              <div className="p-4">
+                <EmptyStateCard
+                  compact
+                  icon={LayoutTemplate}
+                  title={`No ${section} entries yet`}
+                  subtitle={`Publish your first ${section} item using the form above and it will appear on your live site.`}
+                />
+              </div>
             )}
           </div>
         </div>

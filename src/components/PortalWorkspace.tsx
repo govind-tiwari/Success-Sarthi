@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
+import { EmptyStateCard } from './ui/EmptyStateCard';
 import { NotificationCenter } from './notifications/NotificationCenter';
 import { RollingNumberText } from './ui/motion';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
@@ -799,27 +800,14 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           )}
 
           {currentModule === 'overview' && isParentView && !myStudent && (
-            <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-6 text-center shadow-xs">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-[#0F2942]">
-                <Users className="h-6 w-6" aria-hidden="true" />
-              </div>
-              <h1 className="mt-4 font-display text-xl font-semibold text-[#0F2942]">
-                No linked student profile yet
-              </h1>
-              <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                Sign in with your child&apos;s Student ID or ask the school office to link your account.
-              </p>
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={props.onBackToWebsite}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                  Back to Home
-                </button>
-              </div>
-            </div>
+            <EmptyStateCard
+              icon={Users}
+              title="No linked student profile yet"
+              subtitle="Sign in with your child's Student ID or ask the school office to link your account."
+              actionLabel="Back to Home"
+              onAction={props.onBackToWebsite}
+              className="mx-auto max-w-xl bg-white"
+            />
           )}
 
           {currentModule === 'overview' && isParentView && myStudent && (
@@ -959,9 +947,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                       ))}
                     </div>
                   ) : (
-                    <p className="mt-3 text-xs text-slate-500">
-                      Use the navigation menu to open your assigned modules.
-                    </p>
+                    <EmptyStateCard
+                      compact
+                      icon={LayoutDashboard}
+                      title="All set to get started"
+                      subtitle="Use the navigation menu on the left to open your assigned school modules."
+                      className="mt-3"
+                    />
                   )}
                 </div>
 
@@ -972,17 +964,27 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   }`}
                 >
                   <h2 className="text-sm font-semibold text-[#0F2942]">Recent Audit Activity</h2>
-                  <div className="mt-3 divide-y divide-slate-100 text-xs">
-                    {props.auditLogs.slice(0, 4).map((log) => (
-                      <div key={log.id} className="py-2.5 flex justify-between gap-3">
-                        <div>
-                          <p className="font-medium text-slate-900">{log.action} · {log.entityId}</p>
-                          <p className="text-slate-500">{log.reason}</p>
+                  {props.auditLogs.length === 0 ? (
+                    <EmptyStateCard
+                      compact
+                      icon={ShieldCheck}
+                      title="No recent activity yet"
+                      subtitle="Changes to students, fees, notices, and settings will appear here as they happen."
+                      className="mt-3"
+                    />
+                  ) : (
+                    <div className="mt-3 divide-y divide-slate-100 text-xs">
+                      {props.auditLogs.slice(0, 4).map((log) => (
+                        <div key={log.id} className="py-2.5 flex justify-between gap-3">
+                          <div>
+                            <p className="font-medium text-slate-900">{log.action} · {log.entityId}</p>
+                            <p className="text-slate-500">{log.reason}</p>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">{log.actorName}</span>
                         </div>
-                        <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">{log.actorName}</span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Loader2, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Package, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { formatClassLabel } from '../../lib/erpHelpers';
 import type { FeeBill, InventoryItem, SchoolClass, StudentRecord } from '../../types/erp';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import {
   FeeManagementSubTabs,
   FeeSubTabBar,
@@ -252,7 +253,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Export CSV
@@ -349,26 +350,37 @@ export const BillingCounterModule: React.FC<Props> = ({
           <div>
             <p className="text-xs font-medium text-slate-700">Add Books, Stationery & Uniforms</p>
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {sellableItems.map((item) => {
-                const checked = selectedSkus.includes(item.sku);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => toggleSku(item.sku)}
-                    disabled={item.stock <= 0}
-                    className={`flex items-center justify-between rounded-md border px-3 py-2.5 text-left text-xs transition-[color,background-color,border-color,transform] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
-                      checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942] shadow-xs' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
-                    }`}
-                  >
-                    <div>
-                      <p className="font-medium">{item.title}</p>
-                      <p className="text-[11px] text-slate-500">Stock: {item.stock} · {item.sku}</p>
-                    </div>
-                    <span className="font-mono font-semibold tabular-nums">₹{item.price}</span>
-                  </button>
-                );
-              })}
+              {sellableItems.length === 0 ? (
+                <div className="sm:col-span-2">
+                  <EmptyStateCard
+                    compact
+                    icon={Package}
+                    title="No store items available"
+                    subtitle="Add book sets, stationery, or uniforms in Inventory to include them on receipts."
+                  />
+                </div>
+              ) : (
+                sellableItems.map((item) => {
+                  const checked = selectedSkus.includes(item.sku);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => toggleSku(item.sku)}
+                      disabled={item.stock <= 0}
+                      className={`flex items-center justify-between rounded-md border px-3 py-2.5 text-left text-xs transition-[color,background-color,border-color,transform] duration-150 ease-out active:scale-[0.98] cursor-pointer ${
+                        checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942] shadow-xs' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      <div>
+                        <p className="font-medium">{item.title}</p>
+                        <p className="text-[11px] text-slate-500">Stock: {item.stock} · {item.sku}</p>
+                      </div>
+                      <span className="font-mono font-semibold tabular-nums">₹{item.price}</span>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -539,7 +551,13 @@ export const BillingCounterModule: React.FC<Props> = ({
               </div>
             </div>
           ) : (
-            <p className="mt-6 text-xs text-slate-500">Select items and click Issue Receipt (or click any row below) to preview and print a numbered PDF bill.</p>
+            <EmptyStateCard
+              compact
+              icon={Receipt}
+              title="Ready to preview a receipt"
+              subtitle="Select items and click Issue Receipt, or choose any row below to preview and print a numbered PDF bill."
+              className="mt-4"
+            />
           )}
         </div>
       </div>
@@ -665,8 +683,27 @@ export const BillingCounterModule: React.FC<Props> = ({
               ))}
               {filteredBills.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-xs text-slate-500">
-                    No billing receipts match your current search or status filter.
+                  <td colSpan={6} className="p-4">
+                    {ledgerSearch.trim() || ledgerFilter !== 'all' ? (
+                      <EmptyStateCard
+                        compact
+                        icon={Receipt}
+                        title="No matching bills"
+                        subtitle="We couldn't find any billing receipts matching your current search or status filter."
+                        actionLabel="Clear filters"
+                        onAction={() => {
+                          setLedgerSearch('');
+                          setLedgerFilter('all');
+                        }}
+                      />
+                    ) : (
+                      <EmptyStateCard
+                        compact
+                        icon={Receipt}
+                        title="No bills issued yet"
+                        subtitle="You're all set. Issue your first fee or store receipt above to start tracking collections."
+                      />
+                    )}
                   </td>
                 </tr>
               )}

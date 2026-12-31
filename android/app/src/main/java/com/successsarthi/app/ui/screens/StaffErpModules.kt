@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Campaign
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.VolumeOff
@@ -90,6 +92,7 @@ import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.CardReaderDevice
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeBill
+import com.successsarthi.app.data.model.InventoryItem
 import com.successsarthi.app.data.model.NoticeRecord
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentRecord
@@ -1763,48 +1766,319 @@ fun NoticesModule(
     }
 }
 
+private val InventoryKindOptions = listOf(
+    "book_set" to "Book Set",
+    "book" to "Book",
+    "stationery" to "Stationery",
+    "uniform" to "Uniform",
+    "library_book" to "Library Book",
+    "asset" to "Lab / Asset",
+)
+
 @Composable
 fun InventoryModule(
     snapshot: ErpSnapshot,
     canWrite: Boolean = true,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = remember(context) { (context.applicationContext as? SarthiApplication)?.container?.repository }
     val vm = rememberSarthiViewModel()
-    var pendingDelete by remember { mutableStateOf<InventoryItem?>(null) }
+    val vmState = vm?.uiState?.collectAsState()?.value
 
-    if (snapshot.inventory.isEmpty()) {
-        EmptyStateCard(Icons.Outlined.Inventory2, "No Inventory Items", "Books, uniforms, stationery, and library items appear here.")
-        return
+    var pendingDelete by remember { mutableStateOf<InventoryItem?>(null) }
+    var showFormDialog by remember { mutableStateOf(false) }
+    var editingItem by remember { mutableStateOf<InventoryItem?>(null) }
+    var feedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var stockBusyId by remember { mutableStateOf<String?>(null) }
+
+    var formKind by remember { mutableStateOf("book_set") }
+    var formSku by remember { mutableStateOf("") }
+    var formTitle by remember { mutableStateOf("") }
+    var formClassTag by remember { mutableStateOf("All Grades") }
+    var formPrice by remember { mutableStateOf("") }
+    var formStock by remember { mutableStateOf("10") }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    fun openCreateDialog() {
+        editingItem = null
+        formKind = "book_set"
+        formSku = ""
+        formTitle = ""
+        formClassTag = "All Grades"
+        formPrice = ""
+        formStock = "10"
+        formError = null
+        showFormDialog = true
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        snapshot.inventory.forEach { item ->
-            Surface(
-                color = SarthiColors.SurfaceWhite,
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.dp, SarthiColors.Border),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+
+    fun openEditDialog(item: InventoryItem) {
+        editingItem = item
+        formKind = item.kind.ifBlank { "book_set" }
+        formSku = item.sku
+        formTitle = item.title
+        formClassTag = item.classTag.ifBlank { "All Grades" }
+        formPrice = if (item.price % 1.0 == 0.0) item.price.toInt().toString() else item.price.toString()
+        formStock = item.stock.toString()
+        formError = null
+        showFormDialog = true
+    }
+
+    fun saveItem() {
+        val cleanTitle = formTitle.trim()
+        val cleanSku = formSku.trim().uppercase()
+        if (cleanSku.isEmpty()) {
+            formError = "SKU is required."
+            return
+        }
+        if (cleanTitle.isEmpty()) {
+            formError = "Item title is required."
+            return
+        }
+        val parsedPrice = formPrice.trim().toDoubleOrNull() ?: 0.0
+        val parsedStock = (formStock.trim().toIntOrNull() ?: 0).coerceAtLeast(0)
+        if (parsedPrice < 0.0) {
+            formError = "Price cannot be negative."
+            return
+        }
+        val token = vmState?.staffSession?.idToken
+        if (repo == null || token.isNullOrBlank()) {
+            formError = "Sign in required to save inventory items."
+            return
+        }
+        val existing = editingItem
+        val record = if (existing != null) {
+            existing.copy(
+                kind = formKind,
+                sku = cleanSku,
+                title = cleanTitle,
+                classTag = formClassTag.trim().ifBlank { "All Grades" },
+                price = parsedPrice,
+                stock = parsedStock,
+            )
+        } else {
+            InventoryItem(
+                id = "inv-${System.currentTimeMillis()}",
+                schoolId = snapshot.settings.schoolId.ifBlank { "success-sarthi" },
+                kind = formKind,
+                sku = cleanSku,
+                title = cleanTitle,
+                classTag = formClassTag.trim().ifBlank { "All Grades" },
+                price = parsedPrice,
+                stock = parsedStock,
+            )
+        }
+        scope.launch {
+            isSaving = true
+            formError = null
+            feedback = null
+            try {
+                repo.upsertRecords(token, "inventory", listOf(record), InventoryItem.serializer())
+                val actionLabel = if (existing == null) "Added" else "Updated"
+                feedback = "$actionLabel \"${record.title}\"." to false
+                showFormDialog = false
+                editingItem = null
+                vm?.refreshStaffWorkspace(token)
+            } catch (e: Exception) {
+                formError = e.message ?: "Failed to save inventory item."
+            } finally {
+                isSaving = false
+            }
+        }
+    }
+
+    fun adjustStock(item: InventoryItem, delta: Int) {
+        val nextStock = (item.stock + delta).coerceAtLeast(0)
+        if (nextStock == item.stock) return
+        val token = vmState?.staffSession?.idToken
+        if (repo == null || token.isNullOrBlank()) {
+            feedback = "Sign in required to update stock for ${item.title}." to true
+            return
+        }
+        val updated = item.copy(stock = nextStock)
+        scope.launch {
+            stockBusyId = item.id
+            feedback = null
+            try {
+                repo.upsertRecords(token, "inventory", listOf(updated), InventoryItem.serializer())
+                feedback = "Updated stock for \"${item.title}\" to $nextStock." to false
+                vm?.refreshStaffWorkspace(token)
+            } catch (e: Exception) {
+                feedback = (e.message ?: "Failed to update stock for ${item.title}.") to true
+            } finally {
+                stockBusyId = null
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Inventory, Library & Assets (${snapshot.inventory.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = SarthiColors.Navy,
+                )
+                Text(
+                    text = "Books, uniforms, stationery, and lab assets",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.InkSubtle,
+                )
+            }
+            if (canWrite) {
+                Button(
+                    onClick = { openCreateDialog() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SarthiColors.Navy,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                        Text("${item.sku} · ${item.kind.replace('_', ' ')} · Stock ${item.stock}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Item")
+                }
+            }
+        }
+
+        feedback?.let { (msg, isError) ->
+            InlineNoticeBanner(message = msg, isSuccess = !isError, isError = isError)
+        }
+
+        if (snapshot.inventory.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Outlined.Inventory2,
+                title = "No Inventory Items",
+                message = "Books, uniforms, stationery, and library items appear here.",
+            )
+        } else {
+            snapshot.inventory.forEach { item ->
+                val isItemBusy = stockBusyId == item.id ||
+                    "inventory_del_${item.id}" in (vmState?.busyKeys ?: emptySet())
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(formatInr(item.price), style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.Navy)
-                        if (canWrite) {
-                            IconButton(
-                                onClick = { pendingDelete = item },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Delete,
-                                    contentDescription = "Delete ${item.title}",
-                                    tint = SarthiColors.DangerText,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                Text(
+                                    buildString {
+                                        append(item.sku)
+                                        append(" · ")
+                                        append(item.kind.replace('_', ' '))
+                                        if (item.classTag.isNotBlank()) {
+                                            append(" · ")
+                                            append(item.classTag)
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkSubtle,
+                                )
+                                if (!item.issuedTo.isNullOrBlank()) {
+                                    Text(
+                                        text = "Issued to ${item.issuedTo} · Due ${item.dueDate.orEmpty()} · Fine ${formatInr(item.fineAmount ?: 0.0)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SarthiColors.GoldDark,
+                                    )
+                                }
+                            }
+                            Text(
+                                formatInr(item.price),
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.Navy,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (canWrite) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Stock",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SarthiColors.InkMuted,
+                                    )
+                                    IconButton(
+                                        onClick = { adjustStock(item, -1) },
+                                        enabled = !isItemBusy && item.stock > 0,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Remove,
+                                            contentDescription = "Decrease stock for ${item.title}",
+                                            tint = if (item.stock > 0 && !isItemBusy) SarthiColors.Navy else SarthiColors.InkSubtle,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "${item.stock}",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFont),
+                                        color = SarthiColors.Ink,
+                                    )
+                                    IconButton(
+                                        onClick = { adjustStock(item, 1) },
+                                        enabled = !isItemBusy,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Add,
+                                            contentDescription = "Increase stock for ${item.title}",
+                                            tint = if (!isItemBusy) SarthiColors.Navy else SarthiColors.InkSubtle,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { openEditDialog(item) },
+                                        enabled = !isItemBusy,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Edit,
+                                            contentDescription = "Edit ${item.title}",
+                                            tint = SarthiColors.Navy,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { pendingDelete = item },
+                                        enabled = !isItemBusy,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = "Delete ${item.title}",
+                                            tint = SarthiColors.DangerText,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Stock ${item.stock}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
                                 )
                             }
                         }
@@ -1814,24 +2088,170 @@ fun InventoryModule(
         }
     }
 
+    if (showFormDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSaving) {
+                    showFormDialog = false
+                    editingItem = null
+                }
+            },
+            title = {
+                Text(
+                    text = if (editingItem == null) "Add Inventory Item" else "Edit Inventory Item",
+                    color = SarthiColors.Navy,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SarthiDropdown(
+                        label = "Category",
+                        selectedValue = formKind,
+                        options = InventoryKindOptions,
+                        onSelect = { if (!isSaving) formKind = it },
+                    )
+                    OutlinedTextField(
+                        value = formSku,
+                        onValueChange = {
+                            formSku = it
+                            formError = null
+                        },
+                        label = { Text("SKU") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = formTitle,
+                        onValueChange = {
+                            formTitle = it
+                            formError = null
+                        },
+                        label = { Text("Item Title") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = formClassTag,
+                        onValueChange = { formClassTag = it },
+                        label = { Text("Class Tag") },
+                        placeholder = { Text("All Grades") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = formPrice,
+                            onValueChange = {
+                                formPrice = it
+                                formError = null
+                            },
+                            label = { Text("Price (₹)") },
+                            singleLine = true,
+                            enabled = !isSaving,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = formStock,
+                            onValueChange = {
+                                formStock = it.filter { ch -> ch.isDigit() }
+                                formError = null
+                            },
+                            label = { Text("Stock") },
+                            singleLine = true,
+                            enabled = !isSaving,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done,
+                            ),
+                            modifier = Modifier.weight(0.8f),
+                        )
+                    }
+                    formError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.DangerText,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { saveItem() },
+                    enabled = !isSaving && formSku.isNotBlank() && formTitle.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SarthiColors.Navy,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Saving...")
+                    } else {
+                        Text(if (editingItem == null) "Add Item" else "Save Item")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showFormDialog = false
+                        editingItem = null
+                    },
+                    enabled = !isSaving,
+                ) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
+
     pendingDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("Delete inventory item?") },
+            title = { Text("Delete inventory item?", color = SarthiColors.Navy) },
             text = { Text("Remove \"${target.title}\" (${target.sku}) permanently from inventory? This cannot be undone.") },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         pendingDelete = null
                         vm?.deleteCollectionRecord("inventory", target.id, target.title)
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SarthiColors.DangerText,
+                        contentColor = Color.White,
+                    ),
                 ) {
-                    Text("Delete", color = SarthiColors.DangerText)
+                    Text("Delete")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text("Cancel")
+                    Text("Cancel", color = SarthiColors.Navy)
                 }
             },
         )

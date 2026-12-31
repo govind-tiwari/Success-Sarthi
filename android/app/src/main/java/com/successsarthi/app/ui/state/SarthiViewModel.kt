@@ -1837,9 +1837,9 @@ class SarthiViewModel(
     }
 
     /**
-     * Shared ERP collection delete helper. Always awaits the server response, refreshes
-     * the ERP snapshot on success, and surfaces the exact error on failure rather than
-     * silently hiding rows.
+     * Shared ERP collection delete helper with optimistic UI removal and rollback on failure.
+     * Immediately removes the item locally for snappy UX, verifies deletion on the server,
+     * shows success confirmation ONLY after server confirms, and restores the snapshot on error.
      */
     fun deleteCollectionRecord(
         collection: String,
@@ -1855,6 +1855,30 @@ class SarthiViewModel(
         }
         val busyKey = "${collection}_del_$id"
         if (_uiState.value.isBusy(busyKey)) return
+
+        val previousSnapshot = _uiState.value.erpSnapshot
+        if (previousSnapshot != null) {
+            val optimisticSnapshot = when (collection) {
+                "students" -> previousSnapshot.copy(students = previousSnapshot.students.filterNot { it.id == id })
+                "admissions" -> previousSnapshot.copy(admissions = previousSnapshot.admissions.filterNot { it.id == id })
+                "classes" -> previousSnapshot.copy(classes = previousSnapshot.classes.filterNot { it.id == id })
+                "staff" -> previousSnapshot.copy(staff = previousSnapshot.staff.filterNot { it.id == id })
+                "inventory" -> previousSnapshot.copy(inventory = previousSnapshot.inventory.filterNot { it.id == id })
+                "holidays" -> previousSnapshot.copy(holidays = previousSnapshot.holidays.filterNot { it.id == id })
+                "bills" -> previousSnapshot.copy(bills = previousSnapshot.bills.filterNot { it.id == id })
+                "notices" -> previousSnapshot.copy(notices = previousSnapshot.notices.filterNot { it.id == id })
+                "academics" -> previousSnapshot.copy(academics = previousSnapshot.academics.filterNot { it.id == id })
+                "content" -> previousSnapshot.copy(content = previousSnapshot.content.filterNot { it.id == id })
+                else -> previousSnapshot
+            }
+            _uiState.update {
+                it.copy(
+                    erpSnapshot = optimisticSnapshot,
+                    errorMessage = null,
+                )
+            }
+        }
+
         viewModelScope.launch {
             setBusy(busyKey, true)
             try {
@@ -1866,11 +1890,15 @@ class SarthiViewModel(
                         errorMessage = null,
                     )
                 }
-                refreshStaffWorkspace(token)
                 onComplete?.invoke(true, null)
             } catch (e: Exception) {
                 val msg = e.message ?: "Failed to delete $label."
-                _uiState.update { it.copy(errorMessage = msg) }
+                _uiState.update {
+                    it.copy(
+                        erpSnapshot = previousSnapshot ?: it.erpSnapshot,
+                        errorMessage = msg,
+                    )
+                }
                 onComplete?.invoke(false, msg)
             } finally {
                 setBusy(busyKey, false)

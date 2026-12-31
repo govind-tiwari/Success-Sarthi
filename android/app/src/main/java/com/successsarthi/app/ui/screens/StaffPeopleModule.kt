@@ -173,6 +173,7 @@ fun PeopleAndAdmissionsModule(
                 busyKeys = busyKeys,
                 canWriteStudents = canWriteStudents,
                 onUpdateAdmissionStatus = onUpdateAdmissionStatus,
+                onAddStudent = onAddStudent,
             )
             2 -> ClassesSubSection(
                 snapshot = snapshot,
@@ -784,75 +785,94 @@ private fun StudentsSubSection(
                         parentalConsent = stu.parentalConsent
                         formOpen = true
                     }
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(enabled = canWriteStudents, onClick = openEdit)
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, SarthiColors.Border),
-                            modifier = Modifier.width(36.dp).aspectRatio(3f / 4f),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            SmartSchoolImage(url = stu.photoUrl, contentDescription = null, modifier = Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(18.dp))
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, SarthiColors.Border),
+                                modifier = Modifier.width(40.dp).aspectRatio(3f / 4f),
+                            ) {
+                                SmartSchoolImage(url = stu.photoUrl, contentDescription = null, modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().background(SarthiColors.SurfaceSubtle),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        stu.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SarthiColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
+                                        StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
+                                    }
+                                }
                                 Text(
-                                    stu.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = SarthiColors.Ink,
+                                    "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
-                                    StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
+                                Text(
+                                    stu.cardUid?.let { "Card: $it" } ?: stu.cardCode,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.InkSubtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (canWriteStudents || canResetPasswords) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (canWriteStudents) {
+                                    val isDeletingStudent = "students_del_${stu.id}" in busyKeys
+                                    IconButton(onClick = openEdit) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
+                                    }
+                                    IconButton(
+                                        onClick = { pendingDeleteStudent = stu },
+                                        enabled = !isDeletingStudent,
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
+                                    }
                                 }
-                            }
-                            Text(
-                                "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)} · ${stu.cardUid?.let { "Card:$it" } ?: stu.cardCode}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = SarthiColors.InkSubtle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (canWriteStudents) {
-                            val isDeletingStudent = "students_del_${stu.id}" in busyKeys
-                            IconButton(onClick = openEdit) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
-                            }
-                            IconButton(
-                                onClick = { pendingDeleteStudent = stu },
-                                enabled = !isDeletingStudent,
-                            ) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
-                            }
-                        }
-                        if (canResetPasswords) {
-                            val isResetting = "reset_pw_${stu.id}" in busyKeys
-                            OutlinedButton(
-                                onClick = { pendingResetStudent = stu },
-                                enabled = !isResetting,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                if (isResetting) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
-                                } else {
-                                    Text("Reset PW")
+                                if (canResetPasswords) {
+                                    val isResetting = "reset_pw_${stu.id}" in busyKeys
+                                    OutlinedButton(
+                                        onClick = { pendingResetStudent = stu },
+                                        enabled = !isResetting,
+                                        modifier = Modifier.heightIn(min = 40.dp),
+                                    ) {
+                                        if (isResetting) {
+                                            CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Text("Reset PW")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -941,10 +961,26 @@ private fun AdmissionsSubSection(
     busyKeys: Set<String>,
     canWriteStudents: Boolean,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
+    onAddStudent: (String, String, String, String, String, String, String, String, String?, Boolean, String, String, String, String, String, (Boolean) -> Unit) -> Unit,
 ) {
     val vm = rememberSarthiViewModel()
+    val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val isSavingStudent = "student_save" in busyKeys
     var pendingRejectAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
     var pendingDeleteAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
+    var pendingConvertAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
+    var convertSection by remember { mutableStateOf(if (sectionsEnabled) "A" else "") }
+    var convertRollNo by remember { mutableStateOf("") }
+    var convertEnrollmentType by remember { mutableStateOf("school") }
+    var convertParentalConsent by remember { mutableStateOf(false) }
+
+    val classSectionOptions = remember(snapshot.classes) {
+        (snapshot.classes.map { it.section } + DEFAULT_SECTIONS)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+            .map { it to "Section $it" }
+    }
 
     Surface(
         color = SarthiColors.SurfaceWhite,
@@ -968,6 +1004,10 @@ private fun AdmissionsSubSection(
                     )
                 }
                 snapshot.admissions.take(25).forEach { adm ->
+                    val statusLower = adm.status.lowercase(Locale.US)
+                    val isEnrolledOrConverted = statusLower == "enrolled" || statusLower == "converted"
+                    val isPositive = statusLower == "approved" || isEnrolledOrConverted
+                    val isRejected = statusLower == "rejected"
                     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -980,9 +1020,17 @@ private fun AdmissionsSubSection(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 StatusPill(
-                                    adm.status.replaceFirstChar { it.uppercase() },
-                                    if (adm.status == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
-                                    if (adm.status == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
+                                    adm.status.replaceFirstChar { it.uppercase(Locale.US) },
+                                    when {
+                                        isPositive -> SarthiColors.SuccessBg
+                                        isRejected -> SarthiColors.DangerBg
+                                        else -> SarthiColors.GoldSoft
+                                    },
+                                    when {
+                                        isPositive -> SarthiColors.SuccessText
+                                        isRejected -> SarthiColors.DangerText
+                                        else -> SarthiColors.GoldDark
+                                    },
                                 )
                                 if (canWriteStudents) {
                                     val isDeletingAdm = "admissions_del_${adm.id}" in busyKeys
@@ -995,19 +1043,46 @@ private fun AdmissionsSubSection(
                                 }
                             }
                         }
-                        if (canWriteStudents && adm.status == "pending") {
+                        if (canWriteStudents && !isEnrolledOrConverted && !isRejected) {
                             val isUpdating = "admission_${adm.id}" in busyKeys
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { onUpdateAdmissionStatus(adm, "approved") },
-                                    enabled = !isUpdating,
+                                if (statusLower == "pending") {
+                                    OutlinedButton(
+                                        onClick = { onUpdateAdmissionStatus(adm, "approved") },
+                                        enabled = !isUpdating && !isSavingStudent,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text(if (isUpdating) "Saving..." else "Approve") }
+                                    OutlinedButton(
+                                        onClick = { pendingRejectAdmission = adm },
+                                        enabled = !isUpdating && !isSavingStudent,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("Reject") }
+                                }
+                                Button(
+                                    onClick = {
+                                        val (parsedClass, parsedSection) = splitClassTag(adm.targetClass, sectionsEnabled)
+                                        convertSection = if (sectionsEnabled) {
+                                            parsedSection.ifBlank {
+                                                snapshot.classes.firstOrNull { it.name.equals(parsedClass.ifBlank { adm.targetClass }, ignoreCase = true) }?.section
+                                                    ?: "A"
+                                            }
+                                        } else ""
+                                        convertRollNo = ""
+                                        convertEnrollmentType = "school"
+                                        convertParentalConsent = false
+                                        pendingConvertAdmission = adm
+                                    },
+                                    enabled = !isUpdating && !isSavingStudent,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SarthiColors.Navy,
+                                        contentColor = Color.White,
+                                    ),
                                     modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(if (isUpdating) "Saving..." else "Approve") }
-                                OutlinedButton(
-                                    onClick = { pendingRejectAdmission = adm },
-                                    enabled = !isUpdating,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Reject") }
+                                ) {
+                                    Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Convert to Student")
+                                }
                             }
                         }
                         HorizontalDivider(color = SarthiColors.Border)
@@ -1015,6 +1090,140 @@ private fun AdmissionsSubSection(
                 }
             }
         }
+    }
+
+    pendingConvertAdmission?.let { adm ->
+        val (parsedClass, _) = splitClassTag(adm.targetClass, sectionsEnabled)
+        val resolvedClass = parsedClass.ifBlank { adm.targetClass.trim().ifBlank { "Grade 1" } }
+        AlertDialog(
+            onDismissRequest = { if (!isSavingStudent) pendingConvertAdmission = null },
+            title = { Text("Convert to Student", color = SarthiColors.Navy) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enroll ${adm.applicantName} into $resolvedClass and mark this enquiry as enrolled. A new Student ID will be allocated automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                    Text(
+                        "Guardian: ${adm.guardianName} · ${adm.phone}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SarthiColors.Ink,
+                    )
+                    if (sectionsEnabled) {
+                        SarthiDropdown(
+                            label = "Section",
+                            selectedValue = convertSection,
+                            options = classSectionOptions,
+                            onSelect = { convertSection = it },
+                        )
+                    }
+                    if (snapshot.settings.hasCoaching == true) {
+                        SarthiDropdown(
+                            label = "Enrollment Type",
+                            selectedValue = convertEnrollmentType,
+                            options = listOf("school" to "School Student", "coaching" to "Coaching Student"),
+                            onSelect = { convertEnrollmentType = it },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = convertRollNo,
+                        onValueChange = { convertRollNo = it },
+                        label = { Text("Roll No (optional)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = convertParentalConsent,
+                                role = Role.Checkbox,
+                                onValueChange = { convertParentalConsent = it },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = convertParentalConsent, onCheckedChange = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Parental photo consent recorded",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkMuted,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val onEnrolled: (Boolean) -> Unit = { ok ->
+                            if (ok) {
+                                onUpdateAdmissionStatus(adm, "enrolled")
+                                pendingConvertAdmission = null
+                            }
+                        }
+                        if (vm != null) {
+                            vm.addStudentWithPhotoKey(
+                                name = adm.applicantName,
+                                className = resolvedClass,
+                                section = if (sectionsEnabled) convertSection else "",
+                                guardianName = adm.guardianName,
+                                guardianPhone = adm.phone,
+                                cardCode = "",
+                                cardUid = "",
+                                cardStatus = "active",
+                                photoUrl = null,
+                                photoR2Key = null,
+                                parentalConsent = convertParentalConsent,
+                                enrollmentType = convertEnrollmentType,
+                                customStudentId = "",
+                                customRollNo = convertRollNo,
+                                dateOfBirth = "",
+                                address = "",
+                                onResult = onEnrolled,
+                            )
+                        } else {
+                            onAddStudent(
+                                adm.applicantName,
+                                resolvedClass,
+                                if (sectionsEnabled) convertSection else "",
+                                adm.guardianName,
+                                adm.phone,
+                                "",
+                                "",
+                                "active",
+                                null,
+                                convertParentalConsent,
+                                convertEnrollmentType,
+                                "",
+                                convertRollNo,
+                                "",
+                                "",
+                                onEnrolled,
+                            )
+                        }
+                    },
+                    enabled = !isSavingStudent,
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) {
+                    if (isSavingStudent) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(if (isSavingStudent) "Enrolling..." else "Convert & Enroll")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingConvertAdmission = null },
+                    enabled = !isSavingStudent,
+                ) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
     }
 
     pendingRejectAdmission?.let { adm ->

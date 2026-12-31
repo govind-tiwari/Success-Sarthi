@@ -623,7 +623,13 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     <p className="mt-1 text-slate-600">{latestNotice.body}</p>
                   </div>
                 ) : (
-                  <p className="mt-3 text-xs text-slate-500">You&apos;re all caught up — new notices for your class will appear right here.</p>
+                  <EmptyStateCard
+                    compact
+                    icon={Bell}
+                    title="You're all caught up"
+                    subtitle="New notices and announcements for your class will appear right here."
+                    className="mt-3"
+                  />
                 )}
               </div>
 
@@ -655,12 +661,18 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                       {todayStatus.status}
                     </span>
                   </div>
-                ) : (
+                ) : latestTap ? (
                   <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
-                    {latestTap
-                      ? `Not tapped in yet today. Last tap: ${formatIstDateTime(latestTap.timestampMs, latestTap.dateKey)}`
-                      : 'No NFC attendance tap recorded yet.'}
+                    Not tapped in yet today. Last tap: {formatIstDateTime(latestTap.timestampMs, latestTap.dateKey)}
                   </div>
+                ) : (
+                  <EmptyStateCard
+                    compact
+                    icon={Nfc}
+                    title="No attendance taps yet"
+                    subtitle="Your daily NFC tap-in and tap-out records will appear here automatically."
+                    className="mt-3"
+                  />
                 )}
               </div>
             </div>
@@ -752,9 +764,30 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 )}
                 <div className="divide-y divide-slate-100 text-xs">
                   {myAcademics.filter((i) => studyKindFilter === 'all' || i.kind === studyKindFilter).length === 0 ? (
-                    <p className="py-4 text-slate-500">
-                      No {studyKindFilter === 'all' ? 'academic' : studyKindFilter} items published for your class yet.
-                    </p>
+                    <div className="py-4">
+                      <EmptyStateCard
+                        compact
+                        icon={BookOpen}
+                        title={
+                          studyKindFilter === 'homework'
+                            ? 'No homework right now'
+                            : studyKindFilter === 'timetable'
+                              ? 'Timetable coming soon'
+                              : studyKindFilter === 'exam'
+                                ? 'No upcoming exams posted'
+                                : "You're all caught up"
+                        }
+                        subtitle={
+                          studyKindFilter === 'homework'
+                            ? 'New homework assignments for your class will appear here as soon as teachers publish them.'
+                            : studyKindFilter === 'timetable'
+                              ? 'Your class timetable will show up here once published by the school office.'
+                              : studyKindFilter === 'exam'
+                                ? 'Exam schedules and syllabi will appear here when announced.'
+                                : 'Homework, class timetables, and exam schedules will appear right here.'
+                        }
+                      />
+                    </div>
                   ) : (
                     myAcademics
                       .filter((i) => studyKindFilter === 'all' || i.kind === studyKindFilter)
@@ -858,6 +891,16 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 </p>
               </div>
               <div className="overflow-x-auto">
+                {dailyAttendanceRows.length === 0 ? (
+                  <div className="p-4">
+                    <EmptyStateCard
+                      compact
+                      icon={Nfc}
+                      title="No attendance records yet"
+                      subtitle="Daily NFC tap-in and tap-out summaries will appear here once attendance starts."
+                    />
+                  </div>
+                ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
@@ -901,6 +944,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     ))}
                   </tbody>
                 </table>
+                )}
               </div>
             </div>
 
@@ -992,7 +1036,14 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               </h2>
               <div className="mt-4 divide-y divide-slate-100 text-xs">
                 {sortedHolidays.length === 0 ? (
-                  <p className="py-4 text-slate-500">No holidays scheduled.</p>
+                  <div className="py-2">
+                    <EmptyStateCard
+                      compact
+                      icon={Calendar}
+                      title="No holidays scheduled yet"
+                      subtitle="Upcoming school holidays, exams, and campus events will be listed here."
+                    />
+                  </div>
                 ) : (
                   sortedHolidays.map((h) => (
                     <div key={h.id} className="flex items-center justify-between gap-2 py-2.5">

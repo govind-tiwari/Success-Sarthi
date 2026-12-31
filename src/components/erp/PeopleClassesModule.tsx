@@ -3,10 +3,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Briefcase,
+  CalendarCheck2,
   Check,
   Download,
   Edit3,
   FileText,
+  GraduationCap,
   Hash,
   Loader2,
   Nfc,
@@ -21,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { SafeImage } from '../SafeImage';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ModalDialog } from '../ui/ModalDialog';
 import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
@@ -1287,7 +1291,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={isSavingStudent}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
                   >
                     {isSavingStudent ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
                     {isSavingStudent ? 'Adding Student...' : 'Add Student'}
@@ -1505,21 +1509,28 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       })}
                       {filteredStudents.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                            <p>No students match your current filter.</p>
-                            {(stuSearch.trim() || stuClassFilter !== 'all' || stuStatusFilter !== 'all' || stuStreamFilter !== 'all') && (
-                              <button
-                                type="button"
-                                onClick={() => {
+                          <td colSpan={5} className="p-4">
+                            {stuSearch.trim() || stuClassFilter !== 'all' || stuStatusFilter !== 'all' || stuStreamFilter !== 'all' ? (
+                              <EmptyStateCard
+                                compact
+                                icon={Users}
+                                title="No matching students"
+                                subtitle="We couldn't find any students matching your current search or filters. Try adjusting or clearing them."
+                                actionLabel="Clear filters"
+                                onAction={() => {
                                   setStuSearch('');
                                   setStuClassFilter('all');
                                   setStuStatusFilter('all');
                                   setStuStreamFilter('all');
                                 }}
-                                className="mt-2 inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
-                              >
-                                Clear filters
-                              </button>
+                              />
+                            ) : (
+                              <EmptyStateCard
+                                compact
+                                icon={Users}
+                                title="Your roster is ready"
+                                subtitle="No students have been enrolled yet. Use the form above to add your first student or import a CSV."
+                              />
                             )}
                           </td>
                         </tr>
@@ -1644,9 +1655,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   </div>
                 </div>
               ) : (
-                <p className="mt-6 text-xs text-slate-500">
-                  Select any student row&apos;s PDF button to preview and print ID cards or certificates.
-                </p>
+                <EmptyStateCard
+                  compact
+                  icon={FileText}
+                  title="No student selected"
+                  subtitle="Select any student row's PDF button to preview and print ID cards or certificates."
+                  className="mt-4"
+                />
               )}
             </div>
           </div>
@@ -2286,7 +2301,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <span role="status" aria-live="polite" className="text-xs text-emerald-700">
                 {admFeedback || `Converting an enquiry automatically assigns ${livePreviewId} and advances the counter.`}
               </span>
-              <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer">
+              <button type="submit" className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Enquiry
               </button>
             </div>
@@ -2458,23 +2473,26 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   })}
                   {admissionsPagination.pageItems.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                        <p>
-                          {admSearch.trim() || admStatusFilter !== 'all'
-                            ? 'No admission enquiries match your current filter.'
-                            : 'No admission enquiries yet. Use the form above to add one.'}
-                        </p>
-                        {(admSearch.trim() || admStatusFilter !== 'all') && (
-                          <button
-                            type="button"
-                            onClick={() => {
+                      <td colSpan={5} className="p-4">
+                        {admSearch.trim() || admStatusFilter !== 'all' ? (
+                          <EmptyStateCard
+                            compact
+                            icon={UserPlus}
+                            title="No matching enquiries"
+                            subtitle="Try clearing your search or status filter to see all admission enquiries."
+                            actionLabel="Clear filters"
+                            onAction={() => {
                               setAdmSearch('');
                               setAdmStatusFilter('all');
                             }}
-                            className="mt-2 inline-flex min-h-[36px] items-center rounded-md border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
-                          >
-                            Clear filters
-                          </button>
+                          />
+                        ) : (
+                          <EmptyStateCard
+                            compact
+                            icon={UserPlus}
+                            title="No enquiries waiting"
+                            subtitle="You're all caught up. Use the form above whenever a family submits a walk-in enquiry."
+                          />
                         )}
                       </td>
                     </tr>
@@ -2642,6 +2660,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </div>
               );
             })}
+            {classes.length === 0 && (
+              <div className="sm:col-span-2">
+                <EmptyStateCard
+                  icon={GraduationCap}
+                  title="No classes set up yet"
+                  subtitle="Create your first class on the right to organize students, teachers, and monthly fees."
+                />
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleSaveClass} className="lg:col-span-4 rounded-lg border border-slate-200 bg-white p-5 space-y-3 h-fit">
@@ -2724,7 +2751,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
 
-            <button type="submit" className="w-full rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
+            <button type="submit" className="min-h-[40px] w-full rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
               {editingClassId ? 'Save Class Changes' : 'Add Class'}
             </button>
           </form>
@@ -2835,6 +2862,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         </tr>
                       );
                     })}
+                    {staff.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="p-4">
+                          <EmptyStateCard
+                            compact
+                            icon={Briefcase}
+                            title="No staff members yet"
+                            subtitle="Add your teachers and office staff on the right to assign classes, subjects, and ERP modules."
+                          />
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2895,7 +2934,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   ))
                 )}
                 {staff.every((st) => st.leaveRequests.length === 0) && (
-                  <p className="py-2 text-slate-500">No leave requests logged yet.</p>
+                  <EmptyStateCard
+                    compact
+                    icon={CalendarCheck2}
+                    title="You're all caught up"
+                    subtitle="No staff leave requests are waiting for review right now."
+                    className="my-2"
+                  />
                 )}
               </div>
               {leaveTargetStaffId && (
@@ -3065,7 +3110,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 {staffFormError}
               </p>
             )}
-            <button type="submit" className="w-full rounded-md bg-[#0F2942] px-4 py-2 font-medium text-white cursor-pointer">
+            <button type="submit" className="min-h-[40px] w-full rounded-md bg-[#0F2942] px-4 py-2 font-medium text-white cursor-pointer">
               {editingStaffId ? 'Save Staff Changes' : 'Add Staff Member'}
             </button>
           </form>

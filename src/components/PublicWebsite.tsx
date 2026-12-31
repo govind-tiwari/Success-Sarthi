@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, Check, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
+import { ArrowRight, Award, Bell, BookOpen, Camera, Check, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { LiquidHeartButton, MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
+import { EmptyStateCard } from './ui/EmptyStateCard';
 import { UnifiedFileUploader, type UploadedAsset } from './ui/UnifiedFileUploader';
 import { saveAdmissionEnquiry } from '../lib/db/provider';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
@@ -42,18 +43,7 @@ interface PublicWebsiteProps {
   onAdmissionCreated: (record: AdmissionRecord) => void;
 }
 
-const FALLBACK_GRADES = [
-  'Grade 1',
-  'Grade 2',
-  'Grade 3',
-  'Grade 4',
-  'Grade 5',
-  'Grade 6',
-  'Grade 7',
-  'Grade 8',
-  'Grade 9',
-  'Grade 10',
-];
+const FALLBACK_GRADES: string[] = [];
 
 const LOCAL_RESPONSIVE_WIDTHS: Record<string, { full: number; small: number }> = {
   '/assets/images/campus.webp': { full: 960, small: 480 },
@@ -177,9 +167,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
             null);
 
   const [applicantName, setApplicantName] = useState('');
-  const [targetClass, setTargetClass] = useState(() =>
-    gradeOptions.includes('Grade 5') ? 'Grade 5' : gradeOptions[0] || 'Grade 5'
-  );
+  const [targetClass, setTargetClass] = useState(() => gradeOptions[0] || '');
   const [guardianName, setGuardianName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -665,53 +653,63 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 </button>
               </div>
 
-              <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
-                {catalog.map((item, idx) => (
-                  <article
-                    key={item.id}
-                    className={`flex flex-col overflow-hidden rounded-lg border bg-white text-[#0F172A] border-slate-200 ${
-                      idx === 0 ? 'lg:col-span-2 lg:flex-row' : ''
-                    }`}
-                  >
-                    <div
-                      className={`aspect-[4/3] overflow-hidden bg-slate-100 ${
-                        idx === 0 ? 'lg:w-1/2' : ''
+              {catalog.length === 0 ? (
+                <div className="mt-8">
+                  <EmptyStateCard
+                    icon={BookOpen}
+                    title="Programs & facilities coming soon"
+                    subtitle="Our academic catalog is being prepared by the school office. Check back shortly for programs and campus facilities."
+                  />
+                </div>
+              ) : (
+                <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
+                  {catalog.map((item, idx) => (
+                    <article
+                      key={item.id}
+                      className={`flex flex-col overflow-hidden rounded-lg border bg-white text-[#0F172A] border-slate-200 ${
+                        idx === 0 ? 'lg:col-span-2 lg:flex-row' : ''
                       }`}
                     >
-                      <SafeImage
-                        src={item.mediaUrl}
-                        srcSet={getLocalResponsiveSrcSet(item.mediaUrl)}
-                        sizes="(max-width: 768px) 100vw, 33vw"
-                        r2Key={item.r2Key}
-                        alt={item.title}
-                        fallbackLabel={item.title}
-                        schoolLogoUrl={settings.schoolLogoUrl}
-                        schoolName={settings.schoolName}
-                        width={640}
-                        height={478}
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    </div>
-                    <div className={`flex flex-1 flex-col justify-between p-6 ${idx === 0 ? 'lg:w-1/2' : ''}`}>
-                      <div>
-                        <p className="text-xs text-slate-500">
-                          {item.category} · Updated {item.updatedAt}
-                        </p>
-                        <h3 className="mt-2 font-display text-xl font-semibold text-[#0F2942]">{item.title}</h3>
-                        <p className="mt-2.5 text-sm leading-relaxed text-slate-600">{item.subtitle}</p>
-                      </div>
-                      <a
-                        href="#admissions"
-                        className="mt-5 inline-flex items-center gap-1.5 text-sm font-medium text-[#0F2942] hover:underline underline-offset-4"
+                      <div
+                        className={`aspect-[4/3] overflow-hidden bg-slate-100 ${
+                          idx === 0 ? 'lg:w-1/2' : ''
+                        }`}
                       >
-                        {sec.primaryCtaLabel || 'Enquire for placement'}
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </a>
-                    </div>
-                  </article>
-                ))}
-              </div>
+                        <SafeImage
+                          src={item.mediaUrl}
+                          srcSet={getLocalResponsiveSrcSet(item.mediaUrl)}
+                          sizes="(max-width: 768px) 100vw, 33vw"
+                          r2Key={item.r2Key}
+                          alt={item.title}
+                          fallbackLabel={item.title}
+                          schoolLogoUrl={settings.schoolLogoUrl}
+                          schoolName={settings.schoolName}
+                          width={640}
+                          height={478}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                      </div>
+                      <div className={`flex flex-1 flex-col justify-between p-6 ${idx === 0 ? 'lg:w-1/2' : ''}`}>
+                        <div>
+                          <p className="text-xs text-slate-500">
+                            {item.category} · Updated {item.updatedAt}
+                          </p>
+                          <h3 className="mt-2 font-display text-xl font-semibold text-[#0F2942]">{item.title}</h3>
+                          <p className="mt-2.5 text-sm leading-relaxed text-slate-600">{item.subtitle}</p>
+                        </div>
+                        <a
+                          href="#admissions"
+                          className="mt-5 inline-flex items-center gap-1.5 text-sm font-medium text-[#0F2942] hover:underline underline-offset-4"
+                        >
+                          {sec.primaryCtaLabel || 'Enquire for placement'}
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         );
@@ -746,45 +744,55 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <p className={`text-xs ${tone.muted}`}>{gallery.length} approved photographs</p>
               </div>
 
-              <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
-                {gallery.map((photo) => (
-                  <figure key={photo.id} className="group flex flex-col">
-                    <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-                      <SafeImage
-                        src={photo.mediaUrl}
-                        srcSet={getLocalResponsiveSrcSet(photo.mediaUrl)}
-                        sizes="(max-width: 768px) 100vw, 33vw"
-                        r2Key={photo.r2Key}
-                        alt={photo.title}
-                        fallbackLabel={photo.title}
-                        schoolLogoUrl={settings.schoolLogoUrl}
-                        schoolName={settings.schoolName}
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
-                        width={640}
-                        height={478}
-                        loading="lazy"
-                        decoding="async"
-                      />
-                      <div className="absolute right-2.5 top-2.5">
-                        <LiquidHeartButton
-                          liked={Boolean(likedPhotos[photo.id])}
-                          onChange={() => toggleLikePhoto(photo.id)}
-                          aria-label={likedPhotos[photo.id] ? `Unlike ${photo.title}` : `Like ${photo.title}`}
-                          className="h-9 w-9 rounded-full border border-white/60 bg-white/90 text-slate-700 shadow-sm hover:bg-white"
-                          iconSize={18}
+              {gallery.length === 0 ? (
+                <div className="mt-8">
+                  <EmptyStateCard
+                    icon={Camera}
+                    title="No campus photos yet"
+                    subtitle="Approved photographs of school events and campus life will appear here once parental consent is verified."
+                  />
+                </div>
+              ) : (
+                <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                  {gallery.map((photo) => (
+                    <figure key={photo.id} className="group flex flex-col">
+                      <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                        <SafeImage
+                          src={photo.mediaUrl}
+                          srcSet={getLocalResponsiveSrcSet(photo.mediaUrl)}
+                          sizes="(max-width: 768px) 100vw, 33vw"
+                          r2Key={photo.r2Key}
+                          alt={photo.title}
+                          fallbackLabel={photo.title}
+                          schoolLogoUrl={settings.schoolLogoUrl}
+                          schoolName={settings.schoolName}
+                          className="h-full w-full object-cover transition-[scale] duration-300 motion-reduce:transition-none group-hover:scale-[1.02]"
+                          width={640}
+                          height={478}
+                          loading="lazy"
+                          decoding="async"
                         />
+                        <div className="absolute right-2.5 top-2.5">
+                          <LiquidHeartButton
+                            liked={Boolean(likedPhotos[photo.id])}
+                            onChange={() => toggleLikePhoto(photo.id)}
+                            aria-label={likedPhotos[photo.id] ? `Unlike ${photo.title}` : `Like ${photo.title}`}
+                            className="h-9 w-9 rounded-full border border-white/60 bg-white/90 text-slate-700 shadow-sm hover:bg-white"
+                            iconSize={18}
+                          />
+                        </div>
                       </div>
-                    </div>
-                    <figcaption className="mt-3">
-                      <p className={`text-xs ${tone.muted}`}>{photo.category}</p>
-                      <p className={`mt-0.5 text-sm font-semibold ${sec.backgroundTone === 'navy' ? 'text-white' : 'text-slate-900'}`}>
-                        {photo.title}
-                      </p>
-                      <p className={`mt-1 text-xs leading-relaxed ${tone.subtext}`}>{photo.subtitle}</p>
-                    </figcaption>
-                  </figure>
-                ))}
-              </div>
+                      <figcaption className="mt-3">
+                        <p className={`text-xs ${tone.muted}`}>{photo.category}</p>
+                        <p className={`mt-0.5 text-sm font-semibold ${sec.backgroundTone === 'navy' ? 'text-white' : 'text-slate-900'}`}>
+                          {photo.title}
+                        </p>
+                        <p className={`mt-1 text-xs leading-relaxed ${tone.subtext}`}>{photo.subtitle}</p>
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         );
@@ -814,20 +822,27 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                 <span className={`text-xs ${tone.muted}`}>{notices.length} active notice(s)</span>
               </div>
 
-              <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {notices.map((notice) => (
-                  <article key={notice.id} className="rounded-lg border border-slate-200 bg-white p-5 text-[#0F172A]">
-                    <p className="text-xs text-slate-500">
-                      {notice.category} · {notice.updatedAt}
-                    </p>
-                    <h3 className="mt-1.5 text-base font-semibold text-[#0F2942]">{notice.title}</h3>
-                    <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{notice.subtitle}</p>
-                  </article>
-                ))}
-                {notices.length === 0 && (
-                  <p className={`text-sm ${tone.muted}`}>No public notices published yet.</p>
-                )}
-              </div>
+              {notices.length === 0 ? (
+                <div className="mt-6">
+                  <EmptyStateCard
+                    icon={Bell}
+                    title="You're all caught up"
+                    subtitle="New public notices, circulars, and event announcements will be published right here."
+                  />
+                </div>
+              ) : (
+                <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  {notices.map((notice) => (
+                    <article key={notice.id} className="rounded-lg border border-slate-200 bg-white p-5 text-[#0F172A]">
+                      <p className="text-xs text-slate-500">
+                        {notice.category} · {notice.updatedAt}
+                      </p>
+                      <h3 className="mt-1.5 text-base font-semibold text-[#0F2942]">{notice.title}</h3>
+                      <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{notice.subtitle}</p>
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
         );
@@ -855,8 +870,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </p>
                   <button
                     type="button"
+                    disabled={!settings.schoolPhone}
                     onClick={() => settings.schoolPhone && copyContact('phone', settings.schoolPhone)}
-                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 hover:border-slate-300 hover:bg-white cursor-pointer"
+                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 motion-reduce:transition-none hover:border-slate-300 hover:bg-white disabled:cursor-default disabled:hover:border-slate-100 disabled:hover:bg-slate-50 cursor-pointer"
                     title={settings.schoolPhone ? 'Click to copy phone number' : undefined}
                   >
                     {copiedContact === 'phone' ? (
@@ -868,8 +884,9 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={!settings.schoolEmail}
                     onClick={() => settings.schoolEmail && copyContact('email', settings.schoolEmail)}
-                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 hover:border-slate-300 hover:bg-white cursor-pointer"
+                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 motion-reduce:transition-none hover:border-slate-300 hover:bg-white disabled:cursor-default disabled:hover:border-slate-100 disabled:hover:bg-slate-50 cursor-pointer"
                     title={settings.schoolEmail ? 'Click to copy email address' : undefined}
                   >
                     {copiedContact === 'email' ? (
@@ -877,7 +894,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     ) : (
                       <Mail className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
                     )}
-                    <span>{settings.schoolEmail || 'admissions@successsarathi.com'}</span>
+                    <span>{settings.schoolEmail || 'Email updating shortly'}</span>
                   </button>
                 </div>
               </div>

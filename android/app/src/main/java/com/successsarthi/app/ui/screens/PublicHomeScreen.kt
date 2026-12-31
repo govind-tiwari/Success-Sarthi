@@ -1,8 +1,12 @@
 package com.successsarthi.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +39,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MailOutline
@@ -60,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +94,7 @@ import com.successsarthi.app.data.model.WebsiteSectionConfig
 import com.successsarthi.app.data.model.defaultWebsiteConfig
 import com.successsarthi.app.data.model.defaultWebsiteSections
 import com.successsarthi.app.ui.components.BrandCrest
+import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.LocalSchoolLogoUrl
@@ -109,6 +117,8 @@ import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 import com.successsarthi.app.ui.theme.SarthiSpacing
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class DefaultCampusCard(
     val title: String,
@@ -119,7 +129,7 @@ private data class DefaultCampusCard(
 
 private val DEFAULT_WINGS = listOf<DefaultCampusCard>()
 
-private val TARGET_CLASSES = listOf("Nursery", "Grade 1", "Grade 3", "Grade 5", "Grade 8", "Grade 10")
+private val TARGET_CLASSES = emptyList<String>()
 
 @Suppress("UNUSED_PARAMETER")
 @Composable
@@ -142,6 +152,21 @@ fun PublicHomeScreen(
     val vm = rememberSarthiViewModel()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberSarthiHaptics()
+    var copiedContact by remember { mutableStateOf<String?>(null) }
+    val copyContact: (String, String) -> Unit = { kind, value ->
+        if (value.isNotBlank()) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText(kind, value))
+            haptics.tap()
+            copiedContact = kind
+            scope.launch {
+                delay(1800)
+                if (copiedContact == kind) copiedContact = null
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         vm?.ensureConnectivityObserver(context.applicationContext)
     }
@@ -307,8 +332,8 @@ fun PublicHomeScreen(
                         .widthIn(max = 680.dp)
                         .windowInsetsPadding(WindowInsets.navigationBars)
                         .imePadding(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    contentPadding = PaddingValues(start = SarthiSpacing.lg, end = SarthiSpacing.lg, top = SarthiSpacing.lg, bottom = 84.dp),
+                    verticalArrangement = Arrangement.spacedBy(SarthiSpacing.section),
                 ) {
                     item {
                         OfflineNoticeBanner(
@@ -404,16 +429,16 @@ fun PublicHomeScreen(
 
                             "stats" -> {
                                 item(key = "section_stats") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(SarthiSpacing.sm)) {
                                         if (!sec.heading.isNullOrBlank()) {
                                             Text(sec.heading, style = MaterialTheme.typography.headlineSmall, color = SarthiColors.Navy)
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm)) {
                                             KpiCard(
                                                 label = "Students",
-                                                value = if (state.publicStudentCount > 0) "${state.publicStudentCount}" else "104+",
+                                                value = if (state.publicStudentCount > 0) "${state.publicStudentCount}" else "—",
                                                 accent = SarthiColors.Navy,
-                                                subtitle = "${if (state.publicClassCount > 0) state.publicClassCount else 10} classes",
+                                                subtitle = if (state.publicClassCount > 0) "${state.publicClassCount} classes" else "Classes publishing soon",
                                                 modifier = Modifier.weight(1f),
                                             )
                                             KpiCard(
@@ -424,7 +449,7 @@ fun PublicHomeScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm)) {
                                             val rawNfcTitle = websiteConfig.nfcTitle?.ifBlank { null }
                                             val rawNfcSubtitle = websiteConfig.nfcSubtitle?.ifBlank { null }
                                             val friendlyTitle = if (rawNfcTitle == null || rawNfcTitle.contains("13.56", ignoreCase = true)) {
@@ -447,7 +472,7 @@ fun PublicHomeScreen(
 
                             "catalog" -> {
                                 item(key = "section_catalog") {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(SarthiSpacing.sm)) {
                                         Text(
                                             text = sec.heading?.ifBlank { null } ?: "Campus & Academic Wings",
                                             style = MaterialTheme.typography.headlineSmall,
@@ -457,7 +482,7 @@ fun PublicHomeScreen(
                                             Text(sec.subheading, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                                         }
                                         if (catalogItems.isNotEmpty()) {
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.md)) {
                                                 items(
                                                     items = catalogItems,
                                                     key = { it.id.ifBlank { "${it.section}_${it.title}_${it.sortOrder}" } },
@@ -472,17 +497,11 @@ fun PublicHomeScreen(
                                                 }
                                             }
                                         } else {
-                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                items(DEFAULT_WINGS, key = { it.title }) { wing ->
-                                                    CampusCatalogCard(
-                                                        title = wing.title,
-                                                        subtitle = wing.subtitle,
-                                                        category = wing.category,
-                                                        mediaUrl = null,
-                                                        fallbackRes = wing.drawableRes,
-                                                    )
-                                                }
-                                            }
+                                            EmptyStateCard(
+                                                icon = Icons.Outlined.School,
+                                                title = "Programs & facilities coming soon",
+                                                message = "Our academic catalog is being prepared by the school office. Check back shortly for programs and campus facilities.",
+                                            )
                                         }
                                     }
                                 }
@@ -842,8 +861,8 @@ fun PublicHomeScreen(
                                         border = BorderStroke(1.dp, SarthiColors.Border),
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(SarthiSpacing.lg),
+                                            verticalArrangement = Arrangement.spacedBy(SarthiSpacing.sm),
                                         ) {
                                             Text(
                                                 text = sec.heading?.ifBlank { null }
@@ -853,11 +872,26 @@ fun PublicHomeScreen(
                                                 color = SarthiColors.Navy,
                                             )
                                             val branding = state.publicSettings
-                                            ContactLine(Icons.Outlined.LocationOn, branding.schoolAddress?.ifBlank { null } ?: stringResource(R.string.school_address))
-                                            ContactLine(Icons.Outlined.Phone, branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone))
-                                            ContactLine(Icons.Outlined.MailOutline, branding.schoolEmail?.ifBlank { null } ?: stringResource(R.string.school_contact_email))
+                                            val campusAddress = branding.schoolAddress?.ifBlank { null } ?: stringResource(R.string.school_address)
+                                            val campusPhone = branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone)
+                                            val campusEmail = branding.schoolEmail?.ifBlank { null } ?: stringResource(R.string.school_contact_email)
+                                            ContactLine(Icons.Outlined.LocationOn, campusAddress)
+                                            CopyableContactCard(
+                                                icon = Icons.Outlined.Phone,
+                                                label = "Phone",
+                                                value = campusPhone,
+                                                copied = copiedContact == "phone",
+                                                onCopy = { copyContact("phone", campusPhone) },
+                                            )
+                                            CopyableContactCard(
+                                                icon = Icons.Outlined.MailOutline,
+                                                label = "Email",
+                                                value = campusEmail,
+                                                copied = copiedContact == "email",
+                                                onCopy = { copyContact("email", campusEmail) },
+                                            )
                                             HorizontalDivider(
-                                                modifier = Modifier.padding(vertical = 4.dp),
+                                                modifier = Modifier.padding(vertical = SarthiSpacing.xs),
                                                 color = SarthiColors.Border,
                                             )
                                             Text(
@@ -1102,8 +1136,66 @@ private fun ContactLine(icon: androidx.compose.ui.graphics.vector.ImageVector, t
             tint = SarthiColors.InkSubtle,
             modifier = Modifier.size(16.dp),
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(SarthiSpacing.sm))
         Text(text = text, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+    }
+}
+
+@Composable
+private fun CopyableContactCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    copied: Boolean,
+    onCopy: () -> Unit,
+) {
+    Surface(
+        color = if (copied) SarthiColors.SuccessBg else SarthiColors.SurfaceSubtle,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(
+            1.dp,
+            if (copied) SarthiColors.SuccessText.copy(alpha = 0.35f) else SarthiColors.Border,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onCopy),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SarthiSpacing.md, vertical = SarthiSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm),
+        ) {
+            Icon(
+                imageVector = if (copied) Icons.Outlined.Check else icon,
+                contentDescription = if (copied) "$label copied" else label,
+                tint = if (copied) SarthiColors.SuccessText else SarthiColors.Navy,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (copied) "$label copied" else label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (copied) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = if (copied) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 

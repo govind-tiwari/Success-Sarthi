@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AttendanceReportPanel } from './AttendanceReportPanel';
 import { SafeImage } from '../SafeImage';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ModalDialog } from '../ui/ModalDialog';
 import { useOnlineStatus } from '../../hooks/usePWAInstall';
 import {
@@ -1298,7 +1299,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 <button
                   type="submit"
                   disabled={isProcessingTap || !cardInput.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
                   {isProcessingTap ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Nfc className="h-3.5 w-3.5" aria-hidden="true" />}
                   {isProcessingTap ? 'Processing...' : 'Tap'}
@@ -1502,6 +1503,17 @@ export const NfcAttendanceModule: React.FC<Props> = ({
             </button>
           </div>
           <div className="divide-y divide-slate-100">
+            {readers.length === 0 && (
+              <EmptyStateCard
+                compact
+                icon={Smartphone}
+                title="No readers registered yet"
+                subtitle="Register this device or add an NFC/RFID gate reader below to start scanning cards."
+                actionLabel="Use This Device"
+                onAction={handleRegisterThisDeviceAsReader}
+                className="my-2"
+              />
+            )}
             {readers.map((r) => {
               const delKey = `rdr:${r.id}`;
               const isRowBusy = busyKey === delKey || busyKey === `tog:${r.id}`;
@@ -1650,7 +1662,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
               <button
                 type="submit"
                 disabled={isSavingReader}
-                className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-3 py-1.5 text-white disabled:opacity-60 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1 rounded bg-[#0F2942] px-3.5 py-2 text-white disabled:opacity-60 cursor-pointer"
               >
                 {isSavingReader ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                 {isSavingReader ? 'Saving...' : editingReaderId ? 'Save' : 'Add'}
@@ -1756,6 +1768,18 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                   </tr>
                 );
               })}
+              {events.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-4">
+                    <EmptyStateCard
+                      compact
+                      icon={Nfc}
+                      title="No attendance taps yet"
+                      subtitle="Tap a student or staff card on your reader to see live check-in and check-out logs here."
+                    />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
