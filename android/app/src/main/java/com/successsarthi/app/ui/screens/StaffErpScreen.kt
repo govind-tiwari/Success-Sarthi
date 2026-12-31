@@ -294,7 +294,10 @@ fun StaffErpScreen(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> startAdminReader()
+                Lifecycle.Event.ON_RESUME -> {
+                    startAdminReader()
+                    vm?.refreshActiveSessionSilently()
+                }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     if (activity != null && readerManager != null) {
                         readerManager.stopReaderMode(activity)

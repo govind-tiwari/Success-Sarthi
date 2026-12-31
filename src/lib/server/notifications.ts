@@ -580,16 +580,45 @@ export async function markAllInAppNotificationsRead(
   return { ok: true };
 }
 
+export function getActiveAdminEmails(
+  dir: Pick<NotificationDirectory, 'profiles'> | null | undefined,
+  primaryAdminEmail: string | null | undefined = getAuthorizedAdminEmail()
+): string[] {
+  const emailSet = new Set<string>();
+  const addIfValid = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const clean = raw.trim().toLowerCase();
+    if (clean && clean.includes('@') && !clean.includes(' ')) {
+      emailSet.add(clean);
+    }
+  };
+  addIfValid(primaryAdminEmail);
+  if (dir) {
+    for (const p of dir.profiles) {
+      const role = String(p.role || '').trim().toLowerCase();
+      const status = String(p.approvalStatus || '').trim().toLowerCase();
+      if (
+        status === 'approved' &&
+        (role === 'owner' || role === 'admin' || role === 'super_admin')
+      ) {
+        addIfValid(p.email);
+      }
+    }
+  }
+  return Array.from(emailSet);
+}
+
 export async function enqueueAndSendAdminNotification(
   supabase: SupabaseClient,
   payload: AdminUserEventEmailPayload & { targetUid: string; bucket?: string }
 ): Promise<NotificationDeliveryResult[]> {
   const results: NotificationDeliveryResult[] = [];
-  const recipient = getAuthorizedAdminEmail();
+  const directory = await loadNotificationDirectory(supabase, payload.schoolId).catch(() => null);
+  const adminEmails = getActiveAdminEmails(directory, getAuthorizedAdminEmail());
   const rendered = renderAdminUserEventEmail(payload);
 
-  // 1. Resend Email outbox (deduplicated)
-  const emailDedupeKey = buildNotificationDedupeKey({
+  // 1. Resend Email outbox (deduplicated per recipient, fanned out to all active admins)
+  const baseEmailDedupeKey = buildNotificationDedupeKey({
     schoolId: payload.schoolId,
     channel: 'email_resend',
     eventType: payload.eventType,
@@ -597,51 +626,56 @@ export async function enqueueAndSendAdminNotification(
     bucket: payload.bucket,
   });
 
-  const existingEmail = await supabase
-    .from('notification_outbox')
-    .select('id, status')
-    .eq('dedupe_key', emailDedupeKey)
-    .maybeSingle();
+  await Promise.allSettled(
+    adminEmails.map(async (recipient) => {
+      const emailDedupeKey =
+        adminEmails.length === 1 ? baseEmailDedupeKey : `${baseEmailDedupeKey}:${recipient}`;
+      const existingEmail = await supabase
+        .from('notification_outbox')
+        .select('id, status')
+        .eq('dedupe_key', emailDedupeKey)
+        .maybeSingle();
 
-  if (!existingEmail.data) {
-    const delivery = await dispatchResendEmail({
-      to: recipient,
-      subject: rendered.subject,
-      html: rendered.html,
-      text: rendered.text,
-    });
+      if (existingEmail.data) return;
 
-    await supabase
-      .from('notification_outbox')
-      .insert({
-        school_id: payload.schoolId,
-        dedupe_key: emailDedupeKey,
-        channel: 'email_resend',
-        event_type: payload.eventType,
-        recipient,
+      const delivery = await dispatchResendEmail({
+        to: recipient,
         subject: rendered.subject,
-        payload,
+        html: rendered.html,
+        text: rendered.text,
+      });
+
+      await supabase
+        .from('notification_outbox')
+        .insert({
+          school_id: payload.schoolId,
+          dedupe_key: emailDedupeKey,
+          channel: 'email_resend',
+          event_type: payload.eventType,
+          recipient,
+          subject: rendered.subject,
+          payload,
+          status: delivery.status,
+          attempts: 1,
+          last_error: delivery.error ?? null,
+          provider_message_id: delivery.messageId ?? null,
+          sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
+        })
+        .then(() => {});
+
+      results.push({
+        channel: 'email_resend',
         status: delivery.status,
-        attempts: 1,
-        last_error: delivery.error ?? null,
-        provider_message_id: delivery.messageId ?? null,
-        sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
-      })
-      .then(() => {});
+        dedupeKey: emailDedupeKey,
+        providerMessageId: delivery.messageId,
+        error: delivery.error,
+      });
+    })
+  );
 
-    results.push({
-      channel: 'email_resend',
-      status: delivery.status,
-      dedupeKey: emailDedupeKey,
-      providerMessageId: delivery.messageId,
-      error: delivery.error,
-    });
-  }
-
-  // 2. Persistent In-App + FCM Push to Owner accounts (via centralized dispatcher)
-  const directory = await loadNotificationDirectory(supabase, payload.schoolId).catch(() => null);
+  // 2. Persistent In-App + FCM Push to Owner & Executive accounts (via centralized dispatcher)
   if (directory) {
-    const owners = getActiveStaffProfilesByRoles(directory.profiles, ['owner']);
+    const adminStaff = getActiveStaffProfilesByRoles(directory.profiles, ['owner', 'executive']);
     const eventType: NotificationEventType =
       payload.eventType === 'first_authenticated' || payload.eventType === 'user_created'
         ? 'auth.user_first_login'
@@ -663,7 +697,7 @@ export async function enqueueAndSendAdminNotification(
       bucket: payload.bucket,
       title,
       body,
-      recipients: owners,
+      recipients: adminStaff,
       actorId: payload.targetUid,
       actorName: payload.userName || payload.userEmail,
       actionRoute: 'audit',

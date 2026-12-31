@@ -1,5 +1,6 @@
 package com.successsarthi.app.data.network
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -37,7 +38,28 @@ class ApiClient(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val startNs = System.nanoTime()
+            val response = chain.proceed(request)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            if (elapsedMs >= SLOW_REQUEST_THRESHOLD_MS) {
+                val serverTiming = response.header("Server-Timing")?.takeIf { it.isNotBlank() }
+                val timingSuffix = if (serverTiming != null) " server-timing=$serverTiming" else ""
+                Log.w(
+                    TAG,
+                    "Slow request: ${request.method} ${request.url.encodedPath} -> HTTP ${response.code} in ${elapsedMs}ms$timingSuffix",
+                )
+            }
+            response
+        }
         .build()
+
+    companion object {
+        private const val TAG = "ApiClient"
+        private const val SLOW_REQUEST_THRESHOLD_MS = 2_000L
+    }
 
     private fun resolveUrl(path: String): String {
         if (path.startsWith("https://") || path.startsWith("http://")) return path

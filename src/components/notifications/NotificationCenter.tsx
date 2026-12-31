@@ -7,8 +7,30 @@ import {
   ensureWebFcmRegistered,
   getWebPushSupportState,
   subscribeForegroundWebPush,
+  unregisterCurrentWebPushToken,
   type WebPushSupportState,
 } from '@/lib/notifications/fcmClient';
+
+const WEB_PUSH_OPT_OUT_KEY = 'ss_web_push_opt_out';
+
+function readWebPushOptOut(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(WEB_PUSH_OPT_OUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeWebPushOptOut(optedOut: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (optedOut) window.localStorage.setItem(WEB_PUSH_OPT_OUT_KEY, '1');
+    else window.localStorage.removeItem(WEB_PUSH_OPT_OUT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface InAppNotificationDto {
   id: string;
@@ -68,6 +90,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pushState, setPushState] = useState<WebPushSupportState>('unsupported');
+  const [pushOptedOut, setPushOptedOut] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -134,11 +157,14 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
   // Initial load + gentle cross-device polling + Web Push foreground events
   useEffect(() => {
-    setPushState(getWebPushSupportState());
+    const currentPushState = getWebPushSupportState();
+    const optedOut = readWebPushOptOut();
+    setPushState(currentPushState);
+    setPushOptedOut(optedOut);
     void fetchListRef.current({ reset: true, categoryOverride: 'all' });
 
-    // Silently refresh token if user already granted notification permission
-    if (getWebPushSupportState() === 'ready') {
+    // Silently refresh token if user already granted notification permission and hasn't opted out
+    if (currentPushState === 'ready' && !optedOut) {
       void ensureWebFcmRegistered({ schoolId, authMode, requestPermission: false });
     }
 
@@ -196,6 +222,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const handleEnableBrowserPush = async () => {
     setEnablingPush(true);
     setPushFeedback(null);
+    writeWebPushOptOut(false);
+    setPushOptedOut(false);
     const res = await ensureWebFcmRegistered({
       schoolId,
       authMode,
@@ -205,14 +233,24 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     const nextState = getWebPushSupportState();
     setPushState(nextState);
     if (res.ok) {
-      setPushFeedback('Browser push alerts enabled on this device.');
+      setPushFeedback('Browser alerts enabled on this device.');
     } else if (res.status === 'permission_denied') {
-      setPushFeedback('Notifications blocked in browser settings. Enable them for instant alerts.');
+      setPushFeedback('Browser alerts are blocked. Re-enable them in your browser site settings.');
     } else if (res.status === 'unconfigured_vapid') {
-      setPushFeedback('Browser push notifications are not yet enabled for this school.');
+      setPushFeedback('Browser alerts are not yet configured for this school.');
     } else if (res.error) {
       setPushFeedback(res.error);
     }
+  };
+
+  const handleDisableBrowserPush = async () => {
+    setEnablingPush(true);
+    setPushFeedback(null);
+    writeWebPushOptOut(true);
+    setPushOptedOut(true);
+    await unregisterCurrentWebPushToken({ schoolId, authMode });
+    setEnablingPush(false);
+    setPushFeedback('Browser alerts disabled on this device. In-app notifications stay active.');
   };
 
   const handleMarkAllRead = async () => {
@@ -330,14 +368,44 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             </div>
           </div>
 
-          {(pushState === 'permission_default' || pushFeedback) && (
-            <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-700">
-              {pushState === 'permission_default' ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5">
-                    <BellRing className="h-3.5 w-3.5 text-[#0F2942]" aria-hidden="true" />
-                    Get instant browser alerts
-                  </span>
+          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-700">
+            {pushState === 'permission_denied' ? (
+              <div className="flex items-start gap-2 text-slate-600">
+                <BellOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                <p className="leading-snug">
+                  Browser alerts are blocked. You can re-enable them in browser site settings. In-app notifications still work.
+                </p>
+              </div>
+            ) : pushState === 'unsupported' ? (
+              <p className="text-slate-500">
+                Browser alerts are not supported in this browser. In-app notifications stay active.
+              </p>
+            ) : pushState === 'unconfigured_vapid' ? (
+              <p className="text-slate-500">
+                Browser alerts are not configured for this school yet. In-app notifications stay active.
+              </p>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5">
+                  {pushState === 'ready' && !pushOptedOut ? (
+                    <BellRing className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Bell className="h-3.5 w-3.5 text-[#0F2942]" aria-hidden="true" />
+                  )}
+                  {pushState === 'ready' && !pushOptedOut
+                    ? 'Browser alerts enabled'
+                    : 'Get instant browser alerts'}
+                </span>
+                {pushState === 'ready' && !pushOptedOut ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisableBrowserPush()}
+                    disabled={enablingPush}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                  >
+                    {enablingPush ? 'Updating...' : 'Disable'}
+                  </button>
+                ) : (
                   <button
                     type="button"
                     onClick={() => void handleEnableBrowserPush()}
@@ -346,12 +414,15 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                   >
                     {enablingPush ? 'Enabling...' : 'Enable'}
                   </button>
-                </div>
-              ) : (
-                <p role="status" aria-live="polite">{pushFeedback}</p>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
+            {pushFeedback && (
+              <p role="status" aria-live="polite" className="mt-1.5 text-[10px] text-slate-500">
+                {pushFeedback}
+              </p>
+            )}
+          </div>
 
           <div className="flex gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-2">
             {CATEGORIES.map((c) => {

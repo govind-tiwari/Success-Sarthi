@@ -21,7 +21,11 @@ import type {
   StaffRecord,
   StudentRecord,
 } from '@/types/erp';
-import { dispatchBusinessNotification, loadNotificationDirectory } from './notifications';
+import {
+  dispatchBusinessNotification,
+  getActiveAdminEmails,
+  loadNotificationDirectory,
+} from './notifications';
 import {
   dispatchResendEmail,
   getAuthorizedAdminEmail,
@@ -356,23 +360,9 @@ export async function notifyUserRoleOrStatusChanged(
     );
   }
 
-  const adminEmailSet = new Set<string>();
-  const authorizedAdmin = getAuthorizedAdminEmail();
-  if (authorizedAdmin && authorizedAdmin.includes('@') && !authorizedAdmin.includes(' ')) {
-    adminEmailSet.add(authorizedAdmin.toLowerCase());
-  }
-  if (dir) {
-    for (const profile of dir.profiles) {
-      if (profile.role === 'owner' && profile.approvalStatus === 'approved' && profile.email) {
-        const ownerEmail = profile.email.trim().toLowerCase();
-        if (ownerEmail.includes('@') && !ownerEmail.includes(' ')) {
-          adminEmailSet.add(ownerEmail);
-        }
-      }
-    }
-  }
+  const adminEmails = getActiveAdminEmails(dir, getAuthorizedAdminEmail());
 
-  if (adminEmailSet.size > 0) {
+  if (adminEmails.length > 0) {
     const adminEmail = renderRoleOrStatusAdminAuditEmail({
       targetUserId: params.targetUserId,
       targetEmail: targetEmail || null,
@@ -384,7 +374,7 @@ export async function notifyUserRoleOrStatusChanged(
       timestampIso,
       portalUrl: portalUrl || undefined,
     });
-    for (const recipient of adminEmailSet) {
+    for (const recipient of adminEmails) {
       emailTasks.push(
         dispatchResendEmail({
           to: recipient,
@@ -475,29 +465,9 @@ export async function notifyAdmissionSubmitted(
   }
 
   // Send Resend email to primary admin and all active owner/admin emails (deduplicated)
-  const adminEmailSet = new Set<string>();
-  const primaryAdmin = getAuthorizedAdminEmail();
-  if (primaryAdmin && primaryAdmin.includes('@') && !primaryAdmin.includes(' ')) {
-    adminEmailSet.add(primaryAdmin.toLowerCase());
-  }
-  if (dir) {
-    for (const p of dir.profiles) {
-      const role = String(p.role || '').trim().toLowerCase();
-      const status = String(p.approvalStatus || '').trim().toLowerCase();
-      if (
-        status === 'approved' &&
-        (role === 'owner' || role === 'admin' || role === 'super_admin') &&
-        p.email
-      ) {
-        const cleanEmail = p.email.trim().toLowerCase();
-        if (cleanEmail.includes('@') && !cleanEmail.includes(' ')) {
-          adminEmailSet.add(cleanEmail);
-        }
-      }
-    }
-  }
+  const adminEmails = getActiveAdminEmails(dir, getAuthorizedAdminEmail());
 
-  if (adminEmailSet.size > 0) {
+  if (adminEmails.length > 0) {
     const portalBase = (
       process.env.NEXT_PUBLIC_APP_URL ||
       process.env.NEXT_PUBLIC_SITE_URL ||
@@ -518,7 +488,7 @@ export async function notifyAdmissionSubmitted(
       timestampIso: new Date().toISOString(),
       adminPortalUrl: portalBase || undefined,
     });
-    for (const to of adminEmailSet) {
+    for (const to of adminEmails) {
       tasks.push(
         dispatchResendEmail({
           to,
@@ -1047,24 +1017,57 @@ export async function notifyPaymentSubmitted(
 
   const amountRupees = (params.submittedAmountPaise / 100).toLocaleString('en-IN');
   const recipients = getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']);
+  const adminEmails = getActiveAdminEmails(dir, getAuthorizedAdminEmail());
+  const tasks: Promise<unknown>[] = [
+    dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: 'billing.payment_submitted',
+      entityId: params.submissionId,
+      title: `Payment Submitted: ${params.studentName}`,
+      body: `₹${amountRupees} via ${params.paymentMode.toUpperCase()}${params.referenceUtr ? ` (Ref: ${params.referenceUtr})` : ''} for ${params.className || 'Student'}. Pending verification.`,
+      recipients,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actionRoute: 'fees',
+      data: {
+        submissionId: params.submissionId,
+        studentId: params.studentId,
+        submittedAmountPaise: params.submittedAmountPaise,
+        paymentMode: params.paymentMode,
+      },
+    }).catch(() => {}),
+  ];
 
-  await dispatchBusinessNotification(supabase, {
-    schoolId: params.schoolId,
-    eventType: 'billing.payment_submitted',
-    entityId: params.submissionId,
-    title: `Payment Submitted: ${params.studentName}`,
-    body: `₹${amountRupees} via ${params.paymentMode.toUpperCase()}${params.referenceUtr ? ` (Ref: ${params.referenceUtr})` : ''} for ${params.className || 'Student'}. Pending verification.`,
-    recipients,
-    actorId: params.actorId,
-    actorName: params.actorName,
-    actionRoute: 'fees',
-    data: {
-      submissionId: params.submissionId,
-      studentId: params.studentId,
-      submittedAmountPaise: params.submittedAmountPaise,
-      paymentMode: params.paymentMode,
-    },
-  });
+  if (adminEmails.length > 0) {
+    const modeLabel = params.paymentMode.toUpperCase();
+    const subject = `[Success Sarthi] Payment submitted: ${params.studentName} (₹${amountRupees})`;
+    const refLine = params.referenceUtr ? `Reference / UTR: ${params.referenceUtr}` : 'Reference / UTR: Not provided';
+    const text = [
+      `A new fee payment submission is pending verification.`,
+      `Student: ${params.studentName} (${params.className || 'Student'})`,
+      `Amount: ₹${amountRupees}`,
+      `Mode: ${modeLabel}`,
+      refLine,
+      `Submission ID: ${params.submissionId}`,
+    ].join('\n');
+    const esc = (v: string) =>
+      v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const html = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;color:#0f172a;">
+        <h2 style="margin:0 0 12px;color:#0f172a;">Payment Submitted for Verification</h2>
+        <p style="margin:0 0 8px;"><strong>Student:</strong> ${esc(params.studentName)} (${esc(params.className || 'Student')})</p>
+        <p style="margin:0 0 8px;"><strong>Amount:</strong> ₹${esc(amountRupees)}</p>
+        <p style="margin:0 0 8px;"><strong>Mode:</strong> ${esc(modeLabel)}</p>
+        <p style="margin:0 0 8px;"><strong>Reference / UTR:</strong> ${esc(params.referenceUtr || 'Not provided')}</p>
+        <p style="margin:0 0 8px;"><strong>Submission ID:</strong> ${esc(params.submissionId)}</p>
+      </div>
+    `.trim();
+    for (const to of adminEmails) {
+      tasks.push(dispatchResendEmail({ to, subject, html, text }));
+    }
+  }
+
+  await Promise.allSettled(tasks);
 }
 
 export async function notifyPaymentVerified(

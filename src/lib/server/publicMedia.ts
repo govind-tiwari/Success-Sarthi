@@ -266,6 +266,7 @@ export async function loadServerPublicOverview(
         .select('id, data')
         .eq('school_id', safeSchoolId)
         .eq('collection', 'notices')
+        .order('updated_at', { ascending: false })
         .limit(30),
     ]);
 

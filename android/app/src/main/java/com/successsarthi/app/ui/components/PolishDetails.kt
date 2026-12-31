@@ -149,7 +149,7 @@ fun formatActionableError(raw: String?): String {
         // Avoid double-appending when the caller already gave clear next-step guidance.
         lower.contains("try again") || lower.contains("check your") || lower.contains("tap ") || lower.contains("sign in again") || lower.contains("choose ") -> text
         lower.contains("timeout") || lower.contains("timed out") ->
-            "The server took too long to respond. Check your internet signal and tap Retry."
+            "The server response timed out. Please wait a moment and tap Retry."
         lower.contains("unable to resolve host") || lower.contains("unknownhost") || lower.contains("no address") || lower.contains("offline") ->
             "No internet connection detected. Reconnect to Wi-Fi or mobile data and try again."
         lower.contains("401") || lower.contains("unauthorized") || lower.contains("expired") || lower.contains("jwt") ->

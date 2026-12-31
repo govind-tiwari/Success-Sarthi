@@ -63,6 +63,8 @@ import com.successsarthi.app.notifications.NotificationEventBus
 import com.successsarthi.app.notifications.SarthiNotificationHelper
 import com.successsarthi.app.ui.components.UploadedMediaResult
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -195,13 +197,16 @@ class SarthiViewModel(
     private var networkCallbackRef: ConnectivityManager.NetworkCallback? = null
     private var lastObservedOffline: Boolean? = null
     private var offlineBannerDismissJob: Job? = null
+    private var lastSilentRefreshAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
             val queued = attendanceProcessor.getPendingQueue().size
             _uiState.update { it.copy(pendingOfflineTapsCount = queued) }
-            restoreExistingSession()
-            loadPublicHome()
+            val restoredToPortal = restoreExistingSession()
+            if (!restoredToPortal) {
+                loadPublicHome()
+            }
             if (queued > 0 && !_uiState.value.isOffline) {
                 autoSyncPendingNfcQueue()
             }
@@ -209,6 +214,31 @@ class SarthiViewModel(
         viewModelScope.launch {
             NotificationEventBus.incomingEvents.collect {
                 refreshNotifications(reset = true)
+                refreshActiveSessionSilently(minIntervalMs = 5_000L)
+            }
+        }
+    }
+
+    /**
+     * Silently refreshes the active portal session on resume or push event,
+     * throttled to avoid redundant network bursts.
+     */
+    fun refreshActiveSessionSilently(minIntervalMs: Long = 20_000L) {
+        val state = _uiState.value
+        if (state.isOffline || state.isRefreshing) return
+        val now = System.currentTimeMillis()
+        if (now - lastSilentRefreshAtMs < minIntervalMs) return
+
+        val staff = state.staffSession
+        val student = state.studentSession
+        when {
+            staff != null && Permissions.isApproved(staff.approvalStatus) -> {
+                lastSilentRefreshAtMs = now
+                refreshStaffWorkspace()
+            }
+            student != null && !student.mustChangePassword -> {
+                lastSilentRefreshAtMs = now
+                refreshStudentPortal()
             }
         }
     }
@@ -293,7 +323,7 @@ class SarthiViewModel(
         syncPendingNfcQueueInternal(silent = true)
     }
 
-    private suspend fun restoreExistingSession() {
+    private suspend fun restoreExistingSession(): Boolean {
         val student = sessionStore.getStudentSession()
         if (student != null) {
             _uiState.update { it.copy(studentSession = student) }
@@ -302,7 +332,7 @@ class SarthiViewModel(
             } else {
                 refreshStudentPortal(student.token, navigateToPortal = true)
             }
-            return
+            return true
         }
 
         val staff = sessionStore.getStaffSession()
@@ -312,8 +342,10 @@ class SarthiViewModel(
             if (Permissions.isApproved(activeSession.approvalStatus)) {
                 _uiState.update { it.copy(route = AppRoute.STAFF_PORTAL) }
                 refreshStaffWorkspace(activeSession.idToken)
+                return true
             }
         }
+        return false
     }
 
     private suspend fun maybeRefreshStaffToken(session: StoredStaffSession): StoredStaffSession {
@@ -679,7 +711,22 @@ class SarthiViewModel(
             _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
             try {
                 val token = tokenOverride ?: maybeRefreshStaffToken(currentSession).idToken
-                val snapshot = repo.loadErpSnapshot(token)
+                val prefetchAdmin = Permissions.canReadAdminConsole(currentSession.role, currentSession.approvalStatus)
+                val (snapshot, prefetchedAdminData) = coroutineScope {
+                    val snapshotDeferred = async { repo.loadErpSnapshot(token) }
+                    val adminDeferred = if (prefetchAdmin) {
+                        async {
+                            try {
+                                repo.loadAdminConsole(token)
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                    snapshotDeferred.await() to adminDeferred?.await()
+                }
                 val updatedSession = currentSession.copy(
                     idToken = token,
                     role = snapshot.role.ifBlank { currentSession.role },
@@ -687,14 +734,15 @@ class SarthiViewModel(
                 )
                 sessionStore.saveStaffSession(updatedSession)
 
-                val adminData = if (Permissions.canReadAdminConsole(updatedSession.role, updatedSession.approvalStatus)) {
-                    try {
+                val canReadAdmin = Permissions.canReadAdminConsole(updatedSession.role, updatedSession.approvalStatus)
+                val adminData = when {
+                    !canReadAdmin -> null
+                    prefetchAdmin -> prefetchedAdminData
+                    else -> try {
                         repo.loadAdminConsole(token)
                     } catch (_: Exception) {
                         null
                     }
-                } else {
-                    null
                 }
 
                 _uiState.update {
@@ -1525,9 +1573,15 @@ class SarthiViewModel(
         }
     }
 
-    fun deleteContentItem(id: String) {
-        val session = _uiState.value.staffSession ?: return
-        val snapshot = _uiState.value.erpSnapshot ?: return
+    fun deleteContentItem(id: String, onComplete: ((Boolean) -> Unit)? = null) {
+        val session = _uiState.value.staffSession ?: run {
+            onComplete?.invoke(false)
+            return
+        }
+        val snapshot = _uiState.value.erpSnapshot ?: run {
+            onComplete?.invoke(false)
+            return
+        }
         val busyKey = "cms_del_$id"
         if (_uiState.value.isBusy(busyKey)) return
         viewModelScope.launch {
@@ -1544,8 +1598,52 @@ class SarthiViewModel(
                         errorMessage = null,
                     )
                 }
+                onComplete?.invoke(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to delete content item.") }
+                onComplete?.invoke(false)
+            } finally {
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
+    /**
+     * Shared ERP collection delete helper. Always awaits the server response, refreshes
+     * the ERP snapshot on success, and surfaces the exact error on failure rather than
+     * silently hiding rows.
+     */
+    fun deleteCollectionRecord(
+        collection: String,
+        id: String,
+        label: String,
+        onComplete: ((Boolean, String?) -> Unit)? = null,
+    ) {
+        val session = _uiState.value.staffSession ?: run {
+            val msg = "Sign in required to delete $label."
+            _uiState.update { it.copy(errorMessage = msg) }
+            onComplete?.invoke(false, msg)
+            return
+        }
+        val busyKey = "${collection}_del_$id"
+        if (_uiState.value.isBusy(busyKey)) return
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.deleteRecord(token, collection, id)
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "Deleted $label.",
+                        errorMessage = null,
+                    )
+                }
+                refreshStaffWorkspace(token)
+                onComplete?.invoke(true, null)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to delete $label."
+                _uiState.update { it.copy(errorMessage = msg) }
+                onComplete?.invoke(false, msg)
             } finally {
                 setBusy(busyKey, false)
             }

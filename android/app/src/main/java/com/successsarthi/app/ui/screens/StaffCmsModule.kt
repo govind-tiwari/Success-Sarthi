@@ -113,10 +113,15 @@ fun WebsiteCmsModule(
                 },
                 onUpsertItem = onUpsertItem,
                 onDeleteItem = { item ->
-                    if (!item.r2Key.isNullOrBlank()) {
-                        vm?.deleteR2Object(item.r2Key)
+                    if (vm != null) {
+                        vm.deleteContentItem(item.id) { ok ->
+                            if (ok && !item.r2Key.isNullOrBlank()) {
+                                vm.deleteR2Object(item.r2Key)
+                            }
+                        }
+                    } else {
+                        onDeleteItem(item.id)
                     }
-                    onDeleteItem(item.id)
                 },
             )
         } else {

@@ -296,6 +296,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   const syncedUserRef = useRef<string | null>(null);
   const authListenerUnsubRef = useRef<(() => void) | null>(null);
   const pendingPortalAfterSignInRef = useRef(false);
+  const snapshotInFlightRef = useRef<{ schoolId: string; promise: Promise<void> } | null>(null);
+  const studentRefreshInFlightRef = useRef<Promise<boolean> | null>(null);
+  const lastSyncAtRef = useRef<number>(0);
   const superAdminSnapshotRef = useRef<{
     view: 'website' | 'portal' | 'student_portal';
     schoolId: string;
@@ -316,11 +319,11 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     users: UserProfileRecord[];
   } | null>(null);
   const statusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const flashStatus = (msg: string) => {
+  const flashStatus = useCallback((msg: string, durationMs = 3000) => {
     setSaveStatus(msg);
     if (statusTimer.current) clearTimeout(statusTimer.current);
-    statusTimer.current = setTimeout(() => setSaveStatus(null), 3000);
-  };
+    statusTimer.current = setTimeout(() => setSaveStatus(null), durationMs);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -467,65 +470,97 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       });
   };
 
-  const removeOne = (collection: ErpCollectionKey, id: string, label: string) => {
-    if (!hydrated) return;
-    deleteErpRecord(collection, id)
-      .then(() => flashStatus(`Deleted ${label}`))
-      .catch((err) => {
-        console.error(`Failed deleting ${collection}:`, err);
-        flashStatus(`Delete error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
-      });
-  };
-
   const hydrateSnapshot = useCallback(
     async (overrideSchoolId?: string) => {
       const targetSchoolId = overrideSchoolId || activeSchoolIdRef.current || envConfig.schoolId;
-      try {
-        let snap: ErpSnapshot;
-        if (adapter.kind === 'supabase' && targetSchoolId !== envConfig.schoolId) {
-          const headers = await getLazyFirebaseAuthHeaders();
-          const res = await fetch(
-            `/api/uat/erp?schoolId=${encodeURIComponent(targetSchoolId)}`,
-            { headers, cache: 'no-store' }
-          );
-          if (res.ok) {
-            snap = (await res.json()) as ErpSnapshot;
+      if (
+        snapshotInFlightRef.current &&
+        snapshotInFlightRef.current.schoolId === targetSchoolId
+      ) {
+        return snapshotInFlightRef.current.promise;
+      }
+
+      lastSyncAtRef.current = Date.now();
+      const promise = (async () => {
+        try {
+          let snap: ErpSnapshot;
+          if (adapter.kind === 'supabase' && targetSchoolId !== envConfig.schoolId) {
+            const headers = await getLazyFirebaseAuthHeaders();
+            const res = await fetch(
+              `/api/uat/erp?schoolId=${encodeURIComponent(targetSchoolId)}`,
+              { headers, cache: 'no-store' }
+            );
+            if (res.ok) {
+              snap = (await res.json()) as ErpSnapshot;
+            } else {
+              snap = await loadAllErpData();
+            }
           } else {
             snap = await loadAllErpData();
           }
-        } else {
-          snap = await loadAllErpData();
+          setSettings(snap.settings);
+          setContent(snap.content);
+          setClasses(snap.classes);
+          setStudents(snap.students);
+          setStaff(snap.staff);
+          setAdmissions(snap.admissions);
+          setReaders(snap.readers);
+          setAttendanceEvents(snap.attendance);
+          setInventory(snap.inventory);
+          setBills(snap.bills);
+          setNotices(snap.notices);
+          setAcademics(snap.academics);
+          setHolidays(snap.holidays);
+          setAuditLogs(snap.audit_logs);
+          setUsers(snap.users ?? []);
+          setHydrated(true);
+        } catch (err) {
+          console.warn('Hydration warning, falling back to seed state:', err);
+          setHydrated(true);
         }
-        setSettings(snap.settings);
-        setContent(snap.content);
-        setClasses(snap.classes);
-        setStudents(snap.students);
-        setStaff(snap.staff);
-        setAdmissions(snap.admissions);
-        setReaders(snap.readers);
-        setAttendanceEvents(snap.attendance);
-        setInventory(snap.inventory);
-        setBills(snap.bills);
-        setNotices(snap.notices);
-        setAcademics(snap.academics);
-        setHolidays(snap.holidays);
-        setAuditLogs(snap.audit_logs);
-        setUsers(snap.users ?? []);
-        setHydrated(true);
-      } catch (err) {
-        console.warn('Hydration warning, falling back to seed state:', err);
-        setHydrated(true);
+      })();
+
+      snapshotInFlightRef.current = { schoolId: targetSchoolId, promise };
+      try {
+        await promise;
+      } finally {
+        if (snapshotInFlightRef.current?.promise === promise) {
+          snapshotInFlightRef.current = null;
+        }
       }
     },
     [adapter.kind, envConfig.schoolId]
   );
 
+  const removeOne = (
+    collection: ErpCollectionKey,
+    id: string,
+    label: string,
+    onRollback?: () => void
+  ) => {
+    if (!hydrated) {
+      onRollback?.();
+      flashStatus(`Still loading campus data — please retry deleting ${label}`, 5000);
+      return;
+    }
+    deleteErpRecord(collection, id)
+      .then(() => flashStatus(`Deleted ${label}`))
+      .catch((err) => {
+        console.error(`Failed deleting ${collection}:`, err);
+        onRollback?.();
+        flashStatus(
+          `Delete failed (${label}): ${err instanceof Error ? err.message : 'Please retry'}`,
+          6000
+        );
+        void hydrateSnapshot();
+      });
+  };
+
   const refreshPublicOverview = useCallback(async () => {
     if (adapter.kind !== 'supabase') return;
     try {
       const res = await fetch(
-        `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`,
-        { cache: 'no-store' }
+        `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`
       );
       if (!res.ok) return;
       const data = (await res.json()) as {
@@ -687,6 +722,18 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapter, envConfig.schoolId, hydrateSnapshot, hydrateTargetSchoolSettings, syncAdapterSchoolId]);
 
+  const hasInitialPublicData = useMemo(
+    () =>
+      Boolean(
+        initialPublicData &&
+          (Array.isArray(initialPublicData.items) ||
+            Array.isArray(initialPublicData.classes) ||
+            Array.isArray(initialPublicData.notices) ||
+            initialPublicData.toppers)
+      ),
+    [initialPublicData]
+  );
+
   // Defer Firebase Auth initialization on public `/` unless a returning session flag or impersonation token exists
   useEffect(() => {
     const shouldRestoreSession =
@@ -711,10 +758,14 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         attachAuthListener();
       }
       void hydrateSnapshot();
-      void refreshPublicOverview();
+      if (!hasInitialPublicData) {
+        void refreshPublicOverview();
+      }
     } else if (adapter.kind === 'local') {
       void hydrateSnapshot();
       void refreshPublicOverview();
+    } else if (hasInitialPublicData) {
+      setHydrated(true);
     } else {
       void refreshPublicOverview().finally(() => setHydrated(true));
     }
@@ -726,7 +777,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         authListenerUnsubRef.current = null;
       }
     };
-  }, [adapter.kind, attachAuthListener, hydrateSnapshot, refreshPublicOverview]);
+  }, [adapter.kind, attachAuthListener, hasInitialPublicData, hydrateSnapshot, refreshPublicOverview]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -769,49 +820,112 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
   };
 
-  const loadRemoteStudentPortalData = async (loginIdFallback: string, studentIdFallback: string) => {
-    const headers = await getLazyFirebaseAuthHeaders();
-    const res = await fetch('/api/auth/student/me', { headers, cache: 'no-store' });
-    const data = (await res.json().catch(() => null)) as {
-      authenticated?: boolean;
-      mustChangePassword?: boolean;
-      student?: StudentRecord;
-      attendance?: AttendanceEvent[];
-      bills?: FeeBill[];
-      notices?: NoticeRecord[];
-      academics?: AcademicItem[];
-      holidays?: HolidayEvent[];
-      sectionsEnabled?: boolean;
-    } | null;
-    if (res.ok && data?.authenticated && !data.mustChangePassword && data.student) {
-      setStudentSession({
-        studentId: data.student.id,
-        loginId: data.student.loginId,
-        mustChangePassword: false,
-        source: 'server',
-        remoteData: {
-          student: data.student,
-          sectionsEnabled: data.sectionsEnabled,
-          attendance: data.attendance ?? [],
-          bills: data.bills ?? [],
-          notices: data.notices ?? [],
-          academics: data.academics ?? [],
-          holidays: data.holidays ?? [],
-        },
-      });
-      return true;
+  const loadRemoteStudentPortalData = useCallback(async (loginIdFallback: string, studentIdFallback: string) => {
+    if (studentRefreshInFlightRef.current) {
+      return studentRefreshInFlightRef.current;
     }
-    if (res.ok && data?.authenticated && data.mustChangePassword) {
-      setStudentSession({
-        studentId: studentIdFallback,
-        loginId: loginIdFallback,
-        mustChangePassword: true,
-        source: 'server',
-      });
-      return true;
+    lastSyncAtRef.current = Date.now();
+    const promise = (async () => {
+      const headers = await getLazyFirebaseAuthHeaders();
+      const res = await fetch('/api/auth/student/me', { headers, cache: 'no-store' });
+      const data = (await res.json().catch(() => null)) as {
+        authenticated?: boolean;
+        mustChangePassword?: boolean;
+        student?: StudentRecord;
+        attendance?: AttendanceEvent[];
+        bills?: FeeBill[];
+        notices?: NoticeRecord[];
+        academics?: AcademicItem[];
+        holidays?: HolidayEvent[];
+        sectionsEnabled?: boolean;
+      } | null;
+      if (res.ok && data?.authenticated && !data.mustChangePassword && data.student) {
+        setStudentSession({
+          studentId: data.student.id,
+          loginId: data.student.loginId,
+          mustChangePassword: false,
+          source: 'server',
+          remoteData: {
+            student: data.student,
+            sectionsEnabled: data.sectionsEnabled,
+            attendance: data.attendance ?? [],
+            bills: data.bills ?? [],
+            notices: data.notices ?? [],
+            academics: data.academics ?? [],
+            holidays: data.holidays ?? [],
+          },
+        });
+        return true;
+      }
+      if (res.ok && data?.authenticated && data.mustChangePassword) {
+        setStudentSession({
+          studentId: studentIdFallback,
+          loginId: loginIdFallback,
+          mustChangePassword: true,
+          source: 'server',
+        });
+        return true;
+      }
+      return false;
+    })();
+    studentRefreshInFlightRef.current = promise;
+    try {
+      return await promise;
+    } finally {
+      if (studentRefreshInFlightRef.current === promise) {
+        studentRefreshInFlightRef.current = null;
+      }
     }
-    return false;
-  };
+  }, []);
+
+  // Silent cross-platform background sync for logged-in staff/admin or student sessions
+  useEffect(() => {
+    const isStaffActive = Boolean(user) && !impersonatedStudentMode;
+    const isStudentActive =
+      Boolean(studentSession) &&
+      studentSession?.source === 'server' &&
+      view === 'student_portal';
+    if (!isStaffActive && !isStudentActive) return;
+
+    const SYNC_COOLDOWN_MS = 15_000;
+    const SYNC_INTERVAL_MS = 45_000;
+
+    const runSilentSync = (respectCooldown: boolean) => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (respectCooldown && Date.now() - lastSyncAtRef.current < SYNC_COOLDOWN_MS) return;
+
+      if (isStaffActive) {
+        void hydrateSnapshot();
+      } else if (isStudentActive && studentSession) {
+        void loadRemoteStudentPortalData(studentSession.loginId, studentSession.studentId).catch(
+          () => {}
+        );
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) runSilentSync(true);
+    };
+    const onFocus = () => runSilentSync(true);
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+    const interval = window.setInterval(() => runSilentSync(false), SYNC_INTERVAL_MS);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(interval);
+    };
+  }, [
+    hydrateSnapshot,
+    impersonatedStudentMode,
+    loadRemoteStudentPortalData,
+    studentSession,
+    user,
+    view,
+  ]);
 
   const handleStudentLogin = async (
     loginId: string,
@@ -1827,8 +1941,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistMany('content', next, 'website content');
           }}
           onDeleteContent={(id) => {
+            const snapshot = content;
             setContent((prev) => prev.filter((c) => c.id !== id));
-            removeOne('content', id, 'content item');
+            removeOne('content', id, 'content item', () => setContent(snapshot));
           }}
           classes={classes}
           onAddClass={(cls) => {
@@ -1842,8 +1957,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             syncTeacherClassLink(cls);
           }}
           onDeleteClass={(id) => {
+            const snapshot = classes;
             setClasses((prev) => prev.filter((c) => c.id !== id));
-            removeOne('classes', id, 'class');
+            removeOne('classes', id, 'class', () => setClasses(snapshot));
           }}
           students={students}
           onAddStudents={(recs) => {
@@ -1860,8 +1976,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('students', stu, stu.loginId);
           }}
           onDeleteStudent={(id) => {
+            const snapshot = students;
             setStudents((prev) => prev.filter((s) => s.id !== id));
-            removeOne('students', id, 'student');
+            removeOne('students', id, 'student', () => setStudents(snapshot));
           }}
           onResetStudentPassword={handleResetStudentPassword}
           staff={staff}
@@ -1874,8 +1991,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('staff', st, st.name);
           }}
           onDeleteStaff={(id) => {
+            const snapshot = staff;
             setStaff((prev) => prev.filter((x) => x.id !== id));
-            removeOne('staff', id, 'staff member');
+            removeOne('staff', id, 'staff member', () => setStaff(snapshot));
           }}
           admissions={admissions}
           onAddAdmission={(adm) => {
@@ -1887,8 +2005,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('admissions', adm, adm.applicantName);
           }}
           onDeleteAdmission={(id) => {
+            const snapshot = admissions;
             setAdmissions((prev) => prev.filter((a) => a.id !== id));
-            removeOne('admissions', id, 'admission enquiry');
+            removeOne('admissions', id, 'admission enquiry', () => setAdmissions(snapshot));
           }}
           onConvertAdmission={handleConvertAdmission}
           readers={readers}
@@ -1901,8 +2020,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('readers', r, r.name);
           }}
           onDeleteReader={(id) => {
+            const snapshot = readers;
             setReaders((prev) => prev.filter((x) => x.id !== id));
-            removeOne('readers', id, 'reader');
+            removeOne('readers', id, 'reader', () => setReaders(snapshot));
           }}
           attendanceEvents={attendanceEvents}
           onRecordAttendance={(evt) => {
@@ -1917,8 +2037,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('attendance', evt, evt.personName);
           }}
           onDeleteAttendance={(id) => {
+            const snapshot = attendanceEvents;
             setAttendanceEvents((prev) => prev.filter((e) => e.id !== id));
-            removeOne('attendance', id, 'attendance log');
+            removeOne('attendance', id, 'attendance log', () => setAttendanceEvents(snapshot));
           }}
           inventory={inventory}
           onAddInventory={(it) => {
@@ -1930,16 +2051,18 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('inventory', it, it.sku);
           }}
           onDeleteInventory={(id) => {
+            const snapshot = inventory;
             setInventory((prev) => prev.filter((x) => x.id !== id));
-            removeOne('inventory', id, 'inventory item');
+            removeOne('inventory', id, 'inventory item', () => setInventory(snapshot));
           }}
           bills={bills}
           onCreateBill={handleCreateBill}
           onMarkBillPaid={handleMarkBillPaid}
           onReturnBill={handleReturnBill}
           onDeleteBill={(id) => {
+            const snapshot = bills;
             setBills((prev) => prev.filter((b) => b.id !== id));
-            removeOne('bills', id, 'bill');
+            removeOne('bills', id, 'bill', () => setBills(snapshot));
           }}
           notices={notices}
           onAddNotice={(n) => {
@@ -1951,8 +2074,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('notices', n, n.title);
           }}
           onDeleteNotice={(id) => {
+            const snapshot = notices;
             setNotices((prev) => prev.filter((x) => x.id !== id));
-            removeOne('notices', id, 'notice');
+            removeOne('notices', id, 'notice', () => setNotices(snapshot));
           }}
           academics={academics}
           onAddAcademic={(ac) => {
@@ -1964,8 +2088,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('academics', ac, ac.title);
           }}
           onDeleteAcademic={(id) => {
+            const snapshot = academics;
             setAcademics((prev) => prev.filter((x) => x.id !== id));
-            removeOne('academics', id, 'academic item');
+            removeOne('academics', id, 'academic item', () => setAcademics(snapshot));
           }}
           holidays={holidays}
           onAddHoliday={(h) => {
@@ -1979,8 +2104,9 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
             persistOne('holidays', h, h.title);
           }}
           onDeleteHoliday={(id) => {
+            const snapshot = holidays;
             setHolidays((prev) => prev.filter((x) => x.id !== id));
-            removeOne('holidays', id, 'holiday');
+            removeOne('holidays', id, 'holiday', () => setHolidays(snapshot));
           }}
           auditLogs={auditLogs}
           onAddAudit={addAudit}

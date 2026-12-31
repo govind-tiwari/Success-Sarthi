@@ -195,11 +195,19 @@ export async function PATCH(request: Request) {
     })
     .eq('school_id', schoolId)
     .eq('user_id', targetUserId)
+    .eq('role', target.role)
+    .eq('approval_status', target.approval_status)
     .select('*')
-    .single();
+    .maybeSingle();
 
   if (updErr) {
     return NextResponse.json({ error: updErr.message }, { status: 500 });
+  }
+  if (!updated) {
+    return NextResponse.json(
+      { error: 'Conflict: user role or status was modified by another admin. Please refresh and try again.' },
+      { status: 409 }
+    );
   }
 
   // Keep denormalized erp_records users snapshot in sync

@@ -27,11 +27,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AssignmentInd
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -307,6 +309,7 @@ private fun StudentsSubSection(
     var formOpen by remember { mutableStateOf(false) }
     var editingStudent by remember { mutableStateOf<StudentRecord?>(null) }
     var pendingResetStudent by remember { mutableStateOf<StudentRecord?>(null) }
+    var pendingDeleteStudent by remember { mutableStateOf<StudentRecord?>(null) }
 
     var name by remember { mutableStateOf("") }
     var className by remember { mutableStateOf("Grade 5") }
@@ -828,8 +831,15 @@ private fun StudentsSubSection(
                             )
                         }
                         if (canWriteStudents) {
+                            val isDeletingStudent = "students_del_${stu.id}" in busyKeys
                             IconButton(onClick = openEdit) {
                                 Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
+                            }
+                            IconButton(
+                                onClick = { pendingDeleteStudent = stu },
+                                enabled = !isDeletingStudent,
+                            ) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
                             }
                         }
                         if (canResetPasswords) {
@@ -893,6 +903,36 @@ private fun StudentsSubSection(
             onDismiss = { pendingResetStudent = null },
         )
     }
+
+    pendingDeleteStudent?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteStudent = null },
+            title = { Text("Delete Student?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete ${target.name} (${target.loginId})? This removes the student record from the directory and cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteStudent = null
+                        vm?.deleteCollectionRecord("students", target.id, target.name)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteStudent = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -902,7 +942,9 @@ private fun AdmissionsSubSection(
     canWriteStudents: Boolean,
     onUpdateAdmissionStatus: (AdmissionRecord, String) -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
     var pendingRejectAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
+    var pendingDeleteAdmission by remember { mutableStateOf<AdmissionRecord?>(null) }
 
     Surface(
         color = SarthiColors.SurfaceWhite,
@@ -936,11 +978,22 @@ private fun AdmissionsSubSection(
                                 Text("${adm.applicantName} (${adm.targetClass})", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
                                 Text("${adm.guardianName} · ${adm.phone}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                             }
-                            StatusPill(
-                                adm.status.replaceFirstChar { it.uppercase() },
-                                if (adm.status == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
-                                if (adm.status == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                StatusPill(
+                                    adm.status.replaceFirstChar { it.uppercase() },
+                                    if (adm.status == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
+                                    if (adm.status == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
+                                )
+                                if (canWriteStudents) {
+                                    val isDeletingAdm = "admissions_del_${adm.id}" in busyKeys
+                                    IconButton(
+                                        onClick = { pendingDeleteAdmission = adm },
+                                        enabled = !isDeletingAdm,
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete admission enquiry", tint = SarthiColors.DangerText)
+                                    }
+                                }
+                            }
                         }
                         if (canWriteStudents && adm.status == "pending") {
                             val isUpdating = "admission_${adm.id}" in busyKeys
@@ -977,6 +1030,36 @@ private fun AdmissionsSubSection(
             onDismiss = { pendingRejectAdmission = null },
         )
     }
+
+    pendingDeleteAdmission?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAdmission = null },
+            title = { Text("Delete Admission Enquiry?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete the admission enquiry for ${target.applicantName} (${target.targetClass})? This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteAdmission = null
+                        vm?.deleteCollectionRecord("admissions", target.id, target.applicantName)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAdmission = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -989,8 +1072,10 @@ private fun ClassesSubSection(
     onSaveSettings: (SchoolSettings, (Boolean) -> Unit) -> Unit,
 ) {
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+    val vm = rememberSarthiViewModel()
     val focusManager = LocalFocusManager.current
     var editing by remember { mutableStateOf<SchoolClass?>(null) }
+    var pendingDeleteClass by remember { mutableStateOf<SchoolClass?>(null) }
     var formOpen by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var section by remember { mutableStateOf(if (sectionsEnabled) "A" else "") }
@@ -1183,15 +1268,20 @@ private fun ClassesSubSection(
                         )
                     }
                     if (canWriteClasses) {
-                        IconButton(onClick = {
-                            editing = cls
-                            name = cls.name
-                            section = cls.section
-                            teacherId = cls.classTeacherId.orEmpty()
-                            monthlyFee = if (cls.monthlyFee > 0) cls.monthlyFee.toInt().toString() else ""
-                            formOpen = true
-                        }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit class", tint = SarthiColors.Navy)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                editing = cls
+                                name = cls.name
+                                section = cls.section
+                                teacherId = cls.classTeacherId.orEmpty()
+                                monthlyFee = if (cls.monthlyFee > 0) cls.monthlyFee.toInt().toString() else ""
+                                formOpen = true
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit class", tint = SarthiColors.Navy)
+                            }
+                            IconButton(onClick = { pendingDeleteClass = cls }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Delete class", tint = SarthiColors.DangerText)
+                            }
                         }
                     }
                 }
@@ -1199,6 +1289,37 @@ private fun ClassesSubSection(
                 }
             }
         }
+    }
+
+    pendingDeleteClass?.let { target ->
+        val classLabel = formatClassLabel(target.name, target.section, sectionsEnabled)
+        AlertDialog(
+            onDismissRequest = { pendingDeleteClass = null },
+            title = { Text("Delete Class?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete $classLabel? Existing students will keep their class text until reassigned.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteClass = null
+                        vm?.deleteCollectionRecord("classes", target.id, classLabel)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteClass = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
     }
 }
 
@@ -1212,9 +1333,11 @@ private fun StaffSubSection(
     onRegistrationScanChanged: (((CardReadResult) -> Unit)?) -> Unit,
     onSaveStaff: (StaffRecord, (Boolean) -> Unit) -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
     val focusManager = LocalFocusManager.current
     var formOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<StaffRecord?>(null) }
+    var pendingDeleteStaff by remember { mutableStateOf<StaffRecord?>(null) }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("teacher") }
@@ -1467,19 +1590,24 @@ private fun StaffSubSection(
                         }
                     }
                     if (canWriteStaff) {
-                        IconButton(onClick = {
-                            editing = stf
-                            name = stf.name
-                            email = stf.email.orEmpty()
-                            role = stf.role
-                            phone = stf.phone
-                            cardCode = stf.cardCode
-                            cardUid = stf.cardUid.orEmpty()
-                            selectedClasses = stf.assignedClasses
-                            selectedSubjects = stf.assignedSubjects
-                            formOpen = true
-                        }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit staff", tint = SarthiColors.Navy)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                editing = stf
+                                name = stf.name
+                                email = stf.email.orEmpty()
+                                role = stf.role
+                                phone = stf.phone
+                                cardCode = stf.cardCode
+                                cardUid = stf.cardUid.orEmpty()
+                                selectedClasses = stf.assignedClasses
+                                selectedSubjects = stf.assignedSubjects
+                                formOpen = true
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit staff", tint = SarthiColors.Navy)
+                            }
+                            IconButton(onClick = { pendingDeleteStaff = stf }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Delete staff", tint = SarthiColors.DangerText)
+                            }
                         }
                     }
                 }
@@ -1487,5 +1615,35 @@ private fun StaffSubSection(
                 }
             }
         }
+    }
+
+    pendingDeleteStaff?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteStaff = null },
+            title = { Text("Delete Staff Member?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete ${target.name} (${target.role.uppercase()}) from the staff directory? This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteStaff = null
+                        vm?.deleteCollectionRecord("staff", target.id, target.name)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteStaff = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
     }
 }

@@ -23,20 +23,7 @@ import {
 } from '@/lib/server/notificationTriggers';
 import {
   DEFAULT_WEBSITE_CONFIG,
-  INITIAL_ACADEMICS,
-  INITIAL_ADMISSIONS,
-  INITIAL_ATTENDANCE,
-  INITIAL_AUDIT,
-  INITIAL_BILLS,
-  INITIAL_CLASSES,
-  INITIAL_CONTENT,
-  INITIAL_HOLIDAYS,
-  INITIAL_INVENTORY,
-  INITIAL_NOTICES,
-  INITIAL_READERS,
   INITIAL_SETTINGS,
-  INITIAL_STAFF,
-  INITIAL_STUDENTS,
 } from '@/lib/seedData';
 import type {
   AdmissionRecord,
@@ -117,6 +104,14 @@ function maskTopperForPublic<T extends { studentId?: string; consentVerified?: b
   const { studentId: _omitted, ...safe } = topper;
   return safe as T;
 }
+
+const PUBLIC_REVALIDATE_COLLECTIONS = new Set<string>([
+  'content',
+  'classes',
+  'notices',
+  'students',
+  'settings',
+]);
 
 const ALLOWED_COLLECTIONS = new Set<string>([
   'settings',
@@ -406,6 +401,7 @@ function mapSettingsRow(
 }
 
 export async function GET(request: Request) {
+  const tStart = Date.now();
   const { supabase, errorResponse } = getServerSupabaseForUat();
   if (errorResponse || !supabase) return errorResponse!;
 
@@ -497,6 +493,7 @@ export async function GET(request: Request) {
         .select('id, data')
         .eq('school_id', schoolId)
         .eq('collection', 'notices')
+        .order('updated_at', { ascending: false })
         .limit(30),
     ]);
     const items = (contentRows ?? []).map((row) => ({
@@ -572,7 +569,12 @@ export async function GET(request: Request) {
         studentCount: rawStudents.length,
         classCount: rawClasses.length,
       },
-      { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
+      {
+        headers: {
+          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+          'Server-Timing': `total;dur=${Date.now() - tStart}`,
+        },
+      }
     );
   }
 
@@ -629,36 +631,43 @@ export async function GET(request: Request) {
     grouped[key].push(r.data);
   }
 
-  const pickAllowed = <T>(key: ErpCollectionKey, fallback: T[]): T[] => {
+  const pickAllowed = <T>(key: ErpCollectionKey): T[] => {
     if (!allowedCollections.has(key)) return [];
     const list = grouped[key];
-    return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
+    return Array.isArray(list) ? (list as T[]) : [];
   };
 
   const resolvedContent = await resolvePublicContentItems(
-    pickAllowed<PublicContentItem>('content', INITIAL_CONTENT)
+    pickAllowed<PublicContentItem>('content')
   );
 
-  return NextResponse.json({
-    authenticated: true,
-    role: authorized.role,
-    approvalStatus: authorized.approvalStatus,
-    settings: canSeeAdminConsole || normalizeRole(userRole) !== 'parent' ? settings : stripPrivateSettings(settings),
-    content: resolvedContent,
-    classes: pickAllowed('classes', INITIAL_CLASSES),
-    students: pickAllowed('students', INITIAL_STUDENTS),
-    staff: pickAllowed('staff', INITIAL_STAFF),
-    admissions: pickAllowed('admissions', INITIAL_ADMISSIONS),
-    readers: pickAllowed('readers', INITIAL_READERS),
-    attendance: pickAllowed('attendance', INITIAL_ATTENDANCE),
-    inventory: pickAllowed('inventory', INITIAL_INVENTORY),
-    bills: pickAllowed('bills', INITIAL_BILLS),
-    notices: pickAllowed('notices', INITIAL_NOTICES),
-    academics: pickAllowed('academics', INITIAL_ACADEMICS),
-    holidays: pickAllowed('holidays', INITIAL_HOLIDAYS),
-    audit_logs: canSeeAdminConsole ? pickAllowed('audit_logs', INITIAL_AUDIT) : [],
-    users: canSeeAdminConsole ? pickAllowed('users', []) : [],
-  });
+  return NextResponse.json(
+    {
+      authenticated: true,
+      role: authorized.role,
+      approvalStatus: authorized.approvalStatus,
+      settings: canSeeAdminConsole || normalizeRole(userRole) !== 'parent' ? settings : stripPrivateSettings(settings),
+      content: resolvedContent,
+      classes: pickAllowed('classes'),
+      students: pickAllowed('students'),
+      staff: pickAllowed('staff'),
+      admissions: pickAllowed('admissions'),
+      readers: pickAllowed('readers'),
+      attendance: pickAllowed('attendance'),
+      inventory: pickAllowed('inventory'),
+      bills: pickAllowed('bills'),
+      notices: pickAllowed('notices'),
+      academics: pickAllowed('academics'),
+      holidays: pickAllowed('holidays'),
+      audit_logs: canSeeAdminConsole ? pickAllowed('audit_logs') : [],
+      users: canSeeAdminConsole ? pickAllowed('users') : [],
+    },
+    {
+      headers: {
+        'Server-Timing': `total;dur=${Date.now() - tStart}`,
+      },
+    }
+  );
 }
 
 export async function PUT(request: Request) {
@@ -1098,6 +1107,10 @@ export async function PUT(request: Request) {
     }
   }
 
+  if (PUBLIC_REVALIDATE_COLLECTIONS.has(body.collection)) {
+    revalidatePath('/');
+  }
+
   void notifyErpCollectionMutation(supabase, {
     schoolId,
     collection: body.collection,
@@ -1514,19 +1527,22 @@ export async function DELETE(request: Request) {
     );
   }
 
-  const { error } = await supabase
+  const { data: deletedRows, error } = await supabase
     .from('erp_records')
     .delete()
     .eq('school_id', schoolId)
     .eq('collection', collection)
-    .eq('id', id);
+    .eq('id', id)
+    .select('id');
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!deletedRows || deletedRows.length === 0) {
+    return NextResponse.json({ error: 'Record not found or already deleted.' }, { status: 404 });
+  }
 
   if (collection === 'content') {
     const { error: syncError } = await supabase.from('school_content').delete().eq('school_id', schoolId).eq('id', id);
     if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
     invalidatePublicMediaCache();
-    revalidatePath('/');
   } else if (collection === 'admissions') {
     const { error: syncError } = await supabase.from('admission_enquiries').delete().eq('school_id', schoolId).eq('id', id);
     if (syncError) return NextResponse.json({ error: syncError.message }, { status: 500 });
@@ -1550,6 +1566,10 @@ export async function DELETE(request: Request) {
     if (credDel.error) return NextResponse.json({ error: credDel.error.message }, { status: 500 });
     if (fcmUpd.error) return NextResponse.json({ error: fcmUpd.error.message }, { status: 500 });
     if (notifDel.error) return NextResponse.json({ error: notifDel.error.message }, { status: 500 });
+  }
+
+  if (PUBLIC_REVALIDATE_COLLECTIONS.has(collection)) {
+    revalidatePath('/');
   }
 
   return NextResponse.json({ ok: true, id });

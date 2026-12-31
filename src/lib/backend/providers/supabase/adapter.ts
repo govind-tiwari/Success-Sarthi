@@ -17,22 +17,7 @@ import type {
   PublicContentItem,
   SchoolSettings,
 } from '@/types/erp';
-import {
-  INITIAL_ACADEMICS,
-  INITIAL_ADMISSIONS,
-  INITIAL_ATTENDANCE,
-  INITIAL_AUDIT,
-  INITIAL_BILLS,
-  INITIAL_CLASSES,
-  INITIAL_CONTENT,
-  INITIAL_HOLIDAYS,
-  INITIAL_INVENTORY,
-  INITIAL_NOTICES,
-  INITIAL_READERS,
-  INITIAL_SETTINGS,
-  INITIAL_STAFF,
-  INITIAL_STUDENTS,
-} from '@/lib/seedData';
+import { INITIAL_SETTINGS } from '@/lib/seedData';
 import { formatEnrollmentStudentId } from '@/lib/erpHelpers';
 import { mirrorActivityToServer, mirrorUserProfileToServer } from '@/lib/db/sync';
 
@@ -270,29 +255,27 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       }
     }
 
-    const pick = <T>(key: ErpCollectionKey, fallback: T[]): T[] => {
+    const pick = <T>(key: ErpCollectionKey): T[] => {
       const list = grouped[key];
-      return Array.isArray(list) && list.length > 0 ? (list as T[]) : fallback;
+      return Array.isArray(list) ? (list as T[]) : [];
     };
-
-    const visibleContentFallback = await this.loadVisiblePublicContent();
 
     return {
       settings,
-      content: pick('content', visibleContentFallback.length ? visibleContentFallback : INITIAL_CONTENT),
-      classes: pick('classes', INITIAL_CLASSES),
-      students: pick('students', INITIAL_STUDENTS),
-      staff: pick('staff', INITIAL_STAFF),
-      admissions: pick('admissions', INITIAL_ADMISSIONS),
-      readers: pick('readers', INITIAL_READERS),
-      attendance: pick('attendance', INITIAL_ATTENDANCE),
-      inventory: pick('inventory', INITIAL_INVENTORY),
-      bills: pick('bills', INITIAL_BILLS),
-      notices: pick('notices', INITIAL_NOTICES),
-      academics: pick('academics', INITIAL_ACADEMICS),
-      holidays: pick('holidays', INITIAL_HOLIDAYS),
-      audit_logs: pick('audit_logs', INITIAL_AUDIT),
-      users: pick('users', []),
+      content: pick('content'),
+      classes: pick('classes'),
+      students: pick('students'),
+      staff: pick('staff'),
+      admissions: pick('admissions'),
+      readers: pick('readers'),
+      attendance: pick('attendance'),
+      inventory: pick('inventory'),
+      bills: pick('bills'),
+      notices: pick('notices'),
+      academics: pick('academics'),
+      holidays: pick('holidays'),
+      audit_logs: pick('audit_logs'),
+      users: pick('users'),
     };
   }
 
@@ -624,19 +607,19 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     if (error) throw new Error(error.message);
 
     if (collection === 'content') {
-      await supabase
+      const { error: syncError } = await supabase
         .from('school_content')
         .delete()
         .eq('school_id', this.schoolId)
-        .eq('id', id)
-        .then(() => {});
+        .eq('id', id);
+      if (syncError) throw new Error(syncError.message);
     } else if (collection === 'admissions') {
-      await supabase
+      const { error: syncError } = await supabase
         .from('admission_enquiries')
         .delete()
         .eq('school_id', this.schoolId)
-        .eq('id', id)
-        .then(() => {});
+        .eq('id', id);
+      if (syncError) throw new Error(syncError.message);
     }
   }
 

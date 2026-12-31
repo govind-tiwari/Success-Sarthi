@@ -21,8 +21,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Nfc
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -58,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -73,11 +78,14 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.successsarthi.app.SarthiApplication
 import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
 import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeBill
+import com.successsarthi.app.data.model.NoticeRecord
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksEntry
@@ -105,6 +113,7 @@ import com.successsarthi.app.ui.state.SarthiUiState
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun NfcAttendanceModule(
@@ -314,14 +323,49 @@ fun BillingModule(
     onCreateBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repo = remember(context) { (context.applicationContext as? SarthiApplication)?.container?.repository }
     val vm = rememberSarthiViewModel()
     val vmState = vm?.uiState?.collectAsState()?.value
+    val billBusyKeys = vmState?.busyKeys ?: emptySet()
     var billingSubTab by remember { mutableIntStateOf(0) }
     var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
     var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
     var amountText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("upi") }
     var receiptSuccess by remember { mutableStateOf(false) }
+    var billActionBusyId by remember { mutableStateOf<String?>(null) }
+    var billActionFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var pendingMarkPaidBill by remember { mutableStateOf<FeeBill?>(null) }
+    var pendingReturnBill by remember { mutableStateOf<FeeBill?>(null) }
+    var returnReason by remember { mutableStateOf("") }
+    var pendingDeleteBill by remember { mutableStateOf<FeeBill?>(null) }
+
+    fun updateBillStatus(bill: FeeBill, newStatus: String, reason: String? = null) {
+        val token = vmState?.staffSession?.idToken
+        if (repo == null || token.isNullOrBlank()) {
+            billActionFeedback = "Sign in required to update bill ${bill.billNumber}." to true
+            return
+        }
+        val updated = bill.copy(
+            status = newStatus,
+            reason = reason?.trim()?.takeIf { it.isNotBlank() } ?: bill.reason,
+        )
+        scope.launch {
+            billActionBusyId = bill.id
+            billActionFeedback = null
+            try {
+                repo.upsertRecords(token, "bills", listOf(updated), FeeBill.serializer())
+                billActionFeedback = (if (newStatus == "paid") "Marked ${bill.billNumber} as paid." else "Returned ${bill.billNumber}.") to false
+                vm?.refreshStaffWorkspace(token)
+            } catch (e: Exception) {
+                billActionFeedback = (e.message ?: "Failed to update ${bill.billNumber}.") to true
+            } finally {
+                billActionBusyId = null
+            }
+        }
+    }
 
     LaunchedEffect(receiptSuccess) {
         if (receiptSuccess) {
@@ -451,6 +495,9 @@ fun BillingModule(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Bills & Receipts (${snapshot.bills.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                billActionFeedback?.let { (msg, isErr) ->
+                    InlineNoticeBanner(message = msg, isSuccess = !isErr, isError = isErr)
+                }
                 if (snapshot.bills.isEmpty()) {
                     EmptyStateCard(
                         icon = Icons.Outlined.ReceiptLong,
@@ -466,26 +513,196 @@ fun BillingModule(
                         )
                     }
                     snapshot.bills.take(25).forEach { b ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${b.billNumber} · ${b.studentName}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                Text("${b.dateKey} · ${b.paymentMode.uppercase()}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                        val isBusy = billActionBusyId == b.id || "bills_del_${b.id}" in billBusyKeys
+                        val statusBg = when (b.status) {
+                            "paid" -> SarthiColors.SuccessBg
+                            "pending" -> SarthiColors.WarningBg
+                            else -> SarthiColors.DangerBg
+                        }
+                        val statusFg = when (b.status) {
+                            "paid" -> SarthiColors.SuccessText
+                            "pending" -> SarthiColors.WarningText
+                            else -> SarthiColors.DangerText
+                        }
+                        val statusLabel = when {
+                            b.status == "paid" -> "PAID"
+                            b.status == "pending" -> "PENDING"
+                            !b.reason.isNullOrBlank() -> "RETURNED"
+                            else -> b.status.uppercase()
+                        }
+                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${b.billNumber} · ${b.studentName}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                    Text(
+                                        buildString {
+                                            append("${b.dateKey} · ${b.paymentMode.uppercase()}")
+                                            if ((b.status == "returned" || b.status == "cancelled") && !b.reason.isNullOrBlank()) {
+                                                append(" · ${b.reason}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkSubtle,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        formatInr(b.total),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
+                                        color = SarthiColors.Navy,
+                                    )
+                                    StatusPill(statusLabel, statusBg, statusFg)
+                                }
                             }
-                            Text(
-                                formatInr(b.total),
-                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFont),
-                                color = SarthiColors.Navy,
-                            )
+                            if (canWrite) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (b.status == "pending") {
+                                        TextButton(
+                                            onClick = { pendingMarkPaidBill = b },
+                                            enabled = !isBusy,
+                                        ) {
+                                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = SarthiColors.SuccessText, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Mark Paid", color = SarthiColors.SuccessText)
+                                        }
+                                    }
+                                    if (b.status == "paid") {
+                                        TextButton(
+                                            onClick = {
+                                                returnReason = ""
+                                                pendingReturnBill = b
+                                            },
+                                            enabled = !isBusy,
+                                        ) {
+                                            Icon(Icons.Outlined.Undo, contentDescription = null, tint = SarthiColors.DangerText, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Return", color = SarthiColors.DangerText)
+                                        }
+                                    }
+                                    if (b.status == "returned" || b.status == "cancelled" || b.status == "pending") {
+                                        IconButton(
+                                            onClick = { pendingDeleteBill = b },
+                                            enabled = !isBusy,
+                                        ) {
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Delete bill", tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
                         }
                         HorizontalDivider(color = SarthiColors.Border)
                     }
                 }
             }
         }
+    }
+
+    pendingMarkPaidBill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingMarkPaidBill = null },
+            title = { Text("Mark Bill Paid?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Mark ${target.billNumber} (${target.studentName} · ${formatInr(target.total)}) as paid?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingMarkPaidBill = null
+                        updateBillStatus(target, "paid")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) {
+                    Text("Mark Paid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingMarkPaidBill = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
+
+    pendingReturnBill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingReturnBill = null },
+            title = { Text("Return Bill?", color = SarthiColors.Navy) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Mark ${target.billNumber} (${target.studentName} · ${formatInr(target.total)}) as returned?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SarthiColors.InkMuted,
+                    )
+                    OutlinedTextField(
+                        value = returnReason,
+                        onValueChange = { returnReason = it },
+                        label = { Text("Return reason (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val reason = returnReason.trim()
+                        pendingReturnBill = null
+                        updateBillStatus(target, "returned", reason)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Confirm Return")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReturnBill = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
+
+    pendingDeleteBill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBill = null },
+            title = { Text("Delete Bill?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete ${target.billNumber} (${target.studentName} · ${formatInr(target.total)})? This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteBill = null
+                        vm?.deleteCollectionRecord("bills", target.id, target.billNumber)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteBill = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
     }
 }
 
@@ -979,7 +1196,7 @@ fun AcademicsModule(
                     )
                 }
                 snapshot.academics.take(40).forEach { ac ->
-                val isDeleting = "acd_del_${ac.id}" in busyKeys
+                val isDeleting = "academics_del_${ac.id}" in busyKeys || "acd_del_${ac.id}" in busyKeys
                 Surface(
                     color = SarthiColors.SurfaceWhite,
                     shape = MaterialTheme.shapes.medium,
@@ -1049,16 +1266,32 @@ fun AcademicsModule(
     }
 
     pendingDeleteAcademic?.let { target ->
-        SarthiConfirmBottomSheet(
-            title = "Delete Academic Entry?",
-            message = "Delete \"${target.title}\" for ${formatClassLabel(target.className, target.section, sectionsEnabled)}? Students will no longer see it.",
-            confirmLabel = "Delete",
-            isDestructive = true,
-            onConfirm = {
-                pendingDeleteAcademic = null
-                vm?.deleteAcademicItem(target.id)
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAcademic = null },
+            title = { Text("Delete Academic Entry?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Delete \"${target.title}\" for ${formatClassLabel(target.className, target.section, sectionsEnabled)}? Students will no longer see it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
             },
-            onDismiss = { pendingDeleteAcademic = null },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteAcademic = null
+                        vm?.deleteCollectionRecord("academics", target.id, target.title)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAcademic = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
         )
     }
 }
@@ -1071,6 +1304,7 @@ fun NoticesModule(
     canWrite: Boolean,
     onPublish: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    val vm = rememberSarthiViewModel()
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
@@ -1078,6 +1312,7 @@ fun NoticesModule(
     val audience = if (!sectionsEnabled && rawAudience == "section") "class" else rawAudience
     var targetValue by remember { mutableStateOf("") }
     var studentFilterClass by remember { mutableStateOf("") }
+    var pendingDeleteNotice by remember { mutableStateOf<NoticeRecord?>(null) }
 
     val classOptions = remember(snapshot.classes, snapshot.students, currentUserName) {
         val names = (snapshot.classes.map { it.name } + snapshot.students.map { it.className }).filter { it.isNotBlank() }.distinct().sorted()
@@ -1249,7 +1484,23 @@ fun NoticesModule(
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-                    Text(n.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            n.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SarthiColors.Navy,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (canWrite) {
+                            IconButton(onClick = { pendingDeleteNotice = n }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Delete notice", tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(n.body, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
                     Spacer(modifier = Modifier.height(4.dp))
@@ -1266,6 +1517,36 @@ fun NoticesModule(
             }
             }
         }
+    }
+
+    pendingDeleteNotice?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteNotice = null },
+            title = { Text("Delete Notice?", color = SarthiColors.Navy) },
+            text = {
+                Text(
+                    "Permanently delete \"${target.title}\"? Students and staff will no longer see it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SarthiColors.InkMuted,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteNotice = null
+                        vm?.deleteCollectionRecord("notices", target.id, target.title)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteNotice = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
     }
 }
 
