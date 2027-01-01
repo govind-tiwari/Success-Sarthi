@@ -14,10 +14,13 @@ import {
   MAGIC_HEADER_BYTES,
   MAX_IMAGE_BYTES,
   dimensionsWithinLimits,
+  folderAllowsStoredMime,
+  folderMimeError,
   hexToBytes,
   normalizeClaimedMime,
   normalizeFileNameExtension,
   validateUploadHeader,
+  versionedLogoUrl,
 } from '@/lib/storage/imageUpload';
 
 const ALLOWED_FOLDERS = new Set([
@@ -316,6 +319,15 @@ export async function POST(req: Request) {
     if (sniffValidation.ok === false) {
       return NextResponse.json({ error: sniffValidation.error }, { status: sniffValidation.status });
     }
+    // Folder/MIME matrix (authoritative): no PDF logo/passport/QR, no SVG
+    // outside owner public-content folders, etc. Checked on the sniffed
+    // type so a renamed file cannot bypass it.
+    if (!folderAllowsStoredMime(requestedFolder, sniffValidation.contentType)) {
+      return NextResponse.json(
+        { error: folderMimeError(requestedFolder, sniffValidation.contentType) },
+        { status: 400 }
+      );
+    }
 
     // Raster images must declare dimensions (clients read them from the
     // container header / decoder bounds) and stay within decompression caps.
@@ -373,7 +385,10 @@ export async function POST(req: Request) {
       : 'public, max-age=31536000, immutable';
 
     const isPrivateFolder = PRIVATE_CACHE_FOLDERS.has(safeFolder);
-    const shouldPreSignDownload = isPrivateFolder && normalizedMime.startsWith('image/');
+    // Presign a short-lived GET for every image so edit/preview never
+    // depends on a public base URL being configured or a persisted signed
+    // URL still being valid.
+    const shouldPreSignDownload = normalizedMime.startsWith('image/');
 
     // Prefer Cloudflare R2 if configured (cached singleton S3Client)
     const r2Cfg = getR2StorageClient();
@@ -385,6 +400,12 @@ export async function POST(req: Request) {
         ContentType: normalizedMime,
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
+        Metadata: {
+          ...(typeof contentHash === 'string' ? { 'content-hash': contentHash } : {}),
+          ...(typeof width === 'number' ? { width: String(width) } : {}),
+          ...(typeof height === 'number' ? { height: String(height) } : {}),
+          folder: safeFolder,
+        },
       });
       const [uploadUrl, downloadUrl] = await Promise.all([
         getSignedUrl(r2Cfg.client, command, { expiresIn: 300 }),
@@ -402,7 +423,11 @@ export async function POST(req: Request) {
       ]);
       const publicUrl =
         !isPrivateFolder && r2Cfg.publicBaseUrl
-          ? `${r2Cfg.publicBaseUrl.replace(/\/$/, '')}/${key}`
+          ? versionedLogoUrl(
+              `${r2Cfg.publicBaseUrl.replace(/\/$/, '')}/${key}`,
+              key,
+              typeof contentHash === 'string' ? contentHash : key
+            )
           : null;
       return NextResponse.json(
         {
@@ -413,6 +438,11 @@ export async function POST(req: Request) {
           publicUrl,
           downloadUrl,
           expiresIn: 300,
+          contentType: sniffValidation.contentType,
+          size: exactFileSize,
+          width: typeof width === 'number' ? width : undefined,
+          height: typeof height === 'number' ? height : undefined,
+          contentHash: typeof contentHash === 'string' ? contentHash : undefined,
         },
         {
           headers: {
@@ -432,6 +462,12 @@ export async function POST(req: Request) {
         ContentType: normalizedMime,
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
+        Metadata: {
+          ...(typeof contentHash === 'string' ? { 'content-hash': contentHash } : {}),
+          ...(typeof width === 'number' ? { width: String(width) } : {}),
+          ...(typeof height === 'number' ? { height: String(height) } : {}),
+          folder: safeFolder,
+        },
       });
       const [uploadUrl, downloadUrl] = await Promise.all([
         getSignedUrl(s3Cfg.client, command, { expiresIn: 300 }),
@@ -456,6 +492,11 @@ export async function POST(req: Request) {
           publicUrl: null,
           downloadUrl,
           expiresIn: 300,
+          contentType: sniffValidation.contentType,
+          size: exactFileSize,
+          width: typeof width === 'number' ? width : undefined,
+          height: typeof height === 'number' ? height : undefined,
+          contentHash: typeof contentHash === 'string' ? contentHash : undefined,
         },
         {
           headers: {
@@ -465,13 +506,17 @@ export async function POST(req: Request) {
       );
     }
 
-    return NextResponse.json({
-      configured: false,
-      mode: 'prototype-local',
-      key,
-      message:
-        'File storage is not configured on this server yet. Please contact the system administrator.',
-    });
+    // Fail loudly: a 200 "prototype-local" success made clients persist an
+    // empty URL and clear the existing logo/photo.
+    return NextResponse.json(
+      {
+        configured: false,
+        mode: 'storage-unavailable',
+        error:
+          'File storage is not configured on this server yet. The file was not uploaded; please contact the system administrator.',
+      },
+      { status: 503 }
+    );
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Failed to create presigned upload URL.' },

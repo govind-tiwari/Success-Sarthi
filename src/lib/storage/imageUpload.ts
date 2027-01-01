@@ -447,3 +447,288 @@ export async function sha256Hex(bytes: ArrayBuffer | Uint8Array): Promise<string
     return null;
   }
 }
+
+/**
+ * Per-folder stored-MIME matrix. This is the single contract shared by the
+ * web uploader (explicit `accept` + upfront requirements), the presign API
+ * (authoritative rejection) and tests. A field must never silently accept a
+ * type its consumer cannot render: no PDF logo/passport/QR, no SVG outside
+ * owner-managed public-content folders, no GIF passport photo.
+ * BMP/HEIC/HEIF are selection-time only and convert to WebP/JPEG, so they
+ * are allowed wherever their conversion target is allowed.
+ */
+export const UPLOAD_FOLDERS = [
+  'banners',
+  'gallery',
+  'catalog',
+  'logo',
+  'admissions',
+  'students',
+  'staff',
+  'receipts',
+  'certificates',
+  'svg-studio',
+  'homework',
+  'payment-proofs',
+  'payment-qr',
+] as const;
+export type UploadFolderName = (typeof UPLOAD_FOLDERS)[number];
+
+const RASTER = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const PUBLIC_IMAGE = [...RASTER, 'image/gif', 'image/svg+xml'] as const;
+const DOCUMENT = [...RASTER, 'image/gif', 'application/pdf'] as const;
+
+export const FOLDER_STORED_MIME_MATRIX: Record<UploadFolderName, readonly string[]> = {
+  banners: PUBLIC_IMAGE,
+  gallery: PUBLIC_IMAGE,
+  catalog: PUBLIC_IMAGE,
+  logo: PUBLIC_IMAGE,
+  'svg-studio': ['image/svg+xml'],
+  students: RASTER,
+  staff: RASTER,
+  'payment-qr': RASTER,
+  admissions: DOCUMENT,
+  homework: DOCUMENT,
+  receipts: DOCUMENT,
+  certificates: DOCUMENT,
+  'payment-proofs': DOCUMENT,
+};
+
+export function isUploadFolder(value: string): value is UploadFolderName {
+  return (UPLOAD_FOLDERS as readonly string[]).includes(value);
+}
+
+/** Stored-format check (post-conversion). Unknown folders allow nothing. */
+export function folderAllowsStoredMime(folder: string, mime: string): boolean {
+  if (!isUploadFolder(folder)) return false;
+  return FOLDER_STORED_MIME_MATRIX[folder].includes(normalizeClaimedMime(mime));
+}
+
+/** Selection-time check: convertible sources pass if WebP/JPEG would. */
+export function folderAllowsSelectedMime(folder: string, mime: string): boolean {
+  const normalized = normalizeClaimedMime(mime);
+  if ((CONVERTIBLE_IMAGE_MIME_TYPES as readonly string[]).includes(normalized)) {
+    return folderAllowsStoredMime(folder, 'image/webp');
+  }
+  return folderAllowsStoredMime(folder, normalized);
+}
+
+const MIME_LABEL: Record<string, string> = {
+  'image/jpeg': 'JPG',
+  'image/png': 'PNG',
+  'image/webp': 'WebP',
+  'image/gif': 'GIF',
+  'image/svg+xml': 'SVG',
+  'application/pdf': 'PDF',
+};
+
+export function folderMimeError(folder: string, mime: string): string {
+  const allowed = isUploadFolder(folder)
+    ? FOLDER_STORED_MIME_MATRIX[folder].map((m) => MIME_LABEL[m] ?? m).join(', ')
+    : 'none';
+  return `File type ${normalizeClaimedMime(mime) || 'unknown'} is not allowed for "${folder}". Allowed: ${allowed}.`;
+}
+
+/**
+ * Explicit file-picker `accept` for a folder, derived from the matrix so a
+ * caller that forgets `accept` can never offer PDF for a logo/passport.
+ */
+export function acceptForFolder(folder: string): string {
+  if (!isUploadFolder(folder)) return '';
+  const stored = FOLDER_STORED_MIME_MATRIX[folder];
+  const parts: string[] = [...stored];
+  if (folderAllowsSelectedMime(folder, 'image/bmp')) {
+    parts.push('image/bmp', 'image/heic', 'image/heif');
+  }
+  for (const mime of [...parts]) {
+    const ext = extensionForMime(mime);
+    if (ext !== 'bin') parts.push(`.${ext}`);
+    if (mime === 'image/jpeg') parts.push('.jpeg');
+  }
+  return Array.from(new Set(parts)).join(',');
+}
+
+/** Image-only accept for the camera input (never PDF). */
+export function cameraAcceptForFolder(folder: string): string {
+  return acceptForFolder(folder)
+    .split(',')
+    .filter((rule) => rule !== 'application/pdf' && rule !== '.pdf')
+    .join(',');
+}
+
+/**
+ * Requirements shown before the user picks a file, so size/format/ratio
+ * failures are not discovered only after selection or crop.
+ */
+export function uploadRequirementsText(folder: string, cropRatioLabel?: string): string {
+  if (!isUploadFolder(folder)) return '';
+  const stored = FOLDER_STORED_MIME_MATRIX[folder];
+  const labels = stored.map((m) => MIME_LABEL[m] ?? m);
+  const convertible = folderAllowsSelectedMime(folder, 'image/bmp');
+  const formatText = convertible
+    ? `${labels.join(', ')} (BMP, HEIC, HEIF are converted automatically)`
+    : labels.join(', ');
+  const pdfAllowed = stored.includes('application/pdf');
+  const sizeText = pdfAllowed
+    ? 'Images and PDF up to 5 MB each'
+    : 'Images up to 5 MB each';
+  const ratioText = cropRatioLabel ? ` Recommended ratio ${cropRatioLabel}.` : '';
+  return `${formatText}. ${sizeText}.${ratioText}`;
+}
+
+/**
+ * Inline (data URL) logo budget. The settings record stores the whole data
+ * URL, so the limit is on the encoded string length, not the raw bytes:
+ * a 40 KB file base64-encodes to ~53 KB and was previously truncated to
+ * 40,000 chars on save, silently corrupting the logo. Anything over the
+ * budget is rejected loudly; it is never sliced.
+ */
+export const MAX_INLINE_LOGO_DATA_URL_CHARS = 40000;
+/** Largest raw byte count whose base64 data URL fits the budget above. */
+export const MAX_INLINE_LOGO_BYTES = Math.floor(((MAX_INLINE_LOGO_DATA_URL_CHARS - 32) * 3) / 4);
+
+export function inlineLogoDataUrlFits(dataUrl: string): boolean {
+  return dataUrl.length <= MAX_INLINE_LOGO_DATA_URL_CHARS;
+}
+
+export type SchoolLogoUrlValidation =
+  | { ok: true; kind: 'empty' | 'remote' | 'relative' | 'inline'; logoKey: string | null }
+  | { ok: false; error: string };
+
+/** Extract `<school>/logo/<file>` key from a stored logo URL, if present. */
+export function deriveLogoKeyFromUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+  let pathname = trimmed;
+  try {
+    pathname = new URL(trimmed, 'https://placeholder.invalid').pathname;
+  } catch {
+    pathname = trimmed.split(/[?#]/)[0];
+  }
+  const segments = pathname.split('/').filter(Boolean).map((s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  });
+  const logoIndex = segments.indexOf('logo');
+  if (logoIndex < 1 || logoIndex !== segments.length - 2) return null;
+  const key = segments.slice(logoIndex - 1).join('/');
+  return /^[A-Za-z0-9._-]+\/logo\/[A-Za-z0-9._-]+$/.test(key) ? key : null;
+}
+
+export function isValidLogoKey(key: string | null | undefined, schoolId?: string): boolean {
+  if (typeof key !== 'string') return false;
+  const trimmed = key.trim();
+  if (!/^[A-Za-z0-9._-]+\/logo\/[A-Za-z0-9._-]+$/.test(trimmed)) return false;
+  if (schoolId && trimmed.split('/')[0] !== schoolId) return false;
+  return true;
+}
+
+/**
+ * Validate a logo value before it is persisted. Rejects blob: previews,
+ * PDF/SVG data URLs and oversize inline images instead of truncating them.
+ */
+export function validateSchoolLogoUrl(rawUrl: string | null | undefined): SchoolLogoUrlValidation {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) return { ok: true, kind: 'empty', logoKey: null };
+  if (/^blob:/i.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Logo upload did not finish storing. Please retry the upload before saving.',
+    };
+  }
+  if (/^data:/i.test(trimmed)) {
+    if (!/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+      return {
+        ok: false,
+        error: 'Invalid inline logo. Only base64 PNG, JPG, WebP or GIF logos can be stored inline.',
+      };
+    }
+    if (!inlineLogoDataUrlFits(trimmed)) {
+      return {
+        ok: false,
+        error: `Inline logo is too large to store safely (limit ${MAX_INLINE_LOGO_DATA_URL_CHARS} characters, about ${Math.floor(MAX_INLINE_LOGO_BYTES / 1024)} KB). Configure object storage or upload a smaller cropped logo.`,
+      };
+    }
+    return { ok: true, kind: 'inline', logoKey: null };
+  }
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    if (/\.pdf(?:[?#]|$)/i.test(trimmed)) {
+      return { ok: false, error: 'School logo must be an image, not a PDF.' };
+    }
+    return { ok: true, kind: 'remote', logoKey: deriveLogoKeyFromUrl(trimmed) };
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return { ok: true, kind: 'relative', logoKey: deriveLogoKeyFromUrl(trimmed) };
+  }
+  return {
+    ok: false,
+    error: 'Invalid schoolLogoUrl. Only http(s), relative paths, or a small base64 image are allowed.',
+  };
+}
+
+/**
+ * Cache-busting version for a logo URL. Upload keys are already unique per
+ * upload, but a replaced logo can reuse a URL (public base / CDN), so reads
+ * append a deterministic version derived from the key (or URL) identity.
+ * Signed URLs and data URLs are returned untouched.
+ */
+export function versionedLogoUrl(
+  rawUrl: string | null | undefined,
+  logoKey?: string | null,
+  versionSeed?: string | null
+): string {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+  if (/[?&](?:X-Amz-Signature|Signature)=/.test(trimmed)) return trimmed;
+  const seed = (versionSeed || logoKey || deriveLogoKeyFromUrl(trimmed) || '').trim();
+  if (!seed) return trimmed;
+  let hash = 5381;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = ((hash << 5) + hash + seed.charCodeAt(i)) >>> 0;
+  }
+  const version = hash.toString(16).padStart(8, '0');
+  if (/[?&]v=/.test(trimmed)) {
+    return trimmed.replace(/([?&]v=)[^&#]*/, `$1${version}`);
+  }
+  return `${trimmed}${trimmed.includes('?') ? '&' : '?'}v=${version}`;
+}
+
+/** Real metadata for an existing asset URL; never fabricates size/type. */
+export function assetMetadataFromUrl(rawUrl: string | null | undefined): {
+  key: string;
+  name: string;
+  contentType: string;
+  size?: number;
+} {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (trimmed.startsWith('data:')) {
+    const match = trimmed.match(/^data:([^;,]+)/i);
+    const contentType = normalizeClaimedMime(match?.[1]) || 'image/png';
+    const base64 = trimmed.split(',')[1] ?? '';
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+    return {
+      key: '',
+      name: `logo.${extensionForMime(contentType)}`,
+      contentType,
+      size: Math.max(0, Math.floor((base64.length * 3) / 4) - padding),
+    };
+  }
+  let pathname = trimmed;
+  try {
+    pathname = new URL(trimmed, 'https://placeholder.invalid').pathname;
+  } catch {
+    pathname = trimmed.split(/[?#]/)[0];
+  }
+  const segments = pathname.split('/').filter(Boolean);
+  const name = segments[segments.length - 1] || 'image';
+  const key = segments.length >= 3 ? segments.slice(-3).join('/') : '';
+  return {
+    key: /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(key) ? key : '',
+    name,
+    contentType: mimeForExtension(name) ?? 'application/octet-stream',
+  };
+}

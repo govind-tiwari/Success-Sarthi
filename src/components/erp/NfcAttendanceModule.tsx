@@ -204,14 +204,20 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   const [editingEvent, setEditingEvent] = useState<AttendanceEvent | null>(null);
   const [showAllQuickTap, setShowAllQuickTap] = useState(false);
 
+  // Selections must follow the authoritative lists: a deleted reader or
+  // student must not keep receiving taps/corrections after a snapshot.
   useEffect(() => {
-    if (!selectedReaderId && readers.length > 0) {
+    if (readers.length === 0) {
+      if (selectedReaderId) setSelectedReaderId('');
+    } else if (!readers.some((r) => r.id === selectedReaderId)) {
       setSelectedReaderId(readers.find((r) => r.approved)?.id || readers[0].id);
     }
   }, [readers, selectedReaderId]);
 
   useEffect(() => {
-    if (!manualStudentId && students.length > 0) {
+    if (students.length === 0) {
+      if (manualStudentId) setManualStudentId('');
+    } else if (!students.some((s) => s.id === manualStudentId)) {
       setManualStudentId(students[0].id);
     }
   }, [students, manualStudentId]);
@@ -318,6 +324,31 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     setRdrGate('');
     setRdrKind('nfc-reader');
   };
+
+  // Close/reset edit forms for records another session deleted, and drop
+  // pending delete confirmations for records that are already gone.
+  useEffect(() => {
+    if (editingEvent && !events.some((evt) => evt.id === editingEvent.id)) {
+      setEditingEvent(null);
+      setReaderStatusMsg('That attendance event was removed in another session, so the edit dialog was closed.');
+    }
+    if (editingReaderId && !readers.some((r) => r.id === editingReaderId)) {
+      resetReaderForm();
+      setReaderStatusMsg('That reader was removed in another session, so the edit form was reset.');
+    }
+    if (confirmDeleteKey) {
+      const [entity, id] = confirmDeleteKey.split(/:(.+)/);
+      const exists =
+        entity === 'rdr'
+          ? readers.some((r) => r.id === id)
+          : entity === 'att'
+            ? events.some((evt) => evt.id === id)
+            : true;
+      if (!exists) setConfirmDeleteKey(null);
+    }
+    // resetReaderForm only clears local form state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [events, readers, editingEvent, editingReaderId, confirmDeleteKey]);
 
   const handleSaveReader = async (e: React.FormEvent) => {
     e.preventDefault();

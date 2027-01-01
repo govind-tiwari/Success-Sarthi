@@ -359,17 +359,46 @@ test('presign API: 5 MB exact message, mandatory sniffing, dimension agreement, 
   });
   assert.equal(missingDimensions.status, 400);
 
-  const valid = await post({
-    fileName: 'photo.jpg',
-    contentType: 'image/png',
-    fileSize: 1024,
-    magicHeaderHex: pngHeader,
-    width: 800,
-    height: 600,
-  });
-  assert.equal(valid.status, 200);
-  const validBody = await valid.json();
-  assert.ok(String(validBody.key).endsWith('.png'), `key extension must follow sniffed type: ${validBody.key}`);
+  // Without storage configured the presign must fail loudly (503), never
+  // report a prototype-local success that clients persist as empty URL.
+  const savedEnv = { ...process.env };
+  delete process.env.R2_ACCOUNT_ID;
+  delete process.env.R2_ACCESS_KEY_ID;
+  delete process.env.R2_SECRET_ACCESS_KEY;
+  delete process.env.AWS_S3_BUCKET;
+  try {
+    const unavailable = await post({
+      fileName: 'photo.jpg',
+      contentType: 'image/png',
+      fileSize: 1024,
+      magicHeaderHex: pngHeader,
+      width: 800,
+      height: 600,
+    });
+    assert.equal(unavailable.status, 503);
+
+    process.env.R2_ACCOUNT_ID = 'test-account';
+    process.env.R2_ACCESS_KEY_ID = 'test-key';
+    process.env.R2_SECRET_ACCESS_KEY = 'test-secret';
+    const valid = await post({
+      fileName: 'photo.jpg',
+      contentType: 'image/png',
+      fileSize: 1024,
+      magicHeaderHex: pngHeader,
+      width: 800,
+      height: 600,
+    });
+    assert.equal(valid.status, 200);
+    const validBody = await valid.json();
+    assert.ok(String(validBody.key).endsWith('.png'), `key extension must follow sniffed type: ${validBody.key}`);
+    assert.equal(validBody.contentType, 'image/png');
+    assert.ok(validBody.downloadUrl, 'presigned GET for preview/edit');
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, savedEnv);
+  }
 });
 
 test('web + Android parity: exact message, formats, dedupe, queue, conversion wired', () => {
@@ -381,7 +410,7 @@ test('web + Android parity: exact message, formats, dedupe, queue, conversion wi
   assert.ok(uploader.includes('seenHashes'), 'batch dedupe must not rely on async state');
   assert.ok(uploader.includes('previewUrl'), 'upload tasks show previews');
   assert.ok(uploader.includes('convertImageFileToStoredFormat'));
-  assert.ok(uploader.includes('image/heic') && uploader.includes('image/bmp') && uploader.includes('image/gif'));
+  assert.ok(uploader.includes('acceptForFolder') && uploader.includes('filterAcceptForFolder'), 'explicit per-folder accept');
 
   const policy = read('android/app/src/main/java/com/successsarthi/app/data/ImageUploadPolicy.kt');
   assert.ok(policy.includes('const val IMAGE_TOO_LARGE_MESSAGE: String = "Image size must not exceed 5 MB."'));

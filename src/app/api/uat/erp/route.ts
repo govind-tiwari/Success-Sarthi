@@ -15,7 +15,12 @@ import {
   normalizeSchoolPhones,
   resolvePublicContentItems,
   sanitizePersistedMediaUrl,
+  withResolvedSchoolLogo,
 } from '@/lib/server/publicMedia';
+import {
+  isValidLogoKey,
+  validateSchoolLogoUrl,
+} from '@/lib/storage/imageUpload';
 import { ensureStudentCredentialInSupabase } from '@/lib/server/studentAuth';
 import {
   notifyAdmissionSubmitted,
@@ -91,7 +96,9 @@ function stripPrivateSettings(settings: SchoolSettings): Record<string, unknown>
     schoolPhone: normalizeSchoolPhones(settings.schoolPhones, settings.schoolPhone)[0] ?? '',
     schoolPhones: normalizeSchoolPhones(settings.schoolPhones, settings.schoolPhone),
     schoolEmail: settings.schoolEmail,
-    schoolLogoUrl: settings.schoolLogoUrl,
+    schoolLogoUrl: settings.schoolLogoUrl ?? '',
+    schoolLogoKey: settings.schoolLogoKey ?? '',
+    settingsRevision: settings.settingsRevision ?? '',
     showTopperBanner: settings.showTopperBanner,
     featuredTopperStudentId: settings.featuredTopperStudentId,
     libraryCountDisplay: settings.libraryCountDisplay,
@@ -365,7 +372,8 @@ async function publishWebsiteSnapshot(params: {
 function mapSettingsRow(
   schoolId: string,
   data: Record<string, unknown> | null,
-  brandingData?: Partial<SchoolSettings> | null
+  brandingData?: Partial<SchoolSettings> | null,
+  brandingUpdatedAt?: string | null
 ): SchoolSettings {
   const base: SchoolSettings = !data
     ? { ...INITIAL_SETTINGS, schoolId }
@@ -391,7 +399,13 @@ function mapSettingsRow(
     schoolPhone: normalizeSchoolPhones(brandingData?.schoolPhones, brandingData?.schoolPhone ?? base.schoolPhone)[0] ?? '',
     schoolPhones: normalizeSchoolPhones(brandingData?.schoolPhones, brandingData?.schoolPhone ?? base.schoolPhone),
     schoolEmail: brandingData?.schoolEmail ?? base.schoolEmail,
-    schoolLogoUrl: brandingData?.schoolLogoUrl ?? base.schoolLogoUrl,
+    schoolLogoUrl: brandingData?.schoolLogoUrl ?? '',
+    schoolLogoKey: brandingData?.schoolLogoKey ?? '',
+    schoolLogoContentType: brandingData?.schoolLogoContentType,
+    schoolLogoSize: brandingData?.schoolLogoSize,
+    schoolLogoWidth: brandingData?.schoolLogoWidth,
+    schoolLogoHeight: brandingData?.schoolLogoHeight,
+    settingsRevision: brandingUpdatedAt ?? '',
     showTopperBanner: brandingData?.showTopperBanner ?? true,
     featuredTopperStudentId: brandingData?.featuredTopperStudentId ?? '',
     libraryCountDisplay: brandingData?.libraryCountDisplay ?? '',
@@ -407,6 +421,28 @@ function mapSettingsRow(
   };
 }
 
+function etagForPayload(payload: unknown): string {
+  return `"${crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex')}"`;
+}
+
+/**
+ * Public/settings payloads must revalidate on every read: the previous
+ * s-maxage=30 + stale-while-revalidate=120 let a CDN serve a stale logo
+ * for up to ~150s after a save. ETag makes the revalidation cheap (304).
+ */
+function revalidatingJson(request: Request, payload: unknown, extraHeaders: Record<string, string> = {}) {
+  const etag = etagForPayload(payload);
+  const headers = {
+    ETag: etag,
+    'Cache-Control': 'public, no-cache, must-revalidate',
+    ...extraHeaders,
+  };
+  if (request.headers.get('if-none-match') === etag) {
+    return new NextResponse(null, { status: 304, headers });
+  }
+  return NextResponse.json(payload, { headers });
+}
+
 export async function GET(request: Request) {
   const tStart = Date.now();
   const { supabase, errorResponse } = getServerSupabaseForUat();
@@ -415,6 +451,59 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const schoolId = String(searchParams.get('schoolId') || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
   const collection = searchParams.get('collection');
+
+  if (collection === 'version') {
+    // Cheap version probe for short polling (see src/lib/sync/realtime.ts).
+    // Reveals only update timestamps/counts, never record contents, so it
+    // is safe for public/student/staff alike. Any table that does not
+    // exist yet in an environment simply contributes an empty component.
+    const probe = async (table: string) => {
+      try {
+        const [{ data: latest }, { count }] = await Promise.all([
+          supabase
+            .from(table)
+            .select('updated_at')
+            .eq('school_id', schoolId)
+            .order('updated_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from(table)
+            .select('school_id', { count: 'exact', head: true })
+            .eq('school_id', schoolId),
+        ]);
+        return {
+          updatedAt: (latest as { updated_at?: string } | null)?.updated_at ?? null,
+          count: count ?? 0,
+        };
+      } catch {
+        return { updatedAt: null, count: 0 };
+      }
+    };
+    const [erp, content, settingsProbe, fees, submissions] = await Promise.all([
+      probe('erp_records'),
+      probe('school_content'),
+      probe('school_settings'),
+      probe('fee_invoices'),
+      probe('fee_payment_submissions'),
+    ]);
+    const components = { erp, content, settings: settingsProbe, fees, submissions };
+    const version = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ schoolId, ...components }))
+      .digest('hex');
+    return NextResponse.json(
+      {
+        version,
+        erpUpdatedAt: erp.updatedAt,
+        contentUpdatedAt: content.updatedAt,
+        settingsUpdatedAt: settingsProbe.updatedAt,
+        feesUpdatedAt:
+          [fees.updatedAt, submissions.updatedAt].filter(Boolean).sort().pop() ?? null,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
 
   if (collection === 'content') {
     const { data, error } = await supabase
@@ -441,10 +530,7 @@ export async function GET(request: Request) {
       updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
     }));
     const items = await resolvePublicContentItems(rawItems);
-    return NextResponse.json(
-      { items },
-      { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
-    );
+    return revalidatingJson(request, { items });
   }
 
   if (collection === 'settings' || collection === 'public_overview') {
@@ -453,17 +539,20 @@ export async function GET(request: Request) {
         supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
         supabase
           .from('erp_records')
-          .select('data')
+          .select('data, updated_at')
           .eq('school_id', schoolId)
           .eq('collection', 'settings')
           .eq('id', 'branding')
           .maybeSingle(),
       ]);
 
-      const settings = mapSettingsRow(
-        schoolId,
-        settingsRow as Record<string, unknown> | null,
-        brandingRow?.data as Partial<SchoolSettings> | null
+      const settings = await withResolvedSchoolLogo(
+        mapSettingsRow(
+          schoolId,
+          settingsRow as Record<string, unknown> | null,
+          brandingRow?.data as Partial<SchoolSettings> | null,
+          (brandingRow as { updated_at?: string } | null)?.updated_at ?? null
+        )
       );
 
       const verified = await verifyFirebaseBearerToken(request);
@@ -474,16 +563,12 @@ export async function GET(request: Request) {
         normalizeRole(authorized?.role) !== null &&
         normalizeRole(authorized?.role) !== 'parent';
       if (isApprovedStaff) {
-        return NextResponse.json({ settings });
+        return NextResponse.json(
+          { settings },
+          { headers: { 'Cache-Control': 'private, no-store' } }
+        );
       }
-      return NextResponse.json(
-        { settings: stripPrivateSettings(settings) },
-        {
-          headers: {
-            'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
-          },
-        }
-      );
+      return revalidatingJson(request, { settings: stripPrivateSettings(settings) });
     }
 
     const [
@@ -497,7 +582,7 @@ export async function GET(request: Request) {
       supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
       supabase
         .from('erp_records')
-        .select('data')
+        .select('data, updated_at')
         .eq('school_id', schoolId)
         .eq('collection', 'settings')
         .eq('id', 'branding')
@@ -529,10 +614,13 @@ export async function GET(request: Request) {
         .limit(30),
     ]);
 
-    const settings = mapSettingsRow(
-      schoolId,
-      settingsRow as Record<string, unknown> | null,
-      brandingRow?.data as Partial<SchoolSettings> | null
+    const settings = await withResolvedSchoolLogo(
+      mapSettingsRow(
+        schoolId,
+        settingsRow as Record<string, unknown> | null,
+        brandingRow?.data as Partial<SchoolSettings> | null,
+        (brandingRow as { updated_at?: string } | null)?.updated_at ?? null
+      )
     );
     const items = (contentRows ?? []).map((row) => ({
       id: String(row.id),
@@ -596,7 +684,8 @@ export async function GET(request: Request) {
       byClass: rawToppers.byClass.map((t) => maskTopperForPublic(t)),
     };
     const publicSettings = stripPrivateSettings(settings);
-    return NextResponse.json(
+    return revalidatingJson(
+      request,
       {
         settings: publicSettings,
         items: publicItems,
@@ -607,12 +696,7 @@ export async function GET(request: Request) {
         studentCount: rawStudents.length,
         classCount: rawClasses.length,
       },
-      {
-        headers: {
-          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
-          'Server-Timing': `total;dur=${Date.now() - tStart}`,
-        },
-      }
+      { 'Server-Timing': `total;dur=${Date.now() - tStart}` }
     );
   }
 
@@ -622,17 +706,20 @@ export async function GET(request: Request) {
     supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
     supabase
       .from('erp_records')
-      .select('data')
+      .select('data, updated_at')
       .eq('school_id', schoolId)
       .eq('collection', 'settings')
       .eq('id', 'branding')
       .maybeSingle(),
   ]);
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
-  const settings = mapSettingsRow(
-    schoolId,
-    settingsRow as Record<string, unknown> | null,
-    brandingRow?.data as Partial<SchoolSettings> | null
+  const settings = await withResolvedSchoolLogo(
+    mapSettingsRow(
+      schoolId,
+      settingsRow as Record<string, unknown> | null,
+      brandingRow?.data as Partial<SchoolSettings> | null,
+      (brandingRow as { updated_at?: string } | null)?.updated_at ?? null
+    )
   );
   const authorized = authCheck.user;
   const userRole = authorized.role;
@@ -731,7 +818,15 @@ export async function GET(request: Request) {
     schoolId,
     role: authorized.role,
     rows: (rows ?? []).map((r) => [r.collection, r.id, (r as Record<string, unknown>).updated_at ?? '']),
-    settings,
+    // Key/revision, not the resolved (possibly signed) logo URL, so ETag
+    // only changes when the logo/settings actually change.
+    settings: {
+      ...settings,
+      schoolLogoUrl: settings.schoolLogoKey || settings.schoolLogoUrl || '',
+    },
+    brandingUpdatedAt: (brandingRow as { updated_at?: string } | null)?.updated_at ?? null,
+    settingsUpdatedAt:
+      (settingsRow as Record<string, unknown> | null)?.updated_at ?? null,
   });
   const etag = `"${crypto.createHash('sha256').update(etagSource).digest('hex')}"`;
   if (request.headers.get('if-none-match') === etag) {
@@ -821,27 +916,30 @@ export async function PUT(request: Request) {
       );
     }
     const rawLogoUrl = String(s.schoolLogoUrl || '').trim();
-    if (rawLogoUrl) {
-      const isAllowedLogoUrl =
-        rawLogoUrl.startsWith('https://') ||
-        rawLogoUrl.startsWith('http://') ||
-        (rawLogoUrl.startsWith('/') && !rawLogoUrl.startsWith('//')) ||
-        /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(rawLogoUrl);
-      if (!isAllowedLogoUrl) {
-        return NextResponse.json(
-          {
-            error:
-              'Invalid schoolLogoUrl. Only http(s), relative paths, or base64 png/jpeg/webp images are allowed.',
-          },
-          { status: 400 }
-        );
-      }
+    const logoValidation = validateSchoolLogoUrl(rawLogoUrl);
+    if (logoValidation.ok === false) {
+      // Includes oversize inline logos: rejected, never truncated.
+      return NextResponse.json({ error: logoValidation.error }, { status: 400 });
     }
+    const rawLogoKey = String(s.schoolLogoKey || '').trim();
+    if (rawLogoKey && !isValidLogoKey(rawLogoKey, schoolId)) {
+      return NextResponse.json(
+        { error: 'Invalid schoolLogoKey. Expected "<schoolId>/logo/<file>".' },
+        { status: 400 }
+      );
+    }
+    // Key is authoritative; URL may legitimately be empty when storage has
+    // no public base URL. Only an explicit empty key + empty URL removes.
+    const nextLogoKey =
+      logoValidation.kind === 'inline'
+        ? ''
+        : rawLogoKey || logoValidation.logoKey || '';
+    const nextLogoUrl = logoValidation.kind === 'inline' ? rawLogoUrl : rawLogoUrl;
     const dbStart = Date.now();
     const [{ data: existingBrandingRow }, { data: existingSettingsRow }] = await Promise.all([
       supabase
         .from('erp_records')
-        .select('data')
+        .select('data, updated_at')
         .eq('school_id', schoolId)
         .eq('collection', 'settings')
         .eq('id', 'branding')
@@ -855,6 +953,35 @@ export async function PUT(request: Request) {
         .maybeSingle(),
     ]);
     const existingBranding = (existingBrandingRow?.data as Partial<SchoolSettings> | null) ?? {};
+    const existingRevision =
+      (existingBrandingRow as { updated_at?: string } | null)?.updated_at ?? null;
+    // Settings compare-and-swap: a client that based its edit on a known
+    // revision must not silently overwrite a newer save from web/app.
+    // Clients sending no revision keep legacy last-writer-wins.
+    if (
+      typeof s.settingsRevision === 'string' &&
+      s.settingsRevision &&
+      existingRevision &&
+      s.settingsRevision !== existingRevision
+    ) {
+      const authoritative = await withResolvedSchoolLogo(
+        mapSettingsRow(
+          schoolId,
+          existingSettingsRow as Record<string, unknown> | null,
+          existingBranding,
+          existingRevision
+        )
+      );
+      return NextResponse.json(
+        {
+          error:
+            'Settings were updated elsewhere first. Refresh to see the latest version, then re-apply your change.',
+          settings: authoritative,
+          settingsRevision: existingRevision,
+        },
+        { status: 409 }
+      );
+    }
 
     const nextWebsiteConfig =
       s.websiteConfig !== undefined
@@ -881,7 +1008,25 @@ export async function PUT(request: Request) {
       schoolPhone: normalizeSchoolPhones(s.schoolPhones, s.schoolPhone)[0] ?? '',
       schoolPhones: normalizeSchoolPhones(s.schoolPhones, s.schoolPhone),
       schoolEmail: String(s.schoolEmail || '').trim().slice(0, 120),
-      schoolLogoUrl: rawLogoUrl.slice(0, 40000),
+      schoolLogoUrl: nextLogoUrl,
+      schoolLogoKey: nextLogoKey,
+      ...(nextLogoKey || logoValidation.kind === 'inline'
+        ? {
+            schoolLogoContentType: String(s.schoolLogoContentType || '').slice(0, 80) || undefined,
+            schoolLogoSize:
+              typeof s.schoolLogoSize === 'number' && s.schoolLogoSize > 0
+                ? Math.floor(s.schoolLogoSize)
+                : undefined,
+            schoolLogoWidth:
+              typeof s.schoolLogoWidth === 'number' && s.schoolLogoWidth > 0
+                ? Math.floor(s.schoolLogoWidth)
+                : undefined,
+            schoolLogoHeight:
+              typeof s.schoolLogoHeight === 'number' && s.schoolLogoHeight > 0
+                ? Math.floor(s.schoolLogoHeight)
+                : undefined,
+          }
+        : {}),
       showTopperBanner: s.showTopperBanner !== false,
       featuredTopperStudentId: String(s.featuredTopperStudentId || '').trim().slice(0, 80),
       libraryCountDisplay: String(s.libraryCountDisplay || '').trim().slice(0, 32),
@@ -938,6 +1083,7 @@ export async function PUT(request: Request) {
           schoolPhones: 'phone',
           schoolEmail: 'email',
           schoolLogoUrl: 'logo',
+          schoolLogoKey: 'logo',
           showTopperBanner: 'topper banner',
           featuredTopperStudentId: 'featured topper',
           libraryCountDisplay: 'library count',
@@ -952,6 +1098,7 @@ export async function PUT(request: Request) {
       ),
     ];
 
+    const savedRevision = new Date().toISOString();
     const [{ error }, { error: brandingError }] = await Promise.all([
       supabase.from('school_settings').upsert({
         school_id: schoolId,
@@ -972,7 +1119,7 @@ export async function PUT(request: Request) {
           collection: 'settings',
           id: 'branding',
           data: brandingPayload,
-          updated_at: new Date().toISOString(),
+          updated_at: savedRevision,
         },
         { onConflict: 'school_id,collection,id' }
       ),
@@ -994,10 +1141,18 @@ export async function PUT(request: Request) {
       }).catch(() => {});
     });
 
+    const authoritativeSettings = await withResolvedSchoolLogo({
+      ...s,
+      schoolId,
+      schoolLogoUrl: nextLogoUrl,
+      schoolLogoKey: nextLogoKey,
+      settingsRevision: savedRevision,
+    } as SchoolSettings);
     return NextResponse.json(
-      { ok: true },
+      { ok: true, settings: authoritativeSettings, settingsRevision: savedRevision },
       {
         headers: {
+          'Cache-Control': 'private, no-store',
           'Server-Timing': `db;dur=${Date.now() - dbStart}, total;dur=${Date.now() - tStart}`,
         },
       }
@@ -1561,6 +1716,7 @@ export async function POST(request: Request) {
         version: nextVersion,
         websiteConfig: result.publishedConfig,
         websiteHistory: result.nextHistory,
+        settingsRevision: result.publishedConfig.updatedAt,
       });
     }
 
@@ -1608,6 +1764,7 @@ export async function POST(request: Request) {
       restoredFromVersion: targetVersion,
       websiteConfig: result.publishedConfig,
       websiteHistory: result.nextHistory,
+      settingsRevision: result.publishedConfig.updatedAt,
     });
   }
 

@@ -68,7 +68,10 @@ export interface BackendAdapter {
     enquiry: Omit<AdmissionRecord, 'id' | 'schoolId' | 'status' | 'createdAt'>,
     requestedProvider?: DbProviderId
   ): Promise<SaveAdmissionResult>;
-  persistSchoolSettings(settings: SchoolSettings): Promise<void>;
+  /** Returns authoritative settings after save when the backend can
+   * refetch them; callers must prefer this over their optimistic copy. */
+  persistSchoolSettings(settings: SchoolSettings): Promise<SchoolSettings | void>;
+  invalidateSnapshotCache?(): void;
   appendAuditLog(entry: AuditLogInput): Promise<void>;
 
   // Unified Auth Profile & Activity sync (mirrors Firebase / Supabase / Cognito to active DB)

@@ -267,8 +267,22 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
 
   // Inspection & role edit modal state
-  const [inspectedUser, setInspectedUser] = useState<SuperAdminUserItem | null>(null);
-  const [inspectedStudent, setInspectedStudent] = useState<SuperAdminStudentItem | null>(null);
+  // Derive inspected records from the refreshed lists by id+school so a
+  // profile dialog never shows (or edits) a stale copy after a refresh.
+  const [inspectedUserKey, setInspectedUserKey] = useState<{ id: string; schoolId: string } | null>(null);
+  const [inspectedStudentKey, setInspectedStudentKey] = useState<{ id: string; schoolId: string } | null>(null);
+  const inspectedUser = useMemo(
+    () => users.find((u) => u.id === inspectedUserKey?.id && u.schoolId === inspectedUserKey?.schoolId) ?? null,
+    [users, inspectedUserKey],
+  );
+  const inspectedStudent = useMemo(
+    () => students.find((s) => s.id === inspectedStudentKey?.id && s.schoolId === inspectedStudentKey?.schoolId) ?? null,
+    [students, inspectedStudentKey],
+  );
+  const setInspectedUser = (u: SuperAdminUserItem | null) =>
+    setInspectedUserKey(u ? { id: u.id, schoolId: u.schoolId } : null);
+  const setInspectedStudent = (s: SuperAdminStudentItem | null) =>
+    setInspectedStudentKey(s ? { id: s.id, schoolId: s.schoolId } : null);
   const [editRole, setEditRole] = useState<AssignableRole>('staff');
   const [editStatus, setEditStatus] = useState<ApprovalStatus>('approved');
   const [editReason, setEditReason] = useState('');

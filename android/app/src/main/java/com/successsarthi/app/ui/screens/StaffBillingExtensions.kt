@@ -1170,6 +1170,7 @@ fun AdminQrAndMonthlyRunTab(
                 UnifiedFileUploaderBar(
                     label = "Payment QR Image",
                     folder = "payment-qr",
+                    enabled = canWrite,
                     allowDocuments = false,
                     allowCrop = false,
                     currentUrl = qrUrl.takeIf { it.isNotBlank() },

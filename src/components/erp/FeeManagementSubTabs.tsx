@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
@@ -58,6 +58,13 @@ import type {
   StudentRecord,
 } from '../../types/erp';
 import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { useVersionSyncRefresh } from '../../lib/sync/useVersionSync';
+import {
+  mergeAuthoritativeRecord,
+  reconcileEditingDraft,
+  resolveSelectionId,
+  snapshotJsonEqual,
+} from '../../lib/snapshotMerge';
 
 export type FeeSubTabKey =
   | 'counter'
@@ -438,6 +445,9 @@ const StudentBillingOverviewTab: React.FC<{
   const [remindChannelEmail, setRemindChannelEmail] = useState(true);
   const [remindChannelPortal, setRemindChannelPortal] = useState(true);
   const [sendingReminder, setSendingReminder] = useState(false);
+  const [overviewDialogStaleNotice, setOverviewDialogStaleNotice] = useState<string | null>(null);
+  const editJoinBaseRef = useRef<string | null>(null);
+  const remindBaseRef = useRef<string | null>(null);
   const [remindError, setRemindError] = useState<string | null>(null);
   const [remindResult, setRemindResult] = useState<ReminderDeliverySummary | null>(null);
 
@@ -458,28 +468,72 @@ const StudentBillingOverviewTab: React.FC<{
     [students, selectedStudentId]
   );
 
-  const loadOverview = useCallback(async (studentId: string) => {
-    if (!studentId) return;
-    setLoading(true);
+  const overviewRequestRef = useRef(0);
+  const loadOverview = useCallback(
+    async (studentId: string, opts?: { silent?: boolean }) => {
+      if (!studentId) return;
+      const requestSeq = ++overviewRequestRef.current;
+      // Background (version-sync) refreshes must not blank the overview
+      // to a spinner or drop the last good data on a transient failure.
+      if (!opts?.silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await feeApiFetch<StudentOverviewResponse>(
+          `/api/fees/admin/students/${encodeURIComponent(studentId)}?schoolId=${encodeURIComponent(schoolId)}`
+        );
+        if (overviewRequestRef.current !== requestSeq) return;
+        setData(res);
+        setError(null);
+      } catch (err) {
+        if (overviewRequestRef.current !== requestSeq) return;
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load student billing overview.');
+          setData(null);
+        }
+      } finally {
+        if (overviewRequestRef.current === requestSeq && !opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [schoolId]
+  );
+
+  // Selection hydrate/deleted guard: the initial state is captured before
+  // the student list hydrates, and a selected student can be removed in
+  // another session. Fall back to the first student (or clear) and close
+  // dialogs that were acting on the vanished student.
+  useEffect(() => {
+    const resolved = resolveSelectionId(
+      selectedStudentId,
+      students.map((student) => student.id)
+    );
+    if (resolved === selectedStudentId) return;
+    const wasDeleted = Boolean(selectedStudentId) && students.length > 0;
+    setSelectedStudentId(resolved);
+    setData(null);
     setError(null);
-    try {
-      const res = await feeApiFetch<StudentOverviewResponse>(
-        `/api/fees/admin/students/${encodeURIComponent(studentId)}?schoolId=${encodeURIComponent(schoolId)}`
-      );
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load student billing overview.');
-      setData(null);
-    } finally {
-      setLoading(false);
+    setActiveReceipt(null);
+    setEditJoinOpen(false);
+    setRemindOpen(false);
+    if (wasDeleted) {
+      setFeedback({
+        tone: 'err',
+        text: 'The selected student was removed in another session, so the overview moved to another student.',
+      });
     }
-  }, [schoolId]);
+  }, [students, selectedStudentId]);
 
   useEffect(() => {
     if (selectedStudentId) {
       void loadOverview(selectedStudentId);
     }
   }, [selectedStudentId, loadOverview]);
+  useVersionSyncRefresh(schoolId, () => {
+    if (selectedStudentId) void loadOverview(selectedStudentId, { silent: true });
+  });
 
   const submissions = useMemo(
     () => (data?.submissions || []).map((s) => normalizeSubmission(s)),
@@ -599,6 +653,24 @@ const StudentBillingOverviewTab: React.FC<{
     }
   };
 
+  // The receipt dialog is a read-only copy: refresh it from the
+  // authoritative list after a sync, and close it if the receipt is gone
+  // (voided/removed elsewhere) instead of printing a stale copy.
+  useEffect(() => {
+    if (!activeReceipt || loadingReceipt || !data) return;
+    const authoritative = receipts.find((r) => r.id === activeReceipt.id);
+    if (!authoritative) {
+      setActiveReceipt(null);
+      setFeedback({
+        tone: 'err',
+        text: 'That receipt is no longer available, so the receipt dialog was closed.',
+      });
+    } else if (!snapshotJsonEqual(authoritative, activeReceipt)) {
+      setActiveReceipt(authoritative);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receipts, activeReceipt, loadingReceipt, data]);
+
   const studentAdmissionType: 'new' | 'old' =
     data?.student?.admissionType || selectedStudent?.admissionType || 'new';
   const studentJoiningDate =
@@ -650,6 +722,14 @@ const StudentBillingOverviewTab: React.FC<{
   const hasValidGuardianEmail = REMIND_EMAIL_RE.test(studentGuardianEmail);
 
   const openEditJoiningModal = () => {
+    editJoinBaseRef.current = JSON.stringify({
+      studentId: selectedStudentId,
+      admissionType: studentAdmissionType,
+      joiningDate: studentJoiningDate,
+      pendingFromMonth: studentPendingFromMonth,
+      monthlyFeePaise: data?.enrollment?.monthlyFeePaise ?? 0,
+    });
+    setOverviewDialogStaleNotice(null);
     setEjAdmissionType(studentAdmissionType);
     setEjJoiningDate(studentJoiningDate || todayIsoDate());
     setEjPendingFromMonth(studentPendingFromMonth || currentYearMonth());
@@ -664,6 +744,14 @@ const StudentBillingOverviewTab: React.FC<{
   const handleSaveJoiningDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudentId || ejSaving) return;
+    if (!students.some((student) => student.id === selectedStudentId)) {
+      setEditJoinOpen(false);
+      setFeedback({
+        tone: 'err',
+        text: 'This student was removed in another session, so the changes were not saved.',
+      });
+      return;
+    }
     setEjError(null);
 
     const parsedMonthly = Number(ejMonthlyFeeRupees);
@@ -735,6 +823,13 @@ const StudentBillingOverviewTab: React.FC<{
   };
 
   const openReminderModal = () => {
+    remindBaseRef.current = JSON.stringify({
+      studentId: selectedStudentId,
+      phones: studentPhones,
+      email: studentGuardianEmail,
+      outstandingPaise: summary.outstandingPaise,
+    });
+    setOverviewDialogStaleNotice(null);
     setRemindAvailablePhones(studentPhones);
     setRemindSelectedPhones(studentPhones);
     setRemindExtraPhone('');
@@ -767,9 +862,50 @@ const StudentBillingOverviewTab: React.FC<{
     setRemindExtraPhone('');
   };
 
+  // If the underlying student/billing data changes while a dialog is open,
+  // keep the user's edits but say so; never silently re-seed the form.
+  useEffect(() => {
+    if (editJoinOpen && editJoinBaseRef.current) {
+      const current = JSON.stringify({
+        studentId: selectedStudentId,
+        admissionType: studentAdmissionType,
+        joiningDate: studentJoiningDate,
+        pendingFromMonth: studentPendingFromMonth,
+        monthlyFeePaise: data?.enrollment?.monthlyFeePaise ?? 0,
+      });
+      if (current !== editJoinBaseRef.current) {
+        setOverviewDialogStaleNotice(
+          'This student\'s billing details were updated in another session. Your edits here are kept; saving will overwrite that update.'
+        );
+      }
+    }
+    if (remindOpen && remindBaseRef.current && !remindResult) {
+      const current = JSON.stringify({
+        studentId: selectedStudentId,
+        phones: studentPhones,
+        email: studentGuardianEmail,
+        outstandingPaise: summary.outstandingPaise,
+      });
+      if (current !== remindBaseRef.current) {
+        setOverviewDialogStaleNotice(
+          'This student\'s contact or balance details were updated in another session. Review the recipients and message before sending.'
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, students, editJoinOpen, remindOpen]);
+
   const handleSendReminder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudentId || sendingReminder) return;
+    if (!students.some((student) => student.id === selectedStudentId)) {
+      setRemindOpen(false);
+      setFeedback({
+        tone: 'err',
+        text: 'This student was removed in another session, so no reminder was sent.',
+      });
+      return;
+    }
     setRemindError(null);
 
     const effectivePhones = dedupeRemindPhones(remindSelectedPhones);
@@ -1358,6 +1494,9 @@ const StudentBillingOverviewTab: React.FC<{
         maxWidthClass="max-w-lg"
       >
         <form onSubmit={(e) => void handleSaveJoiningDetails(e)} className="space-y-4 text-xs">
+          {overviewDialogStaleNotice && (
+            <FeedbackAlert feedback={{ tone: 'info', text: overviewDialogStaleNotice }} />
+          )}
           <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
             Student: <strong className="text-[#0F2942]">{studentDisplayName}</strong> ({studentClassLabel}).
             Paid invoices are never modified. Balance adjustments are appended as immutable ledger entries.
@@ -1568,6 +1707,9 @@ const StudentBillingOverviewTab: React.FC<{
           </div>
         ) : (
           <form onSubmit={(e) => void handleSendReminder(e)} className="space-y-4 text-xs">
+            {overviewDialogStaleNotice && (
+              <FeedbackAlert feedback={{ tone: 'info', text: overviewDialogStaleNotice }} />
+            )}
             <p className="text-slate-600">
               Send a custom SMS, Email, and/or Portal payment reminder for <strong>{studentDisplayName}</strong>.
             </p>
@@ -1783,29 +1925,97 @@ const PendingVerificationsTab: React.FC<{
     return map;
   }, [students]);
 
-  const loadSubmissions = useCallback(async (status: FeePaymentSubmissionStatus) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await feeApiFetch<{ submissions?: Record<string, unknown>[] }>(
-        `/api/fees/admin/submissions?schoolId=${encodeURIComponent(schoolId)}&status=${encodeURIComponent(status)}`
-      );
-      const list = (res.submissions || []).map((r) => normalizeSubmission(r));
-      setSubmissions(list);
-      if (status === 'pending_verification') {
-        onPendingCountChange?.(list.length);
+  const submissionsRequestRef = useRef(0);
+  const [submissionDialogStaleNotice, setSubmissionDialogStaleNotice] = useState<string | null>(null);
+  const [previewSubmissionId, setPreviewSubmissionId] = useState<string | null>(null);
+  const loadSubmissions = useCallback(
+    async (status: FeePaymentSubmissionStatus, opts?: { silent?: boolean }) => {
+      const requestSeq = ++submissionsRequestRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+        setError(null);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load payment submissions.');
-      setSubmissions([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [schoolId, onPendingCountChange]);
+      try {
+        const res = await feeApiFetch<{ submissions?: Record<string, unknown>[] }>(
+          `/api/fees/admin/submissions?schoolId=${encodeURIComponent(schoolId)}&status=${encodeURIComponent(status)}`
+        );
+        if (submissionsRequestRef.current !== requestSeq) return;
+        const list = (res.submissions || []).map((r) => normalizeSubmission(r));
+        setSubmissions(list);
+        setError(null);
+        if (status === 'pending_verification') {
+          onPendingCountChange?.(list.length);
+        }
+      } catch (err) {
+        if (submissionsRequestRef.current !== requestSeq) return;
+        // A failed background refresh keeps the last good list (and any
+        // open dialog) instead of looking like everything was deleted.
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load payment submissions.');
+          setSubmissions([]);
+        }
+      } finally {
+        if (submissionsRequestRef.current === requestSeq && !opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [schoolId, onPendingCountChange]
+  );
 
   useEffect(() => {
     void loadSubmissions(statusFilter);
   }, [statusFilter, loadSubmissions]);
+  // Student payment-proof submissions appear without manual refresh.
+  useVersionSyncRefresh(
+    schoolId,
+    () => void loadSubmissions(statusFilter, { silent: true })
+  );
+
+  // Dialog guards: a submission another session already verified/rejected
+  // leaves the pending list, so its verify/reject/proof dialog must close
+  // instead of acting on a stale copy. A changed-but-still-pending record
+  // refreshes the dialog copy and flags it; typed amounts/reasons stay.
+  useEffect(() => {
+    if (loading) return;
+    const reconcileTarget = (
+      target: FeePaymentSubmission | null,
+      setTarget: (next: FeePaymentSubmission | null) => void,
+      label: string,
+      onRefresh?: (authoritative: FeePaymentSubmission, previous: FeePaymentSubmission) => void
+    ) => {
+      if (!target) return;
+      const authoritative = submissions.find((sub) => sub.id === target.id);
+      if (!authoritative || authoritative.status !== 'pending_verification') {
+        setTarget(null);
+        setSubmissionDialogStaleNotice(null);
+        setFeedback({
+          tone: 'err',
+          text: `This submission was already handled in another session, so the ${label} dialog was closed.`,
+        });
+      } else if (!snapshotJsonEqual(authoritative, target)) {
+        onRefresh?.(authoritative, target);
+        setTarget(authoritative);
+        setSubmissionDialogStaleNotice(
+          'This submission was updated in another session. The details above are current; check them before confirming.'
+        );
+      }
+    };
+    reconcileTarget(verifyTarget, setVerifyTarget, 'verify', (authoritative, previous) => {
+      // Re-seed the amount only if the user has not typed over it.
+      setVerifyAmountRupees((current) =>
+        current === String(paiseToRupees(previous.submittedAmountPaise))
+          ? String(paiseToRupees(authoritative.submittedAmountPaise))
+          : current
+      );
+    });
+    reconcileTarget(rejectTarget, setRejectTarget, 'reject');
+    if (previewSubmissionId && !submissions.some((sub) => sub.id === previewSubmissionId)) {
+      setPreviewSubmissionId(null);
+      setPreviewUrl(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [submissions, loading]);
 
   const handlePreviewProof = async (sub: FeePaymentSubmission) => {
     setLoadingProofId(sub.id);
@@ -1821,6 +2031,7 @@ const PendingVerificationsTab: React.FC<{
       }
       const stu = studentById.get(sub.studentId);
       setPreviewTitle(`Payment Proof · ${sub.studentName || stu?.name || sub.studentId}`);
+      setPreviewSubmissionId(sub.id);
       setPreviewUrl(url);
     } catch (err) {
       setFeedback({
@@ -1833,6 +2044,7 @@ const PendingVerificationsTab: React.FC<{
   };
 
   const openVerifyModal = (sub: FeePaymentSubmission) => {
+    setSubmissionDialogStaleNotice(null);
     setVerifyTarget(sub);
     setVerifyAmountRupees(String(paiseToRupees(sub.submittedAmountPaise)));
   };
@@ -1840,6 +2052,18 @@ const PendingVerificationsTab: React.FC<{
   const handleVerifyConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!verifyTarget || verifying) return;
+    if (
+      !submissions.some(
+        (sub) => sub.id === verifyTarget.id && sub.status === 'pending_verification'
+      )
+    ) {
+      setVerifyTarget(null);
+      setFeedback({
+        tone: 'err',
+        text: 'This submission was already handled in another session, so it was not verified again.',
+      });
+      return;
+    }
     const rupeesNum = Number(verifyAmountRupees);
     if (!Number.isFinite(rupeesNum) || rupeesNum < 0) {
       setFeedback({ tone: 'err', text: 'Enter a valid non-negative rupee amount.' });
@@ -1882,6 +2106,18 @@ const PendingVerificationsTab: React.FC<{
   const handleRejectConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectTarget || rejecting) return;
+    if (
+      !submissions.some(
+        (sub) => sub.id === rejectTarget.id && sub.status === 'pending_verification'
+      )
+    ) {
+      setRejectTarget(null);
+      setFeedback({
+        tone: 'err',
+        text: 'This submission was already handled in another session, so it was not rejected again.',
+      });
+      return;
+    }
     setRejecting(true);
     setFeedback(null);
     try {
@@ -2062,6 +2298,7 @@ const PendingVerificationsTab: React.FC<{
                     <button
                       type="button"
                       onClick={() => {
+                        setSubmissionDialogStaleNotice(null);
                         setRejectTarget(sub);
                         setRejectReason('');
                       }}
@@ -2089,7 +2326,10 @@ const PendingVerificationsTab: React.FC<{
       {/* Proof Preview Modal */}
       <ModalDialog
         open={Boolean(previewUrl)}
-        onClose={() => setPreviewUrl(null)}
+        onClose={() => {
+          setPreviewUrl(null);
+          setPreviewSubmissionId(null);
+        }}
         title={previewTitle || 'Payment Proof'}
         showCloseButton
         maxWidthClass="max-w-2xl"
@@ -2128,6 +2368,9 @@ const PendingVerificationsTab: React.FC<{
       >
         {verifyTarget && (
           <form onSubmit={(e) => void handleVerifyConfirm(e)} className="space-y-4 text-xs">
+            {submissionDialogStaleNotice && (
+              <FeedbackAlert feedback={{ tone: 'info', text: submissionDialogStaleNotice }} />
+            )}
             <p className="text-slate-600">
               Confirm the amount actually received in the school bank/UPI account. This action is atomic and will generate an official receipt and allocate funds chronologically across selected invoices.
             </p>
@@ -2192,6 +2435,9 @@ const PendingVerificationsTab: React.FC<{
       >
         {rejectTarget && (
           <form onSubmit={(e) => void handleRejectConfirm(e)} className="space-y-4 text-xs">
+            {submissionDialogStaleNotice && (
+              <FeedbackAlert feedback={{ tone: 'info', text: submissionDialogStaleNotice }} />
+            )}
             <p className="text-slate-600">
               Rejecting this submission keeps the student&apos;s dues outstanding and notifies the parent with the reason below.
             </p>
@@ -2350,28 +2596,92 @@ const OffersAndBundlesTab: React.FC<{
     );
   }, [students, studentSearch]);
 
-  const loadOffers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await feeApiFetch<{ offers?: FeeOffer[] }>(
-        `/api/fees/offers?schoolId=${encodeURIComponent(schoolId)}`
-      );
-      setOffers(res.offers || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load offers.');
-      setOffers([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [schoolId]);
+  const offersRequestRef = useRef(0);
+  const offerFormBaseRef = useRef<{
+    id: string;
+    baseAuthoritativeJson: string;
+    baseDraftJson: string;
+    warnedJson?: string;
+  } | null>(null);
+  const loadOffers = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const requestSeq = ++offersRequestRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await feeApiFetch<{ offers?: FeeOffer[] }>(
+          `/api/fees/offers?schoolId=${encodeURIComponent(schoolId)}`
+        );
+        if (offersRequestRef.current !== requestSeq) return;
+        setOffers(res.offers || []);
+        setError(null);
+      } catch (err) {
+        if (offersRequestRef.current !== requestSeq) return;
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load offers.');
+          setOffers([]);
+        }
+      } finally {
+        if (offersRequestRef.current === requestSeq && !opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [schoolId]
+  );
 
   useEffect(() => {
     void loadOffers();
   }, [loadOffers]);
+  // Background refresh only replaces the list; an open create/edit form is
+  // reconciled below and its unsaved edits are never overwritten.
+  useVersionSyncRefresh(schoolId, () => void loadOffers({ silent: true }));
+
+  useEffect(() => {
+    if (confirmDeleteOfferId && !offers.some((offer) => offer.id === confirmDeleteOfferId)) {
+      setConfirmDeleteOfferId(null);
+    }
+    const base = offerFormBaseRef.current;
+    if (!modalOpen || !form.id || !base || base.id !== form.id || loading) return;
+    const authoritative = offers.find((offer) => offer.id === form.id) ?? null;
+    const action = reconcileEditingDraft({
+      authoritative,
+      draft: form,
+      baseAuthoritativeJson: base.baseAuthoritativeJson,
+      baseDraftJson: base.baseDraftJson,
+    });
+    if (action === 'close-deleted') {
+      offerFormBaseRef.current = null;
+      setModalOpen(false);
+      setFeedback({
+        tone: 'err',
+        text: 'This offer was deleted in another session, so the edit dialog was closed.',
+      });
+    } else if (action === 'refresh' && authoritative) {
+      const nextForm = offerToForm(authoritative);
+      offerFormBaseRef.current = {
+        id: authoritative.id,
+        baseAuthoritativeJson: JSON.stringify(authoritative),
+        baseDraftJson: JSON.stringify(nextForm),
+      };
+      setForm(nextForm);
+    } else if (action === 'keep-dirty-changed' && authoritative) {
+      if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setModalFeedback({
+          tone: 'info',
+          text: 'This offer was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.',
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [offers, modalOpen, form, loading, confirmDeleteOfferId]);
 
   const openCreate = () => {
     if (!canManageOffers) return;
+    offerFormBaseRef.current = null;
     setForm(emptyOfferForm());
     setStudentSearch('');
     setModalFeedback(null);
@@ -2380,7 +2690,13 @@ const OffersAndBundlesTab: React.FC<{
 
   const openEdit = (offer: FeeOffer) => {
     if (!canManageOffers) return;
-    setForm(offerToForm(offer));
+    const nextForm = offerToForm(offer);
+    offerFormBaseRef.current = {
+      id: offer.id,
+      baseAuthoritativeJson: JSON.stringify(offer),
+      baseDraftJson: JSON.stringify(nextForm),
+    };
+    setForm(nextForm);
     setStudentSearch('');
     setModalFeedback(null);
     setModalOpen(true);
@@ -2389,6 +2705,15 @@ const OffersAndBundlesTab: React.FC<{
   const handleSaveOffer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageOffers || !form.code.trim() || !form.title.trim() || saving) return;
+    if (form.id && !offers.some((offer) => offer.id === form.id)) {
+      offerFormBaseRef.current = null;
+      setModalOpen(false);
+      setFeedback({
+        tone: 'err',
+        text: 'This offer was deleted in another session, so it was not saved again.',
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     setModalFeedback(null);
@@ -2455,6 +2780,7 @@ const OffersAndBundlesTab: React.FC<{
         text: `Offer ${payload.code} ${form.id ? 'updated' : 'created'}.`,
       });
       setModalFeedback(null);
+      offerFormBaseRef.current = null;
       setModalOpen(false);
       await loadOffers();
     } catch (err) {
@@ -3085,41 +3411,104 @@ const QrAndBillingSettingsTab: React.FC<{
   const [runningGen, setRunningGen] = useState<'dry' | 'exec' | null>(null);
   const [genResult, setGenResult] = useState<Record<string, unknown> | null>(null);
 
-  const loadSettings = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await feeApiFetch<{ settings?: BillingSettings }>(
-        `/api/fees/settings?schoolId=${encodeURIComponent(schoolId)}`
-      );
-      if (res.settings) {
-        setSettings(res.settings);
-        setLateFeeRupees(String(paiseToRupees(res.settings.lateFeePaise || 0)));
-      } else {
-        setSettings({
-          schoolId,
-          currency: 'INR',
-          receiptPrefix: 'RCP',
-          receiptNextSeq: 1,
-          receiptPadding: 6,
-          dueDayOfMonth: 10,
-          lateFeePaise: 0,
-          autoGenerateMonthly: true,
-          publicOfferBannerEnabled: true,
-          updatedAt: new Date().toISOString(),
-        });
-        setLateFeeRupees('0');
+  // Last authoritative settings + mirrors of the editable drafts, so a
+  // background refresh can three-way merge instead of destroying edits
+  // (this form was previously never auto-refreshed for that reason).
+  const lastAuthoritativeSettingsRef = useRef<BillingSettings | null>(null);
+  const settingsRef = useRef<BillingSettings | null>(null);
+  settingsRef.current = settings;
+  const lateFeeRupeesRef = useRef(lateFeeRupees);
+  lateFeeRupeesRef.current = lateFeeRupees;
+  const dueDayDraftRef = useRef(dueDayDraft);
+  dueDayDraftRef.current = dueDayDraft;
+  const settingsRequestRef = useRef(0);
+
+  const loadSettings = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const requestSeq = ++settingsRequestRef.current;
+      if (!opts?.silent) {
+        setLoading(true);
+        setError(null);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load billing settings.');
-    } finally {
-      setLoading(false);
-    }
-  }, [schoolId]);
+      try {
+        const res = await feeApiFetch<{ settings?: BillingSettings }>(
+          `/api/fees/settings?schoolId=${encodeURIComponent(schoolId)}`
+        );
+        if (settingsRequestRef.current !== requestSeq) return;
+        if (!res.settings) {
+          // No saved settings yet: seed defaults once, never reset a form
+          // the user is already editing on a background refresh.
+          if (!settingsRef.current) {
+            const defaults: BillingSettings = {
+              schoolId,
+              currency: 'INR',
+              receiptPrefix: 'RCP',
+              receiptNextSeq: 1,
+              receiptPadding: 6,
+              dueDayOfMonth: 10,
+              lateFeePaise: 0,
+              autoGenerateMonthly: true,
+              publicOfferBannerEnabled: true,
+              updatedAt: new Date().toISOString(),
+            };
+            lastAuthoritativeSettingsRef.current = defaults;
+            setSettings(defaults);
+            setLateFeeRupees('0');
+          }
+          return;
+        }
+        const incoming = res.settings;
+        const lastAuthoritative = lastAuthoritativeSettingsRef.current;
+        const local = settingsRef.current;
+        if (lastAuthoritative && snapshotJsonEqual(incoming, lastAuthoritative)) {
+          return;
+        }
+        const dirty =
+          Boolean(local && lastAuthoritative && !snapshotJsonEqual(local, lastAuthoritative)) ||
+          (lastAuthoritative !== null &&
+            lateFeeRupeesRef.current !==
+              String(paiseToRupees(lastAuthoritative.lateFeePaise || 0))) ||
+          dueDayDraftRef.current !== null;
+        lastAuthoritativeSettingsRef.current = incoming;
+        if (!local || !lastAuthoritative || !dirty) {
+          setSettings(incoming);
+          setLateFeeRupees(String(paiseToRupees(incoming.lateFeePaise || 0)));
+          setDueDayDraft(null);
+          setQrPreviewUrl(null);
+        } else {
+          // Keep every field the user touched (UPI id, QR, due day, late
+          // fee text, toggles); untouched fields take the new values.
+          setSettings(
+            mergeAuthoritativeRecord(
+              lastAuthoritative as unknown as Record<string, unknown>,
+              local as unknown as Record<string, unknown>,
+              incoming as unknown as Record<string, unknown>
+            ) as unknown as BillingSettings
+          );
+          setFeedback({
+            tone: 'info',
+            text: 'Billing settings were updated in another session. Your unsaved edits are kept here; saving will overwrite that update.',
+          });
+        }
+        setError(null);
+      } catch (err) {
+        if (settingsRequestRef.current !== requestSeq) return;
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load billing settings.');
+        }
+      } finally {
+        if (settingsRequestRef.current === requestSeq && !opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [schoolId]
+  );
 
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+  useVersionSyncRefresh(schoolId, () => void loadSettings({ silent: true }));
 
   // Resolve persisted QR R2 key to presigned download URL (never pass blob: URLs)
   useEffect(() => {
@@ -3178,7 +3567,12 @@ const QrAndBillingSettingsTab: React.FC<{
         method: 'PUT',
         body: JSON.stringify(payload),
       });
-      if (res.settings) setSettings(res.settings);
+      if (res.settings) {
+        lastAuthoritativeSettingsRef.current = res.settings;
+        setSettings(res.settings);
+        setLateFeeRupees(String(paiseToRupees(res.settings.lateFeePaise || 0)));
+        setDueDayDraft(null);
+      }
       onAddAudit?.(
         'UPDATE_BILLING_SETTINGS',
         'billing_settings',

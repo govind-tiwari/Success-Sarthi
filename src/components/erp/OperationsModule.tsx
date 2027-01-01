@@ -540,6 +540,74 @@ export const OperationsModule: React.FC<Props> = ({
     return DEFAULT_SUBJECTS;
   }, [canViewAdminData, linkedStaff]);
 
+  // Reconcile local copies/selections with authoritative snapshot updates:
+  // close edit dialogs for deleted records instead of resurrecting them on
+  // save, and drop selections/defaults that no longer exist. Dirty drafts
+  // for records that still exist are kept (no safe field-level merge here).
+  useEffect(() => {
+    if (editingAc && !academics.some((a) => a.id === editingAc.id)) {
+      setEditingAc(null);
+      setFeedback('That academic item was removed in another session, so the edit dialog was closed.');
+    }
+    if (editingNt && !notices.some((n) => n.id === editingNt.id)) {
+      setEditingNt(null);
+      setFeedback('That notice was removed in another session, so the edit dialog was closed.');
+    }
+    if (editingInv && !inventory.some((i) => i.id === editingInv.id)) {
+      setEditingInv(null);
+      setEditingInvDrafts({});
+      setEditingInvError(null);
+      setFeedback('That inventory item was removed in another session, so the edit dialog was closed.');
+    }
+    if (editingHolId && !holidays.some((h) => h.id === editingHolId)) {
+      setEditingHolId(null);
+      setHolTitle('');
+      setHolDate('');
+    }
+    if (issueBookId && !inventory.some((i) => i.id === issueBookId)) {
+      setIssueBookId(null);
+    }
+    if (confirmDeleteKey) {
+      const [entity, id] = confirmDeleteKey.split(/:(.+)/);
+      const exists =
+        entity === 'ac'
+          ? academics.some((a) => a.id === id)
+          : entity === 'nt'
+            ? notices.some((n) => n.id === id)
+            : entity === 'inv'
+              ? inventory.some((i) => i.id === id)
+              : entity === 'hol'
+                ? holidays.some((h) => h.id === id)
+                : true;
+      if (!exists) setConfirmDeleteKey(null);
+    }
+    if (staff.length > 0 && !staff.some((s) => s.name === acTeacher)) {
+      setAcTeacher(staff[0].name);
+    }
+    if (students.length > 0 && !students.some((s) => s.id === ntTargetStudentId)) {
+      setNtTargetStudentId(students[0].id);
+    }
+    if (students.length > 0 && issueStudentName && !students.some((s) => s.name === issueStudentName)) {
+      setIssueStudentName('');
+    }
+    if (ntTargetStudentClassFilter !== 'all' && classes.length > 0) {
+      const labels = new Set(
+        classes.flatMap((c) => [c.name, formatClassLabel(c.name, c.section, sectionsEnabled)]),
+      );
+      if (!labels.has(ntTargetStudentClassFilter)) setNtTargetStudentClassFilter('all');
+    }
+    if (students.length > 0 && Object.keys(mkScores).length > 0) {
+      const ids = new Set(students.map((s) => s.id));
+      if (Object.keys(mkScores).some((id) => !ids.has(id))) {
+        setMkScores((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))));
+      }
+    }
+  }, [
+    academics, notices, inventory, holidays, classes, staff, students, sectionsEnabled,
+    editingAc, editingNt, editingInv, editingHolId, issueBookId, confirmDeleteKey,
+    acTeacher, ntTargetStudentId, issueStudentName, ntTargetStudentClassFilter, mkScores,
+  ]);
+
   const refreshAdminUsers = async () => {
     if (!canViewAdminData) return;
     setAdminLoading(true);

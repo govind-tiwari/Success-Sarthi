@@ -62,7 +62,16 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   }
 
   setActiveSchoolId(schoolId: string): void {
-    this.activeSchoolId = schoolId.trim() || undefined;
+    const next = schoolId.trim() || undefined;
+    if (next !== this.activeSchoolId) {
+      this.activeSchoolId = next;
+      this.invalidateSnapshotCache();
+    }
+  }
+
+  invalidateSnapshotCache(): void {
+    this.snapshotEtag = null;
+    this.snapshotCache = null;
   }
 
   private get schoolId() {
@@ -192,9 +201,13 @@ export class SupabaseBackendAdapter implements BackendAdapter {
   async loadSchoolSettings(): Promise<SchoolSettings> {
     if (this.useFirebaseAuth) {
       try {
+        const { getFirebaseAuthHeaders } = await import('../firebase/auth');
+        const headers = await getFirebaseAuthHeaders().catch(
+          () => ({ 'Content-Type': 'application/json' }) as Record<string, string>
+        );
         const res = await fetch(
           `/api/uat/erp?collection=settings&schoolId=${encodeURIComponent(this.schoolId)}`,
-          { cache: 'no-store' }
+          { headers, cache: 'no-store' }
         );
         if (res.ok) {
           const data = (await res.json()) as { settings?: SchoolSettings };
@@ -407,7 +420,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     return { id, storedIn: 'Supabase PostgreSQL (UAT)' };
   }
 
-  async persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+  async persistSchoolSettings(settings: SchoolSettings): Promise<SchoolSettings | void> {
     const targetSchoolId = settings.schoolId || this.schoolId;
     if (this.useFirebaseAuth) {
       const { getFirebaseAuthHeaders } = await import('../firebase/auth');
@@ -421,11 +434,31 @@ export class SupabaseBackendAdapter implements BackendAdapter {
           settings: { ...settings, schoolId: targetSchoolId },
         }),
       });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        settings?: SchoolSettings;
+      };
       if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to save settings to ${this.backendLabel}.`);
       }
-      return;
+      this.invalidateSnapshotCache();
+      // Immediate authoritative refetch: the saver's tab must show the
+      // server-normalized logo URL/key/revision, not its optimistic copy.
+      try {
+        const refetch = await fetch(
+          `/api/uat/erp?collection=settings&schoolId=${encodeURIComponent(targetSchoolId)}`,
+          { headers, cache: 'no-store' }
+        );
+        if (refetch.ok) {
+          const fresh = (await refetch.json().catch(() => null)) as {
+            settings?: SchoolSettings;
+          } | null;
+          if (fresh?.settings) return fresh.settings;
+        }
+      } catch {
+        // fall back to the save response below
+      }
+      return data.settings;
     }
     const supabase = getSupabaseBrowserClient();
     const { error } = await supabase.from('school_settings').upsert({
@@ -570,6 +603,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to save ${collection} to ${this.backendLabel}.`);
       }
+      this.invalidateSnapshotCache();
       return;
     }
     const supabase = getSupabaseBrowserClient();
@@ -639,6 +673,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error || `Failed to delete ${collection} record from ${this.backendLabel}.`);
       }
+      this.invalidateSnapshotCache();
       return;
     }
     const supabase = getSupabaseBrowserClient();

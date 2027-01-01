@@ -3,7 +3,8 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { computeToppers } from '@/lib/erpHelpers';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
-import { getR2StorageClient } from '@/lib/server/storageClient';
+import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
+import { deriveLogoKeyFromUrl, isValidLogoKey, versionedLogoUrl } from '@/lib/storage/imageUpload';
 import {
   DEFAULT_WEBSITE_CONFIG,
   INITIAL_SETTINGS,
@@ -82,6 +83,47 @@ export function sanitizePersistedMediaUrl(rawUrl: string | null | undefined): st
   return trimmed;
 }
 
+/**
+ * Resolve the authoritative logo URL for a settings record. The storage
+ * key wins over any persisted URL: reads re-sign (or version) from the key
+ * so app->web and web->app consumers always see the current logo even
+ * when no public base URL is configured or a CDN cached the old URL.
+ * An empty logo stays empty (removal propagates; never resurrects).
+ */
+export async function resolveSchoolLogoUrl(settings: {
+  schoolLogoUrl?: string | null;
+  schoolLogoKey?: string | null;
+  settingsRevision?: string | null;
+}): Promise<{ schoolLogoUrl: string; schoolLogoKey: string }> {
+  const rawUrl = typeof settings.schoolLogoUrl === 'string' ? settings.schoolLogoUrl.trim() : '';
+  const explicitKey = typeof settings.schoolLogoKey === 'string' ? settings.schoolLogoKey.trim() : '';
+  const logoKey = isValidLogoKey(explicitKey)
+    ? explicitKey
+    : deriveLogoKeyFromUrl(rawUrl) ?? '';
+  if (logoKey) {
+    const signed = await signPublicR2UrlServer(logoKey);
+    if (signed) {
+      return {
+        schoolLogoUrl: versionedLogoUrl(signed, logoKey, settings.settingsRevision || logoKey),
+        schoolLogoKey: logoKey,
+      };
+    }
+    // Storage temporarily unavailable: keep a versioned persisted URL if
+    // we have one rather than clearing the logo in every header.
+    if (rawUrl && !rawUrl.startsWith('blob:')) {
+      return { schoolLogoUrl: versionedLogoUrl(rawUrl, logoKey), schoolLogoKey: logoKey };
+    }
+    return { schoolLogoUrl: '', schoolLogoKey: logoKey };
+  }
+  if (!rawUrl || rawUrl.startsWith('blob:')) return { schoolLogoUrl: '', schoolLogoKey: '' };
+  return { schoolLogoUrl: rawUrl, schoolLogoKey: '' };
+}
+
+export async function withResolvedSchoolLogo<T extends SchoolSettings>(settings: T): Promise<T> {
+  const resolved = await resolveSchoolLogoUrl(settings);
+  return { ...settings, ...resolved };
+}
+
 export function invalidatePublicMediaCache(r2Key?: string): void {
   if (typeof r2Key === 'string' && r2Key.trim()) {
     publicPresignCache.delete(r2Key.trim());
@@ -99,7 +141,7 @@ export async function signPublicR2UrlServer(
 
   const publicBase = process.env.R2_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
   if (publicBase) {
-    return `${publicBase}/${trimmedKey}`;
+    return versionedLogoUrl(`${publicBase}/${trimmedKey}`, trimmedKey);
   }
 
   const now = Date.now();
@@ -108,7 +150,7 @@ export async function signPublicR2UrlServer(
     return cached.url;
   }
 
-  const r2 = getR2Client();
+  const r2 = getR2Client() ?? getAwsS3StorageClient();
   if (!r2) return null;
 
   try {
@@ -190,7 +232,9 @@ function stripPrivateSettingsForPublic(settings: SchoolSettings): Record<string,
     schoolPhone: settings.schoolPhone,
     schoolPhones: normalizeSchoolPhones(settings.schoolPhones, settings.schoolPhone),
     schoolEmail: settings.schoolEmail,
-    schoolLogoUrl: settings.schoolLogoUrl,
+    schoolLogoUrl: settings.schoolLogoUrl ?? '',
+    schoolLogoKey: settings.schoolLogoKey ?? '',
+    settingsRevision: settings.settingsRevision ?? '',
     showTopperBanner: settings.showTopperBanner,
     featuredTopperStudentId: settings.featuredTopperStudentId,
     libraryCountDisplay: settings.libraryCountDisplay,
@@ -240,7 +284,7 @@ export async function loadServerPublicOverview(
       supabase.from('school_settings').select('*').eq('school_id', safeSchoolId).maybeSingle(),
       supabase
         .from('erp_records')
-        .select('data')
+        .select('data, updated_at')
         .eq('school_id', safeSchoolId)
         .eq('collection', 'settings')
         .eq('id', 'branding')
@@ -296,7 +340,13 @@ export async function loadServerPublicOverview(
       schoolPhone: normalizeSchoolPhones(bData?.schoolPhones, bData?.schoolPhone)[0] ?? '',
       schoolPhones: normalizeSchoolPhones(bData?.schoolPhones, bData?.schoolPhone),
       schoolEmail: bData?.schoolEmail ?? '',
-      schoolLogoUrl: bData?.schoolLogoUrl ?? INITIAL_SETTINGS.schoolLogoUrl,
+      schoolLogoUrl: bData?.schoolLogoUrl ?? '',
+      schoolLogoKey: bData?.schoolLogoKey ?? '',
+      schoolLogoContentType: bData?.schoolLogoContentType,
+      schoolLogoSize: bData?.schoolLogoSize,
+      schoolLogoWidth: bData?.schoolLogoWidth,
+      schoolLogoHeight: bData?.schoolLogoHeight,
+      settingsRevision: (brandingRow as { updated_at?: string } | null)?.updated_at ?? '',
       showTopperBanner: bData?.showTopperBanner ?? true,
       featuredTopperStudentId: bData?.featuredTopperStudentId ?? '',
       libraryCountDisplay: bData?.libraryCountDisplay ?? '',
@@ -320,6 +370,7 @@ export async function loadServerPublicOverview(
       updatedAt: String(row.updated_at ?? new Date().toISOString()).slice(0, 10),
     }));
 
+    const resolvedSettings = await withResolvedSchoolLogo(settings);
     const publicItems = await resolvePublicContentItems(rawItems);
     const gallery = publicItems.filter((c) => c.section === 'gallery' && c.consentVerified !== false);
 
@@ -369,7 +420,7 @@ export async function loadServerPublicOverview(
           });
 
     return {
-      settings: stripPrivateSettingsForPublic(settings),
+      settings: stripPrivateSettingsForPublic(resolvedSettings),
       items: publicItems,
       gallery,
       classes: publicClasses,

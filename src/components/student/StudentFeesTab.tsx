@@ -39,6 +39,9 @@ import type {
   StudentRecord,
 } from '@/types/erp';
 import { PremiumDateInput, PremiumNumberInput } from '@/components/ui/FormControls';
+import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
+import { acceptForFolder } from '@/lib/storage/imageUpload';
+import { STUDENT_VERSION_POLL_MS, syncVersionChanged } from '@/lib/sync/realtime';
 
 type BillingSettingsCompat = BillingSettings & {
   qrPublicUrl?: string | null;
@@ -92,13 +95,6 @@ interface StudentFeesTabProps {
   fallbackBills: FeeBill[];
 }
 
-const ALLOWED_PROOF_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-]);
-const MAX_PROOF_BYTES = 5 * 1024 * 1024;
 
 function formatPeriodLabel(period: string): string {
   const [yStr, mStr] = (period || '').split('-');
@@ -169,48 +165,6 @@ function isLikelyHttpUrl(val?: string | null): boolean {
   return val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:') || val.startsWith('/');
 }
 
-function detectProofMimeFromMagicBytes(bytes: Uint8Array): string | null {
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  if (
-    bytes.length >= 5 &&
-    bytes[0] === 0x25 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x44 &&
-    bytes[3] === 0x46 &&
-    bytes[4] === 0x2d
-  ) {
-    return 'application/pdf';
-  }
-  return null;
-}
 
 function computeOfferSavingsHint(offer: FeeOffer, monthlyFeePaise: number): string | null {
   if (offer.offerType === 'fixed' && offer.discountPaise > 0) {
@@ -284,12 +238,10 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
   const [amountEditedByUser, setAmountEditedByUser] = useState(false);
   const [paymentMode, setPaymentMode] = useState<'upi' | 'bank_transfer' | 'cheque' | 'cash'>('upi');
   const [remarks, setRemarks] = useState('');
-  const [proofFileName, setProofFileName] = useState<string | null>(null);
-  const [proofStorageKey, setProofStorageKey] = useState<string | null>(null);
-  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [proofAsset, setProofAsset] = useState<UploadedAsset | null>(null);
   const [proofUploading, setProofUploading] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
-  const proofInputRef = useRef<HTMLInputElement>(null);
+  const proofStorageKey = proofAsset?.key || null;
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -309,8 +261,10 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
   const [receiptError, setReceiptError] = useState<string | null>(null);
 
   const fetchOverview = useCallback(
-    async (isManualRefresh = false) => {
-      if (isManualRefresh) {
+    async (isManualRefresh = false, silent = false) => {
+      if (silent) {
+        // background sync: no spinner/error flash
+      } else if (isManualRefresh) {
         setRefreshing(true);
       } else {
         setLoading(true);
@@ -384,6 +338,49 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
   useEffect(() => {
     void fetchOverview(false);
   }, [fetchOverview]);
+
+  // Version-checked background sync: admin verification/rejection, new
+  // invoices/offers and QR changes appear without a manual refresh.
+  // Visible tab: within ~15s; hidden tab: on focus/visibility/online.
+  const feesVersionRef = useRef<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let lastCheck = 0;
+    const check = async () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastCheck < 2000) return;
+      lastCheck = now;
+      try {
+        const res = await fetch(
+          `/api/uat/erp?collection=version&schoolId=${encodeURIComponent(schoolId)}`,
+          { cache: 'no-store', credentials: 'include' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json().catch(() => null)) as { version?: string } | null;
+        if (data?.version && syncVersionChanged(feesVersionRef.current, data.version)) {
+          const first = feesVersionRef.current === null;
+          feesVersionRef.current = data.version;
+          if (!first) void fetchOverview(true, true);
+        }
+      } catch {
+        // keep existing state offline
+      }
+    };
+    const interval = window.setInterval(() => void check(), STUDENT_VERSION_POLL_MS);
+    const onWake = () => void check();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+    void check();
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
+    };
+  }, [fetchOverview, schoolId]);
 
   // Resolve QR image URL (never pass blob: URLs to presign-download)
   useEffect(() => {
@@ -593,101 +590,9 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     }
   };
 
-  const handleProofFileSelected = async (file: File | null) => {
-    if (!file) return;
-    setProofError(null);
-
-    if (file.size > MAX_PROOF_BYTES || file.size <= 0) {
-      setProofError('File must be between 1 byte and 5 MB.');
-      return;
-    }
-
-    setProofUploading(true);
-    try {
-      const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-      const declaredType = (file.type || '').trim().toLowerCase();
-      const detectedType = detectProofMimeFromMagicBytes(headerBytes);
-      const resolvedType = ALLOWED_PROOF_TYPES.has(declaredType)
-        ? declaredType
-        : !declaredType && detectedType
-          ? detectedType
-          : '';
-
-      if (!resolvedType || !ALLOWED_PROOF_TYPES.has(resolvedType)) {
-        setProofError('Please upload a JPG, PNG, WebP image or PDF receipt (max 5 MB).');
-        return;
-      }
-
-      const magicHeaderHex = Array.from(headerBytes)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
-
-      const presignRes = await fetch('/api/storage/r2/presign-upload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          schoolId,
-          folder: 'payment-proofs',
-          fileName: file.name,
-          contentType: resolvedType,
-          fileSize: file.size,
-          magicHeaderHex,
-        }),
-      });
-
-      const presignData = (await presignRes.json().catch(() => ({}))) as {
-        error?: string;
-        configured?: boolean;
-        uploadUrl?: string;
-        key?: string;
-      };
-
-      if (!presignRes.ok) {
-        throw new Error(presignData.error || 'Could not start proof upload.');
-      }
-
-      if (presignData.configured && presignData.uploadUrl) {
-        const putRes = await fetch(presignData.uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': resolvedType },
-          body: file,
-        });
-        if (!putRes.ok) {
-          throw new Error(`Upload failed (HTTP ${putRes.status}). Please retry.`);
-        }
-      }
-
-      setProofStorageKey(presignData.key || null);
-      setProofFileName(file.name);
-      if (resolvedType.startsWith('image/')) {
-        if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
-        setProofPreviewUrl(URL.createObjectURL(file));
-      } else {
-        setProofPreviewUrl(null);
-      }
-    } catch (err) {
-      setProofError(err instanceof Error ? err.message : 'Unable to upload payment screenshot.');
-      setProofStorageKey(null);
-      setProofFileName(null);
-    } finally {
-      setProofUploading(false);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
-    };
-  }, [proofPreviewUrl]);
-
   const handleClearProof = () => {
-    if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
-    setProofPreviewUrl(null);
-    setProofFileName(null);
-    setProofStorageKey(null);
+    setProofAsset(null);
     setProofError(null);
-    if (proofInputRef.current) proofInputRef.current.value = '';
   };
 
   const handleSubmitPaymentProof = async (e: React.FormEvent) => {
@@ -1584,61 +1489,35 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
                   />
                 </div>
 
-                {/* Screenshot Upload */}
+                {/* Screenshot Upload: shared uploader sends sniffed type,
+                    dimensions and hash, and fails loudly if storage is
+                    unavailable (the old custom path omitted dimensions,
+                    so image proofs were rejected by the presign API). */}
                 <div>
-                  <label className="block font-medium text-slate-700">
-                    Payment Screenshot / Receipt (Optional)
-                  </label>
-                  <input
-                    ref={proofInputRef}
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
-                    onChange={(e) => void handleProofFileSelected(e.target.files?.[0] ?? null)}
-                    className="hidden"
+                  <UnifiedFileUploader
+                    folder="payment-proofs"
+                    schoolId={schoolId}
+                    accept={acceptForFolder('payment-proofs')}
+                    enableCrop={false}
+                    allowUnauthenticated
+                    allowCamera
+                    maxSizeMb={5}
+                    label="Payment Screenshot / Receipt (Optional)"
+                    hint="Upload the UPI/bank receipt screenshot or PDF."
+                    value={proofAsset}
+                    onUploadingChange={setProofUploading}
+                    onUploaded={(asset) => {
+                      const single = Array.isArray(asset) ? asset[0] : asset;
+                      if (!single?.key || !single.key.includes('/payment-proofs/')) {
+                        setProofError('Proof was not stored. Please retry the upload.');
+                        setProofAsset(null);
+                        return;
+                      }
+                      setProofError(null);
+                      setProofAsset(single);
+                    }}
+                    onRemove={() => handleClearProof()}
                   />
-                  {proofFileName ? (
-                    <div className="mt-1 flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {proofPreviewUrl ? (
-                          <img
-                            src={proofPreviewUrl}
-                            alt="Payment proof preview"
-                            className="h-9 w-9 shrink-0 rounded border border-emerald-200 object-cover"
-                          />
-                        ) : (
-                          <FileText className="h-5 w-5 shrink-0 text-emerald-700" />
-                        )}
-                        <span className="truncate font-medium text-emerald-900">{proofFileName}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleClearProof}
-                        className="shrink-0 rounded p-1 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-                        aria-label="Remove uploaded screenshot"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={proofUploading}
-                      onClick={() => proofInputRef.current?.click()}
-                      className="mt-1 flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs font-medium text-slate-700 hover:border-[#0F2942] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
-                    >
-                      {proofUploading ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Uploading screenshot…
-                        </>
-                      ) : (
-                        <>
-                          <Upload className="h-4 w-4" />
-                          Upload JPG, PNG, WebP or PDF (max 5 MB)
-                        </>
-                      )}
-                    </button>
-                  )}
                   {proofError && <p className="mt-1 text-[11px] text-rose-700">{proofError}</p>}
                 </div>
 

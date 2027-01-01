@@ -1627,6 +1627,7 @@ fun AcademicsModule(
                         UnifiedFileUploaderBar(
                             label = "Add Attachment (Camera / Gallery / PDF)",
                             folder = "homework",
+                            enabled = canWrite,
                             allowDocuments = true,
                             allowCrop = true,
                             onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
@@ -3333,6 +3334,7 @@ fun AdminUsersModule(
 fun CloudScopeSettingsModule(
     state: SarthiUiState,
     isSaving: Boolean = false,
+    canWrite: Boolean = true,
     settings: SchoolSettings,
     students: List<StudentRecord>,
     onSaveSettings: (SchoolSettings, onResult: (Boolean) -> Unit) -> Unit,
@@ -3395,6 +3397,8 @@ fun CloudScopeSettingsModule(
                 UnifiedFileUploaderBar(
                     label = "School Logo",
                     folder = "logo",
+                    enabled = canWrite,
+                    preserveTransparency = true,
                     allowDocuments = false,
                     allowCrop = true,
                     defaultAspectRatio = 1f,

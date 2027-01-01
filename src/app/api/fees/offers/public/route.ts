@@ -71,6 +71,6 @@ export async function GET(req: Request) {
 
   return NextResponse.json(
     { offers, bannerEnabled: true },
-    { headers: { 'Cache-Control': 'public, max-age=60, stale-while-revalidate=300' } }
+    { headers: { 'Cache-Control': 'public, no-cache, must-revalidate' } }
   );
 }

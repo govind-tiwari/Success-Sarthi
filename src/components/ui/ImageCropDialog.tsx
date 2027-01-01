@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import Cropper, { type Area, type MediaSize, type Point } from 'react-easy-crop';
 import { Check, RotateCcw, RotateCw, X } from 'lucide-react';
 import { SchoolLogoLoader } from './SchoolLogoLoader';
+import { decodeImageOnce, releaseDecodedImage, type RetainedImageDecode } from '@/lib/storage/decodeImage';
 
 export type CropPreset = 'logo' | 'banner' | 'portrait' | 'gallery' | 'free';
 
@@ -40,15 +41,6 @@ const PRESET_MAP: Record<CropPreset, PresetOption> = PRESET_OPTIONS.reduce(
   {} as Record<CropPreset, PresetOption>
 );
 
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.addEventListener('load', () => resolve(img));
-    img.addEventListener('error', () => reject(new Error('Failed to load image for cropping.')));
-    img.src = src;
-  });
-}
-
 function computeOutputDimensions(
   cropArea: Area | null,
   preset: CropPreset
@@ -70,13 +62,13 @@ function replaceExtension(filename: string, nextExt: string): string {
 }
 
 async function renderCroppedFile(
-  imageSrc: string,
+  decoded: RetainedImageDecode,
   sourceFile: File,
   croppedAreaPixels: Area,
   rotationDeg: number,
   preset: CropPreset
 ): Promise<File> {
-  const image = await loadImageElement(imageSrc);
+  const image = decoded.image;
   const rotRad = (rotationDeg * Math.PI) / 180;
 
   const sin = Math.abs(Math.sin(rotRad));
@@ -207,6 +199,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
   const [isApplying, setIsApplying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
 
   const totalRotation = baseRotation + fineRotation;
 
@@ -221,19 +214,44 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
     setCroppedAreaPixels(null);
     setNaturalSize(null);
     setErrorMsg(null);
+    setMediaError(null);
     setIsApplying(false);
   }, [open, file, preset]);
 
-  // Manage object URL cleanly
+  // Single retained decode: validation already decoded this exact File for
+  // dimensions, so reuse that decode for preview + render instead of
+  // decoding again here and again in renderCroppedFile. A decode failure
+  // is a media error: Apply and Use Original stay disabled because the
+  // original itself is unreadable/corrupt in this browser.
+  const decodedRef = useRef<RetainedImageDecode | null>(null);
   useEffect(() => {
     if (!open || !file) {
       setImageUrl(null);
+      decodedRef.current = null;
       return;
     }
-    const url = URL.createObjectURL(file);
-    setImageUrl(url);
+    let active = true;
+    decodeImageOnce(file)
+      .then((decoded) => {
+        if (!active) return;
+        decodedRef.current = decoded;
+        setNaturalSize({ width: decoded.width, height: decoded.height });
+        setMediaError(null);
+        setImageUrl(decoded.objectUrl);
+      })
+      .catch(() => {
+        if (!active) return;
+        decodedRef.current = null;
+        setImageUrl(null);
+        setCroppedAreaPixels(null);
+        setMediaError(
+          'This image could not be decoded in this browser. It may be corrupted or in an unsupported format. Choose a JPG, PNG or WebP image instead.'
+        );
+      });
     return () => {
-      URL.revokeObjectURL(url);
+      active = false;
+      decodedRef.current = null;
+      releaseDecodedImage(file);
     };
   }, [open, file]);
 
@@ -271,8 +289,34 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
     setBaseRotation(0);
     setFineRotation(0);
     setSelectedPreset(preset);
+    setCroppedAreaPixels(null);
     setErrorMsg(null);
   }, [preset]);
+
+  // Any control change invalidates the previously reported crop area.
+  // Clearing it disables Apply until react-easy-crop reports the area for
+  // the new ratio/zoom/rotation/crop, so a stale area can never be
+  // rendered against new transform settings.
+  const handlePresetChange = useCallback((next: CropPreset) => {
+    setCroppedAreaPixels(null);
+    setSelectedPreset(next);
+  }, []);
+  const handleZoomChange = useCallback((next: number) => {
+    setCroppedAreaPixels(null);
+    setZoom(next);
+  }, []);
+  const handleCropChange = useCallback((next: Point) => {
+    setCroppedAreaPixels(null);
+    setCrop(next);
+  }, []);
+  const handleBaseRotationChange = useCallback((delta: number) => {
+    setCroppedAreaPixels(null);
+    setBaseRotation((r) => r + delta);
+  }, []);
+  const handleFineRotationChange = useCallback((next: number) => {
+    setCroppedAreaPixels(null);
+    setFineRotation(next);
+  }, []);
 
   const handleCropComplete = useCallback((_croppedArea: Area, pixels: Area) => {
     setCroppedAreaPixels(pixels);
@@ -283,12 +327,17 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
   }, []);
 
   const handleConfirm = async () => {
-    if (!file || !imageUrl || !croppedAreaPixels || isApplying) return;
+    if (!file || !imageUrl || !croppedAreaPixels || isApplying || mediaError) return;
+    const decoded = decodedRef.current;
+    if (!decoded) {
+      setMediaError('This image could not be decoded in this browser. Choose a JPG, PNG or WebP image instead.');
+      return;
+    }
     setIsApplying(true);
     setErrorMsg(null);
     try {
       const croppedFile = await renderCroppedFile(
-        imageUrl,
+        decoded,
         file,
         croppedAreaPixels,
         totalRotation,
@@ -360,8 +409,8 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
               aspect={activeAspect}
               minZoom={1}
               maxZoom={3}
-              onCropChange={setCrop}
-              onZoomChange={setZoom}
+              onCropChange={handleCropChange}
+              onZoomChange={handleZoomChange}
               onCropAreaChange={handleCropComplete}
               onCropComplete={handleCropComplete}
               onMediaLoaded={handleMediaLoaded}
@@ -384,7 +433,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
                     key={option.id}
                     type="button"
                     aria-pressed={isSelected}
-                    onClick={() => setSelectedPreset(option.id)}
+                    onClick={() => handlePresetChange(option.id)}
                     className={`min-h-[44px] rounded-full border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
                       isSelected
                         ? 'border-[#0F2942] bg-[#0F2942] text-white'
@@ -411,7 +460,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
                 max={3}
                 step={0.05}
                 value={zoom}
-                onChange={(e) => setZoom(Number(e.target.value))}
+                onChange={(e) => handleZoomChange(Number(e.target.value))}
                 aria-label="Zoom level"
                 className="w-full accent-[#0F2942]"
               />
@@ -425,7 +474,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setBaseRotation((r) => r - 90)}
+                  onClick={() => handleBaseRotationChange(-90)}
                   aria-label="Rotate 90 degrees counter-clockwise"
                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
@@ -438,13 +487,13 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
                   max={45}
                   step={1}
                   value={fineRotation}
-                  onChange={(e) => setFineRotation(Number(e.target.value))}
+                  onChange={(e) => handleFineRotationChange(Number(e.target.value))}
                   aria-label="Fine rotation angle"
                   className="min-w-0 flex-1 accent-[#0F2942]"
                 />
                 <button
                   type="button"
-                  onClick={() => setBaseRotation((r) => r + 90)}
+                  onClick={() => handleBaseRotationChange(90)}
                   aria-label="Rotate 90 degrees clockwise"
                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
@@ -455,6 +504,18 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
             </div>
           </div>
 
+          {mediaError && (
+            <div
+              role="alert"
+              className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
+            >
+              <p>{mediaError}</p>
+              <p className="mt-1 font-normal">
+                The original cannot be used safely either, because it does not decode. Cancel and choose another image.
+              </p>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               role="alert"
@@ -464,7 +525,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
               <p className="mt-1 font-normal">
                 Try another ratio, reset the crop, or use the original image if it already meets the 5 MB limit.
               </p>
-              {onUseOriginal && (
+              {onUseOriginal && !mediaError && (
                 <button
                   type="button"
                   onClick={onUseOriginal}
@@ -498,10 +559,20 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
             >
               Cancel
             </button>
+            {onUseOriginal && !mediaError && (
+              <button
+                type="button"
+                onClick={onUseOriginal}
+                disabled={isApplying}
+                className="rounded-md border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+              >
+                Use Original
+              </button>
+            )}
             <button
               type="button"
               onClick={handleConfirm}
-              disabled={isApplying || !croppedAreaPixels}
+              disabled={isApplying || !croppedAreaPixels || Boolean(mediaError)}
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
             >
               {isApplying ? (

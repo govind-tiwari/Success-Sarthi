@@ -16,12 +16,20 @@ import {
   IMAGE_TOO_LARGE_MESSAGE,
   MAGIC_HEADER_BYTES,
   MAX_IMAGE_BYTES,
+  acceptForFolder,
   bytesToHex,
+  cameraAcceptForFolder,
+  folderAllowsSelectedMime,
+  folderAllowsStoredMime,
+  folderMimeError,
+  mimeForExtension,
   normalizeClaimedMime,
   sha256Hex,
   sniffMime,
+  uploadRequirementsText,
   validateUploadHeader,
 } from '@/lib/storage/imageUpload';
+import { decodeImageOnce, releaseDecodedImage } from '@/lib/storage/decodeImage';
 import { SchoolLogoLoader } from './SchoolLogoLoader';
 import { SafeImage } from '../SafeImage';
 
@@ -45,11 +53,15 @@ export interface UploadedAsset {
   url: string;
   name: string;
   contentType: string;
-  size: number;
+  /** Real byte size when known; omitted for pre-existing assets whose size
+   * was never recorded (never fabricate 0/1-byte placeholders). */
+  size?: number;
   mode?: string;
   width?: number;
   height?: number;
   contentHash?: string;
+  /** Short-lived presigned GET for preview/edit; never persist this. */
+  downloadUrl?: string;
 }
 
 export interface UploadFileMeta {
@@ -75,6 +87,7 @@ export interface UnifiedFileUploaderProps {
   value?: UploadedAsset | UploadedAsset[] | null;
   onUploaded?: (asset: UploadedAsset | UploadedAsset[]) => void;
   onRemove?: (asset: UploadedAsset) => void;
+  onUploadingChange?: (uploading: boolean) => void;
   schoolLogoUrl?: string | null;
   schoolName?: string;
   label?: string;
@@ -105,8 +118,33 @@ interface CropQueueItem {
 const MAX_CONCURRENT_UPLOADS = 3;
 const MAX_FILES_PER_BATCH = 30;
 
-const DEFAULT_ACCEPT =
-  'image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,image/svg+xml,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.svg,.pdf';
+/**
+ * Intersect a caller-supplied accept with the folder matrix so an explicit
+ * field can narrow formats but can never widen them (e.g. `image/*` or a
+ * forgotten PDF rule cannot make a logo/passport field accept PDF/SVG).
+ */
+function filterAcceptForFolder(accept: string | undefined, folder: UploadFolder): string {
+  const folderAccept = acceptForFolder(folder);
+  if (!accept || accept.trim() === '' || accept.trim() === '*') return folderAccept;
+  const rules = accept
+    .split(',')
+    .map((rule) => rule.trim().toLowerCase())
+    .filter(Boolean);
+  const kept = rules.filter((rule) => {
+    if (rule === 'image/*' || rule === '*/*') return false;
+    const mime = rule.startsWith('.') ? mimeForExtension(rule.slice(1)) : rule;
+    return mime !== null && folderAllowsSelectedMime(folder, mime);
+  });
+  // A wildcard expands to the folder's image types (never SVG/PDF beyond
+  // the matrix), instead of narrowing the field to its other rules.
+  if (rules.includes('image/*') || rules.includes('*/*')) {
+    const imageRules = folderAccept
+      .split(',')
+      .filter((rule) => rule !== 'application/pdf' && rule !== '.pdf');
+    return Array.from(new Set([...imageRules, ...kept])).join(',');
+  }
+  return kept.length > 0 ? Array.from(new Set(kept)).join(',') : folderAccept;
+}
 // Crop re-encodes, so it is limited to still raster formats. GIF is uploaded
 // as-is to preserve animation; SVG/PDF are never cropped.
 const CROPPABLE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -161,29 +199,23 @@ function matchesAcceptRule(file: File, resolvedMime: string, accept?: string): b
   });
 }
 
-async function readDecodedDimensions(
+async function readRetainedDimensions(
   file: File
 ): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
-  const url = URL.createObjectURL(file);
   try {
-    const img = new Image();
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('decode failed'));
-      img.src = url;
-    });
-    return { width: img.naturalWidth, height: img.naturalHeight };
+    const decoded = await decodeImageOnce(file);
+    return { width: decoded.width, height: decoded.height };
   } catch {
     return { loadFailed: true };
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }
 
 async function validateFileForUpload(
   file: File,
   maxPdfMb: number,
-  accept?: string
+  accept?: string,
+  folder?: UploadFolder,
+  retainDecodeForCrop = false
 ): Promise<
   | { ok: true; meta: UploadFileMeta; needsConversion: boolean }
   | { ok: false; error: string }
@@ -207,6 +239,9 @@ async function validateFileForUpload(
     return { ok: false, error: `File size must be ${maxPdfMb} MB or less.` };
   }
 
+  if (sniffed && folder && !folderAllowsSelectedMime(folder, sniffed)) {
+    return { ok: false, error: folderMimeError(folder, sniffed) };
+  }
   if (sniffed && !matchesAcceptRule(file, sniffed, accept)) {
     return { ok: false, error: `"${file.name}" (${sniffed}) is not accepted for this field.` };
   }
@@ -225,18 +260,29 @@ async function validateFileForUpload(
 
   let width = validation.dimensions?.width;
   let height = validation.dimensions?.height;
+  // Decode exactly once (retained for the crop dialog/render) when header
+  // dimensions are missing or the file is headed to the cropper, so a
+  // corrupt/truncated image fails here instead of inside the crop dialog.
+  const willCrop =
+    retainDecodeForCrop && CROPPABLE_IMAGE_TYPES.has(validation.contentType);
   if (
     validation.contentType.startsWith('image/') &&
     validation.contentType !== 'image/svg+xml' &&
     !validation.needsConversion &&
-    (!width || !height)
+    (!width || !height || willCrop)
   ) {
-    const dims = await readDecodedDimensions(file);
+    const dims = await readRetainedDimensions(file);
     if (dims.loadFailed) {
-      return { ok: false, error: `"${file.name}" appears corrupted or unreadable.` };
+      return {
+        ok: false,
+        error: willCrop
+          ? `"${file.name}" could not be decoded for cropping in this browser. Convert it to JPG, PNG, or WebP and try again.`
+          : `"${file.name}" appears corrupted or unreadable.`,
+      };
     }
     width = width ?? dims.width;
     height = height ?? dims.height;
+    if (!willCrop) releaseDecodedImage(file);
   }
 
   const contentHash = (await sha256Hex(await file.arrayBuffer())) ?? undefined;
@@ -256,7 +302,7 @@ async function validateFileForUpload(
 export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   folder,
   schoolId = 'success-sarthi',
-  accept = DEFAULT_ACCEPT,
+  accept,
   maxSizeMb,
   cropPreset,
   enableCrop = true,
@@ -268,6 +314,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   value,
   onUploaded,
   onRemove,
+  onUploadingChange,
   schoolLogoUrl,
   schoolName,
   label,
@@ -297,6 +344,10 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   const [localPreviews, setLocalPreviews] = useState<Record<string, string>>({});
 
   const resolvedPreset = cropPreset ?? inferPresetFromFolder(folder);
+  const resolvedAccept = useMemo(
+    () => filterAcceptForFolder(accept, folder),
+    [accept, folder]
+  );
   const resolvedCameraFacing =
     cameraFacing ?? (resolvedPreset === 'portrait' || folder === 'students' ? 'user' : 'environment');
 
@@ -394,11 +445,28 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         uploadUrl?: string;
         key?: string;
         publicUrl?: string | null;
+        downloadUrl?: string | null;
         mode?: string;
+        contentType?: string;
+        size?: number;
+        width?: number;
+        height?: number;
+        contentHash?: string;
+        message?: string;
       };
 
       if (!presignRes.ok) {
         throw new Error(data.error || `Failed to prepare upload (${presignRes.status}).`);
+      }
+      // Storage unavailable must fail loudly. The old prototype-local
+      // branch reported success with an empty URL, which consumers then
+      // persisted as a cleared logo/photo.
+      if (!data.configured || !data.uploadUrl || !data.key) {
+        throw new Error(
+          data.error ||
+            data.message ||
+            'File storage is not configured on this server yet. The file was not uploaded; please contact the system administrator.'
+        );
       }
 
       if (data.configured && data.uploadUrl) {
@@ -440,7 +508,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           xhr.send(file);
         });
 
-        const resolvedKey = data.key || `${schoolId}/${folder}/${file.name}`;
+        const resolvedKey = data.key;
         const persistedUrl = data.publicUrl && !data.publicUrl.startsWith('blob:') ? data.publicUrl : '';
         if (!persistedUrl) {
           const previewUrl = createTrackedObjectUrl(file);
@@ -450,30 +518,16 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           key: resolvedKey,
           url: persistedUrl,
           name: file.name,
-          contentType: meta.contentType,
-          size: file.size,
+          contentType: data.contentType || meta.contentType,
+          size: typeof data.size === 'number' ? data.size : file.size,
           mode: data.mode || 'cloudflare-r2',
-          width: meta.width,
-          height: meta.height,
-          contentHash: meta.contentHash,
+          width: data.width ?? meta.width,
+          height: data.height ?? meta.height,
+          contentHash: data.contentHash || meta.contentHash,
+          downloadUrl: data.downloadUrl || undefined,
         };
       }
-
-      onProgress(100);
-      const localKey = data.key || `local-${Date.now()}-${file.name}`;
-      const previewUrl = createTrackedObjectUrl(file);
-      setLocalPreviews((prev) => ({ ...prev, [localKey]: previewUrl }));
-      return {
-        key: localKey,
-        url: '',
-        name: file.name,
-        contentType: meta.contentType,
-        size: file.size,
-        mode: data.mode || 'prototype-local',
-        width: meta.width,
-        height: meta.height,
-        contentHash: meta.contentHash,
-      };
+      throw new Error('File storage is not configured on this server yet. The file was not uploaded.');
     },
     [allowUnauthenticated, createTrackedObjectUrl, folder, schoolId]
   );
@@ -552,7 +606,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             });
             fileCacheRef.current.delete(replaceAsset.key);
             // Do not leave the replaced object orphaned in storage.
-            if (deleteRemoteOnRemove && replaceAsset.key && replaceAsset.mode !== 'prototype-local' && replaceAsset.key !== uploaded.key) {
+            if (deleteRemoteOnRemove && replaceAsset.key && replaceAsset.key.includes('/') && replaceAsset.key !== uploaded.key) {
               deleteRemoteAsset(replaceAsset).catch((err) => {
                 setBannerError(
                   err instanceof Error
@@ -639,7 +693,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           continue;
         }
 
-        const validation = await validateFileForUpload(file, maxPdfMb, accept);
+        const validation = await validateFileForUpload(file, maxPdfMb, resolvedAccept, folder, enableCrop);
         if ('error' in validation) {
           errors.push(
             validation.error === IMAGE_TOO_LARGE_MESSAGE
@@ -656,7 +710,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         const isDuplicateInAssets =
           multiple &&
           !validation.meta.contentHash &&
-          assetsRef.current.some((a) => a.name === file.name && a.size === file.size);
+          assetsRef.current.some((a) => a.name === file.name && typeof a.size === 'number' && a.size === file.size);
         if (isDuplicateInAssets) {
           errors.push(`"${file.name}" is already selected or uploaded.`);
           continue;
@@ -670,7 +724,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           try {
             const { convertImageFileToStoredFormat } = await import('@/lib/storage/convertImage');
             uploadFile = await convertImageFileToStoredFormat(file, meta.contentType);
-            const revalidated = await validateFileForUpload(uploadFile, maxPdfMb, accept);
+            const revalidated = await validateFileForUpload(uploadFile, maxPdfMb, resolvedAccept, folder, enableCrop);
             if ('error' in revalidated) {
               errors.push(revalidated.error);
               continue;
@@ -682,17 +736,9 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           }
         }
 
+        // Validation already performed the single retained decode for
+        // croppable files; do not decode again here.
         const shouldAutoCrop = enableCrop && CROPPABLE_IMAGE_TYPES.has(meta.contentType);
-        if (shouldAutoCrop) {
-          const decoded = await readDecodedDimensions(uploadFile);
-          if (decoded.loadFailed || !decoded.width || !decoded.height) {
-            errors.push(
-              `"${file.name}" could not be decoded for cropping in this browser. Convert it to JPG, PNG, or WebP and try again.`
-            );
-            continue;
-          }
-          meta = { ...meta, width: decoded.width, height: decoded.height };
-        }
         if (shouldAutoCrop) {
           toCrop.push({ file: uploadFile, signature, meta });
         } else {
@@ -710,10 +756,11 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       }
 
       for (const item of directUploads) {
+        releaseDecodedImage(item.file);
         startUpload(item.file, item.meta, item.signature);
       }
     },
-    [accept, disabled, enableCrop, maxPdfMb, multiple, startUpload]
+    [disabled, enableCrop, folder, maxPdfMb, multiple, resolvedAccept, startUpload]
   );
 
   const activeCropItem = cropQueue[0] ?? null;
@@ -732,7 +779,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       setCropQueue((prev) => prev.slice(1));
       if (!current) return;
       void (async () => {
-        const validation = await validateFileForUpload(croppedFile, maxPdfMb, accept);
+        const validation = await validateFileForUpload(croppedFile, maxPdfMb, resolvedAccept, folder);
         if ('error' in validation) {
           setBannerError(validation.error);
           return;
@@ -740,41 +787,126 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         startUpload(croppedFile, validation.meta, current.signature, current.replaceAsset);
       })();
     },
-    [accept, cropQueue, maxPdfMb, startUpload]
+    [cropQueue, folder, maxPdfMb, resolvedAccept, startUpload]
   );
 
   const handleUseOriginalFromCrop = useCallback(() => {
     const current = cropQueue[0];
     setCropQueue((prev) => prev.slice(1));
     if (!current) return;
-    setBannerError(null);
-    startUpload(current.file, current.meta, current.signature, current.replaceAsset);
-  }, [cropQueue, startUpload]);
+    // Use Original is only safe if the original itself is a stored format
+    // for this folder within the size cap. Re-validate at click time so a
+    // stale queue entry can never bypass the matrix/size rules.
+    void (async () => {
+      const validation = await validateFileForUpload(
+        current.file,
+        maxPdfMb,
+        resolvedAccept,
+        folder
+      );
+      if ('error' in validation) {
+        setBannerError(`Original image cannot be used: ${validation.error}`);
+        return;
+      }
+      if (
+        validation.needsConversion ||
+        !folderAllowsStoredMime(folder, validation.meta.contentType) ||
+        current.file.size > MAX_IMAGE_BYTES
+      ) {
+        setBannerError('Original image cannot be used for this field. Please apply a crop instead.');
+        return;
+      }
+      setBannerError(null);
+      startUpload(current.file, validation.meta, current.signature, current.replaceAsset);
+    })();
+  }, [cropQueue, folder, maxPdfMb, resolvedAccept, startUpload]);
+
+  const canUseOriginal = Boolean(
+    activeCropItem &&
+      folderAllowsStoredMime(folder, activeCropItem.meta.contentType) &&
+      activeCropItem.file.size <= MAX_IMAGE_BYTES
+  );
 
   const handleEditExistingImage = useCallback(async (asset: UploadedAsset) => {
     setBannerError(null);
     try {
       let sourceFile = fileCacheRef.current.get(asset.key);
       if (!sourceFile) {
-        const usableUrl =
-          asset.url && !asset.url.startsWith('blob:')
-            ? asset.url
-            : localPreviews[asset.key] || '';
-        if (!usableUrl) {
-          throw new Error('Unable to load image for editing.');
+        // Prefer a fresh presigned GET for the real storage key: the
+        // persisted public URL may be absent (no public base), expired
+        // (signed) or stale. Fall back to the persisted URL, then to a
+        // local preview, and fail loudly with the reason.
+        const candidates: string[] = [];
+        if (asset.key && asset.key.includes('/')) {
+          try {
+            const { getPresignedDownloadUrl } = await import('@/lib/storage/r2');
+            const presigned = await getPresignedDownloadUrl(asset.key);
+            if (presigned.downloadUrl) candidates.push(presigned.downloadUrl);
+          } catch {
+            // fall through to persisted URL below
+          }
         }
-        const res = await fetch(usableUrl);
-        if (!res.ok) {
-          throw new Error('Unable to load image for editing.');
+        if (asset.downloadUrl) candidates.push(asset.downloadUrl);
+        if (asset.url && !asset.url.startsWith('blob:')) candidates.push(asset.url);
+        if (localPreviews[asset.key]) candidates.push(localPreviews[asset.key]);
+        if (candidates.length === 0) {
+          throw new Error(
+            'Unable to load this image for editing: no storage key or URL is recorded for it. Re-upload the image to edit it.'
+          );
         }
-        const blob = await res.blob();
-        sourceFile = new File([blob], asset.name, {
-          type: blob.type || asset.contentType,
+        let blob: Blob | null = null;
+        let lastError = '';
+        for (const candidate of Array.from(new Set(candidates))) {
+          try {
+            const res = await fetch(candidate);
+            if (!res.ok) {
+              lastError = `HTTP ${res.status}`;
+              continue;
+            }
+            blob = await res.blob();
+            break;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : 'network error';
+          }
+        }
+        if (!blob) {
+          throw new Error(
+            `Unable to load image for editing (${lastError || 'download failed'}). Check storage configuration/CORS or re-upload the image.`
+          );
+        }
+        if (blob.size <= 0 || blob.size > MAX_IMAGE_BYTES) {
+          throw new Error(
+            blob.size > MAX_IMAGE_BYTES
+              ? IMAGE_TOO_LARGE_MESSAGE
+              : 'Stored image is empty (0 bytes) and cannot be edited.'
+          );
+        }
+        const headerBytes = new Uint8Array(
+          await blob.slice(0, Math.min(blob.size, HEADER_SLICE_BYTES)).arrayBuffer()
+        );
+        const sniffed = sniffMime(headerBytes);
+        if (!sniffed || !CROPPABLE_IMAGE_TYPES.has(sniffed)) {
+          throw new Error(
+            `Stored file is ${sniffed || 'an unknown type'} and cannot be crop-edited. Re-upload a JPG, PNG or WebP image.`
+          );
+        }
+        const realName =
+          asset.name && asset.name.includes('.')
+            ? asset.name
+            : asset.key.split('/').pop() || `image.${sniffed.split('/')[1]}`;
+        sourceFile = new File([blob], realName, {
+          type: sniffed,
           lastModified: Date.now(),
         });
-        fileCacheRef.current.set(asset.key, sourceFile);
+        if (asset.key) fileCacheRef.current.set(asset.key, sourceFile);
       }
-      const validation = await validateFileForUpload(sourceFile, maxPdfMb, accept);
+      const validation = await validateFileForUpload(
+        sourceFile,
+        maxPdfMb,
+        resolvedAccept,
+        folder,
+        true
+      );
       if ('error' in validation) {
         throw new Error(validation.error);
       }
@@ -792,7 +924,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         err instanceof Error ? err.message : 'Unable to open crop editor for this image.'
       );
     }
-  }, [accept, localPreviews, maxPdfMb]);
+  }, [folder, localPreviews, maxPdfMb, resolvedAccept]);
 
   const handleCancelTask = useCallback(
     (taskId: string) => {
@@ -825,7 +957,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   const handleRemoveAsset = useCallback(
     async (asset: UploadedAsset) => {
       setBannerError(null);
-      if (deleteRemoteOnRemove && asset.key && asset.mode !== 'prototype-local') {
+      if (deleteRemoteOnRemove && asset.key && asset.key.includes('/')) {
         setRemovingKey(asset.key);
         try {
           await deleteRemoteAsset(asset);
@@ -858,6 +990,9 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   );
 
   const isUploadingAny = tasks.some((t) => t.status === 'uploading' || t.status === 'queued');
+  useEffect(() => {
+    onUploadingChange?.(isUploadingAny);
+  }, [isUploadingAny, onUploadingChange]);
 
   return (
     <div className={`space-y-3 ${className}`}>
@@ -872,7 +1007,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         id={inputId}
         ref={fileInputRef}
         type="file"
-        accept={accept}
+        accept={resolvedAccept}
         multiple={multiple}
         disabled={disabled}
         onChange={(e) => {
@@ -888,7 +1023,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         <input
           ref={cameraInputRef}
           type="file"
-          accept="image/*"
+          accept={cameraAcceptForFolder(folder)}
           capture={resolvedCameraFacing}
           disabled={disabled}
           aria-label="Capture photo with camera"
@@ -969,12 +1104,27 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             <p className="text-sm font-medium text-slate-800">
               Drag and drop {multiple ? 'files' : 'a file'} here, or browse from your device
             </p>
+            {hint && (
+              <p className="text-xs leading-relaxed text-slate-600">{hint}</p>
+            )}
             <p className="text-xs leading-relaxed text-slate-600">
-              {hint || 'JPG, PNG, WebP, GIF, BMP, HEIC, HEIF or SVG images up to 5 MB each.'}
-            </p>
-            <p className="text-xs leading-relaxed text-slate-600">
+              {/* Formats + "up to 5 MB each" + ratio, before selection */}
+              {uploadRequirementsText(
+                folder,
+                enableCrop
+                  ? resolvedPreset === 'logo'
+                    ? '1:1'
+                    : resolvedPreset === 'portrait'
+                      ? '3:4'
+                      : resolvedPreset === 'banner'
+                        ? '16:9'
+                        : resolvedPreset === 'gallery'
+                          ? '4:3'
+                          : 'free'
+                  : undefined
+              )}{' '}
               {enableCrop
-                ? `Crop opens for JPG, PNG and WebP. Recommended ratio: ${resolvedPreset === 'logo' ? '1:1' : resolvedPreset === 'portrait' ? '3:4' : resolvedPreset === 'banner' ? '16:9' : resolvedPreset === 'gallery' ? '4:3' : 'free'}. GIF, SVG and PDF upload without crop.`
+                ? 'Crop opens for JPG, PNG and WebP; other allowed types upload without crop.'
                 : 'Files upload without crop.'}
               {disabled ? ' Upload is currently disabled for this field.' : ''}
             </p>
@@ -1148,7 +1298,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             const previewSrc =
               asset.url && !asset.url.startsWith('blob:')
                 ? asset.url
-                : localPreviews[asset.key] || '';
+                : asset.downloadUrl || localPreviews[asset.key] || '';
 
             return (
               <li
@@ -1194,7 +1344,12 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                       </p>
                     )}
                     <p className="mt-0.5 text-[11px] text-slate-500">
-                      {formatFileSize(asset.size)}
+                      {typeof asset.size === 'number'
+                        ? formatFileSize(asset.size)
+                        : 'Stored file'}
+                      {asset.width && asset.height
+                        ? ` • ${asset.width} × ${asset.height} px`
+                        : ''}
                       {asset.mode === 'prototype-local' ? ' • Local preview' : ''}
                     </p>
                   </div>
@@ -1247,7 +1402,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         preset={resolvedPreset}
         onCancel={handleCropCancel}
         onConfirm={handleCropConfirm}
-        onUseOriginal={handleUseOriginalFromCrop}
+        onUseOriginal={canUseOriginal ? handleUseOriginalFromCrop : undefined}
       />
     </div>
   );

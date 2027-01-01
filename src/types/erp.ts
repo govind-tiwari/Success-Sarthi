@@ -335,6 +335,16 @@ export interface SchoolSettings {
   schoolPhones?: string[];
   schoolEmail?: string;
   schoolLogoUrl?: string;
+  /** Authoritative storage key (`<school>/logo/<file>`). The URL is
+   * resolved/versioned from this on every read, so a missing public base
+   * URL can never clear or stale-cache the logo. */
+  schoolLogoKey?: string;
+  schoolLogoContentType?: string;
+  schoolLogoSize?: number;
+  schoolLogoWidth?: number;
+  schoolLogoHeight?: number;
+  /** Branding row revision (updated_at) for version-checked sync. */
+  settingsRevision?: string;
   showTopperBanner?: boolean;
   featuredTopperStudentId?: string;
   libraryCountDisplay?: string;
