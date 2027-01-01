@@ -44,7 +44,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
   title,
   titleId,
   ariaLabel,
-  closeOnBackdrop = true,
+  closeOnBackdrop = false,
   maxWidthClass = 'max-w-lg',
   overlayClassName = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-3 sm:p-4',
   panelClassName = 'max-h-[90vh] w-full overflow-y-auto overscroll-contain rounded-xl bg-white p-4 sm:p-6 shadow-2xl',

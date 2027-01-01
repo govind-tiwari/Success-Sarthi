@@ -313,7 +313,7 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
   </div>
   <table>
     <thead>
-      <tr><th>#</th><th>Student ID</th><th>Student Name</th><th>Class</th><th>Status</th><th>Tap-In</th><th>Tap-Out</th></tr>
+      <tr><th scope="col">#</th><th scope="col">Student ID</th><th scope="col">Student Name</th><th scope="col">Class</th><th scope="col">Status</th><th scope="col">Tap-In</th><th scope="col">Tap-Out</th></tr>
     </thead>
     <tbody>${rowsHtml || '<tr><td colspan="7">No students found in this scope.</td></tr>'}</tbody>
   </table>
@@ -450,16 +450,16 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
             </p>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Student</th>
-                <th className="px-4 py-2.5 font-medium">Student ID</th>
-                <th className="px-4 py-2.5 font-medium">Class</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium">Tap-In</th>
-                <th className="px-4 py-2.5 font-medium">Tap-Out</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Student</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Student ID</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Class</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Tap-In</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Tap-Out</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

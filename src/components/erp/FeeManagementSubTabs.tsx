@@ -428,7 +428,6 @@ const StudentBillingOverviewTab: React.FC<{
 
   // Custom SMS + Email + Portal Reminder modal
   const [remindOpen, setRemindOpen] = useState(false);
-  const [remindPeriods, setRemindPeriods] = useState<string[]>([]);
   const [remindMessage, setRemindMessage] = useState('');
   const [remindAvailablePhones, setRemindAvailablePhones] = useState<string[]>([]);
   const [remindSelectedPhones, setRemindSelectedPhones] = useState<string[]>([]);
@@ -726,19 +725,16 @@ const StudentBillingOverviewTab: React.FC<{
     }
   };
 
-  const buildPrefilledReminderMessage = (periods: string[]) => {
+  const buildPrefilledReminderMessage = () => {
     const resolvedSchool = schoolName?.trim() || 'Success Sarthi';
-    const matchingOutstanding = unpaidInvoices
-      .filter((inv) => periods.includes(inv.billingPeriod))
-      .reduce((acc, inv) => acc + Math.max(0, inv.amountDuePaise - inv.amountPaidPaise), 0);
-    const effectiveDuePaise = matchingOutstanding > 0 ? matchingOutstanding : summary.outstandingPaise;
-    const periodText = periods.length > 0 ? periods.join(', ') : studentPendingFromMonth || 'current dues';
-    return `Dear Parent, this is a fee payment reminder from ${resolvedSchool} for ${studentDisplayName}. Pending Period: ${periodText}. Outstanding Amount: ${formatPaiseInr(effectiveDuePaise)}. Kindly clear the dues at your earliest convenience via the Student Portal or school office. Thank you.`;
+    const breakdown = unpaidInvoices
+      .map((inv) => `${inv.billingPeriod}: ${formatPaiseInr(Math.max(0, inv.amountDuePaise - inv.amountPaidPaise))}`)
+      .join(', ');
+    const breakdownText = breakdown ? ` Month-wise pending: ${breakdown}.` : '';
+    return `Dear Parent, this is a fee payment reminder from ${resolvedSchool} for ${studentDisplayName}. Total outstanding amount: ${formatPaiseInr(summary.outstandingPaise)}.${breakdownText} Kindly clear the dues at your earliest convenience via the Student Portal or school office. Thank you.`;
   };
 
   const openReminderModal = () => {
-    const defaultPeriods = unpaidInvoices.map((i) => i.billingPeriod);
-    setRemindPeriods(defaultPeriods);
     setRemindAvailablePhones(studentPhones);
     setRemindSelectedPhones(studentPhones);
     setRemindExtraPhone('');
@@ -749,7 +745,7 @@ const StudentBillingOverviewTab: React.FC<{
     setRemindChannelSms(studentPhones.length > 0);
     setRemindError(null);
     setRemindResult(null);
-    setRemindMessage(buildPrefilledReminderMessage(defaultPeriods));
+    setRemindMessage(buildPrefilledReminderMessage());
     setRemindOpen(true);
   };
 
@@ -785,10 +781,6 @@ const StudentBillingOverviewTab: React.FC<{
       setRemindError('Select at least one active delivery channel and recipient.');
       return;
     }
-    if (remindPeriods.length === 0) {
-      setRemindError('Select or enter at least one pending billing period.');
-      return;
-    }
 
     setSendingReminder(true);
     setFeedback(null);
@@ -798,7 +790,6 @@ const StudentBillingOverviewTab: React.FC<{
         body: JSON.stringify({
           schoolId,
           studentId: selectedStudentId,
-          billingPeriods: remindPeriods,
           message: remindMessage.trim() || undefined,
           customMessage: remindMessage.trim() || undefined,
           selectedPhones: effectivePhones,
@@ -847,7 +838,7 @@ const StudentBillingOverviewTab: React.FC<{
         smsStatus: smsStatusRaw,
         smsLabel,
         outstandingPaise: typeof apiRes.outstandingPaise === 'number' ? apiRes.outstandingPaise : undefined,
-        periods: Array.isArray(apiRes.periods) ? (apiRes.periods as string[]) : remindPeriods,
+        periods: Array.isArray(apiRes.periods) ? (apiRes.periods as string[]) : [],
         recipientPhones: effectivePhones,
         recipientEmail: willSendEmail ? studentGuardianEmail : undefined,
       };
@@ -857,7 +848,7 @@ const StudentBillingOverviewTab: React.FC<{
         'SEND_FEE_REMINDER',
         'student',
         selectedStudent?.loginId || selectedStudentId,
-        `Sent fee reminder for ${remindPeriods.join(', ')} (portal=${portalStatus}, email=${emailQueued ? 'queued' : 'no'}, sms=${smsStatusRaw})`
+        `Sent fee reminder for automatically derived pending periods (portal=${portalStatus}, email=${emailQueued ? 'queued' : 'no'}, sms=${smsStatusRaw})`
       );
       setFeedback({
         tone: 'ok',
@@ -1163,16 +1154,16 @@ const StudentBillingOverviewTab: React.FC<{
                 )}
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
               <table className="w-full min-w-[640px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">Date</th>
-                    <th className="px-4 py-2.5 font-medium">Type</th>
-                    <th className="px-4 py-2.5 font-medium">Details</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Amount</th>
-                    <th className="px-4 py-2.5 font-medium">Status</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Receipt</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Date</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Type</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Details</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium text-right">Amount</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium text-right">Receipt</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1236,15 +1227,15 @@ const StudentBillingOverviewTab: React.FC<{
                 No billing audit entries recorded for this student yet.
               </p>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full min-w-[600px] text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2 font-medium">Timestamp</th>
-                      <th className="px-4 py-2 font-medium">Action</th>
-                      <th className="px-4 py-2 font-medium">Actor</th>
-                      <th className="px-4 py-2 font-medium">Entity</th>
-                      <th className="px-4 py-2 font-medium">Details</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Timestamp</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Action</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Actor</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Entity</th>
+                      <th scope="col" className="px-4 py-2 font-medium">Details</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1581,59 +1572,7 @@ const StudentBillingOverviewTab: React.FC<{
               Send a custom SMS, Email, and/or Portal payment reminder for <strong>{studentDisplayName}</strong>.
             </p>
 
-            {/* Billing periods */}
-            <div className="space-y-1.5">
-              <p className="font-medium text-slate-700">Select Pending Billing Period(s)</p>
-              {unpaidInvoices.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {unpaidInvoices.map((inv) => {
-                    const checked = remindPeriods.includes(inv.billingPeriod);
-                    const remaining = Math.max(0, inv.amountDuePaise - inv.amountPaidPaise);
-                    return (
-                      <label
-                        key={inv.id}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 cursor-pointer ${
-                          checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? [...remindPeriods, inv.billingPeriod]
-                              : remindPeriods.filter((p) => p !== inv.billingPeriod);
-                            setRemindPeriods(next);
-                            setRemindMessage(buildPrefilledReminderMessage(next));
-                          }}
-                        />
-                        <span className="font-mono">{inv.billingPeriod}</span>
-                        <span className="text-slate-500">({formatPaiseInr(remaining)})</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div>
-                  <input
-                    type="text"
-                    value={remindPeriods.join(', ')}
-                    onChange={(e) =>
-                      setRemindPeriods(
-                        e.target.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean)
-                      )
-                    }
-                    placeholder="e.g. 2026-04, 2026-05"
-                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">No unpaid invoices found. Enter period(s) manually if needed.</p>
-                </div>
-              )}
-            </div>
-
+            {/* Pending periods and amount are derived automatically from the fee ledger. */}
             {/* Channel toggles */}
             <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/70 p-3">
               <p className="font-semibold text-[#0F2942]">Delivery Channels</p>
@@ -1793,7 +1732,7 @@ const StudentBillingOverviewTab: React.FC<{
               </button>
               <button
                 type="submit"
-                disabled={sendingReminder || remindPeriods.length === 0}
+                disabled={sendingReminder}
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
               >
                 {sendingReminder ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Send className="h-3.5 w-3.5" aria-hidden="true" />}

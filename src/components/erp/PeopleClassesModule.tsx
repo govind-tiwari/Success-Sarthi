@@ -1683,15 +1683,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
                   Swipe horizontally to view all student columns →
                 </p>
-                <div className="overflow-x-auto">
+                <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                   <table className="w-full min-w-[600px] text-left text-xs">
                     <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                       <tr>
-                        <th className="px-4 py-2.5 font-medium">Student / Login ID</th>
-                        <th className="px-4 py-2.5 font-medium">Class</th>
-                        <th className="px-4 py-2.5 font-medium">Consent</th>
-                        <th className="px-4 py-2.5 font-medium text-right">Due</th>
-                        <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                        <th scope="col" className="px-4 py-2.5 font-medium">Student / Login ID</th>
+                        <th scope="col" className="px-4 py-2.5 font-medium">Class</th>
+                        <th scope="col" className="px-4 py-2.5 font-medium">Consent</th>
+                        <th scope="col" className="px-4 py-2.5 font-medium text-right">Due</th>
+                        <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2932,15 +2932,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
             <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
               Swipe horizontally to view all enquiry columns →
             </p>
-            <div className="overflow-x-auto">
+            <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
               <table className="w-full min-w-[640px] text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">Applicant</th>
-                    <th className="px-4 py-2.5 font-medium">Class</th>
-                    <th className="px-4 py-2.5 font-medium">Guardian</th>
-                    <th className="px-4 py-2.5 font-medium">Status</th>
-                    <th className="px-4 py-2.5 font-medium text-right">Workflow & CRUD</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Applicant</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Class</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Guardian</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+                    <th scope="col" className="px-4 py-2.5 font-medium text-right">Workflow & CRUD</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -3355,15 +3355,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <p className="sm:hidden border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] text-slate-500">
                 Swipe horizontally to view all staff columns →
               </p>
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full min-w-[640px] text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">Name / ID</th>
-                      <th className="px-4 py-2.5 font-medium">Role & Managed Classes</th>
-                      <th className="px-4 py-2.5 font-medium">Modules</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Salary</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Name / ID</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Role & Managed Classes</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Modules</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Salary</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

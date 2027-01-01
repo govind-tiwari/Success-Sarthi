@@ -27,6 +27,7 @@ import { StudentFeesTab } from './student/StudentFeesTab';
 import { NotificationCenter } from './notifications/NotificationCenter';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '@/lib/erpHelpers';
 import { getPresignedDownloadUrl } from '@/lib/storage/r2';
+import { formatPublishedAt } from '@/lib/dateFormatting';
 import type {
   AcademicAttachment,
   AcademicItem,
@@ -329,7 +330,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     () =>
       (academics as AcademicItemCompat[]).filter(
         (ac) =>
-          ac.published === true || (ac.published !== false && ac.published == null)
+          ac.published === true
             ? (ac.className || '').trim().toLowerCase() === studentClass &&
               (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
             : false
@@ -405,7 +406,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <p className="text-[11px] text-slate-500">
               {item.subject}
               {item.teacherName ? ` · ${item.teacherName}` : ''}
-              {item.publishedAt ? ` · Published ${item.publishedAt.slice(0, 10)}` : ''}
+              {item.publishedAt ? ` · Published ${formatPublishedAt(item.publishedAt)}` : ''}
             </p>
           </div>
           {item.dateOrSlot && (
@@ -425,12 +426,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               <Table2 className="h-3 w-3" aria-hidden="true" />
               Schedule Table
             </p>
-            <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+            <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable timetable">
               <table className="w-full min-w-[360px] border-collapse text-left text-xs">
                 <thead className="border-b border-slate-200 bg-slate-50 text-[#0F2942]">
                   <tr>
                     {tableCols.map((col, colIdx) => (
-                      <th
+                      <th scope="col"
                         key={`${item.id}-col-${colIdx}`}
                         className="border-r border-slate-200 px-3 py-2 font-semibold whitespace-nowrap last:border-r-0"
                       >
@@ -508,6 +509,12 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     () =>
       notices
         .filter((n) => {
+          if (n.status === 'scheduled') {
+            const when = n.scheduledAt ? Date.parse(n.scheduledAt) : NaN;
+            if (!Number.isFinite(when) || when > Date.now()) return false;
+          } else if (n.status && n.status !== 'sent') {
+            return false;
+          }
           if (n.audience === 'everyone') return true;
           const t = (n.targetValue || '').trim().toLowerCase();
           if (n.audience === 'class') return t === studentClass || (sectionsEnabled && t === classTag);
@@ -533,7 +540,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
   const latestTap = myAttendance[0];
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA] text-[#0F172A]">
+    <div className="portal-shell min-h-screen bg-[var(--admin-canvas)] text-[var(--portal-text)]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
@@ -544,7 +551,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         <div
           role="region"
           aria-label="Active impersonation session"
-          className="print:hidden flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400 bg-[#0F2942] px-6 py-2.5 text-xs text-white"
+          className="print:hidden flex flex-wrap items-center justify-between gap-3 border-b-2 border-amber-400 bg-[#0F2942] px-4 py-2.5 text-xs text-white sm:px-6"
         >
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <UserCheck className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
@@ -575,7 +582,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 setExitingImpersonation(true);
                 void onExitImpersonation().finally(() => setExitingImpersonation(false));
               }}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-md bg-amber-400 px-3.5 py-1 text-xs font-semibold text-[#0F2942] hover:bg-amber-300 disabled:opacity-60 cursor-pointer"
             >
               {exitingImpersonation ? 'Exiting...' : 'Exit Impersonation'}
             </button>
@@ -583,7 +590,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         </div>
       )}
       <header className="print:hidden sticky top-0 z-30 border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-4 px-6 py-3.5">
+        <div className="portal-container flex flex-wrap items-center justify-between gap-3 py-3 sm:gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <SchoolLogoMark logoUrl={schoolLogoUrl} schoolName={schoolName} size="md" />
             <div className="min-w-0">
@@ -593,7 +600,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="portal-action-row">
             <NotificationCenter
               schoolId={schoolId || student.schoolId || 'success-sarthi'}
               authMode="student"
@@ -619,7 +626,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <button
               type="button"
               onClick={onBackToWebsite}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <Globe className="h-3.5 w-3.5" />
               Home
@@ -633,7 +640,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   : 'Change student portal password'
               }
               onClick={onChangePassword}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <KeyRound className="h-3.5 w-3.5" />
               Password
@@ -641,7 +648,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sign Out
@@ -650,9 +657,9 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
         </div>
       </header>
 
-      <main id="main-content" className="mx-auto max-w-[1160px] px-6 py-6 space-y-6">
-        <div className="print:hidden rounded-lg border border-slate-200 bg-white p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+      <main id="main-content" className="portal-container space-y-5 py-4 sm:space-y-6 sm:py-6">
+        <div className="portal-card print:hidden flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+          <div className="flex min-w-0 items-center gap-4">
             {(student.photoUrl || student.photoR2Key) && (
               <div className="h-16 w-12 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-100">
                 <SafeImage
@@ -668,7 +675,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
             )}
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-2xl font-semibold text-[#0F2942]">{student.name}</h1>
+                <h1 className="portal-safe-text font-display text-[clamp(1.375rem,5vw,1.75rem)] font-semibold text-[#0F2942]">{student.name}</h1>
                 <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-700 border border-emerald-200">
                   {student.status}
                 </span>
@@ -695,7 +702,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
           <div
             role="tablist"
             aria-label="Student portal sections"
-            className="flex flex-wrap gap-1.5 rounded-lg bg-slate-100 p-1 text-xs font-medium"
+            className="portal-tablist w-full rounded-xl bg-slate-100 p-1 text-[13px] font-medium lg:w-auto"
           >
             {([
               ['overview', 'Overview'],
@@ -710,7 +717,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 role="tab"
                 aria-selected={tab === key}
                 onClick={() => setTab(key)}
-                className={`rounded-md px-3 py-1.5 cursor-pointer ${
+                className={`rounded-lg px-3.5 py-2 cursor-pointer ${
                   tab === key ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -722,7 +729,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
         {tab === 'overview' && (
           <div className="space-y-6">
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <div className="portal-kpi-grid">
               <div className="rounded-lg border border-slate-200 bg-white p-4">
                 <p className="text-xs text-slate-500">Attendance</p>
                 <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">
@@ -881,7 +888,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
         {tab === 'academics' && (
           <div className="space-y-4">
-            <div role="tablist" aria-label="Academic records view" className="print:hidden inline-flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+            <div role="tablist" aria-label="Academic records view" className="portal-tablist print:hidden rounded-xl border border-slate-200 bg-white p-1 text-[13px] font-medium">
               <button
                 type="button"
                 role="tab"
@@ -1062,7 +1069,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
 
         {tab === 'attendance' && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="portal-kpi-grid">
               <div className="rounded-lg border border-slate-200 bg-white p-4">
                 <p className="text-[11px] text-slate-500">Days Recorded</p>
                 <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#0F2942]">
@@ -1099,7 +1106,7 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                   Tap-In confirms Present for the day (Tap-Out is optional). Sundays &amp; holidays are excluded.
                 </p>
               </div>
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 {dailyAttendanceRows.length === 0 ? (
                   <div className="p-4">
                     <EmptyStateCard
@@ -1113,10 +1120,10 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">Date</th>
-                      <th className="px-4 py-2.5 font-medium">Status</th>
-                      <th className="px-4 py-2.5 font-medium">Tap-In</th>
-                      <th className="px-4 py-2.5 font-medium">Tap-Out</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Date</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Tap-In</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Tap-Out</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

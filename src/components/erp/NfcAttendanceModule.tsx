@@ -1676,16 +1676,16 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         <div className="border-b border-slate-200 px-5 py-3.5">
           <h3 className="text-sm font-semibold text-[#0F2942]">Live Attendance Log ({events.length})</h3>
         </div>
-        <div className="overflow-x-auto">
+        <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Date / Time</th>
-                <th className="px-4 py-2.5 font-medium">Person</th>
-                <th className="px-4 py-2.5 font-medium">Card Code</th>
-                <th className="px-4 py-2.5 font-medium">Outcome</th>
-                <th className="px-4 py-2.5 font-medium">Notes / Alert</th>
-                <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Date / Time</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Person</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Card Code</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Outcome</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Notes / Alert</th>
+                <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

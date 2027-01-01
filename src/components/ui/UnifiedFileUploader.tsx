@@ -684,6 +684,16 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
 
         const shouldAutoCrop = enableCrop && CROPPABLE_IMAGE_TYPES.has(meta.contentType);
         if (shouldAutoCrop) {
+          const decoded = await readDecodedDimensions(uploadFile);
+          if (decoded.loadFailed || !decoded.width || !decoded.height) {
+            errors.push(
+              `"${file.name}" could not be decoded for cropping in this browser. Convert it to JPG, PNG, or WebP and try again.`
+            );
+            continue;
+          }
+          meta = { ...meta, width: decoded.width, height: decoded.height };
+        }
+        if (shouldAutoCrop) {
           toCrop.push({ file: uploadFile, signature, meta });
         } else {
           directUploads.push({ file: uploadFile, meta, signature });
@@ -732,6 +742,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
     },
     [accept, cropQueue, maxPdfMb, startUpload]
   );
+
+  const handleUseOriginalFromCrop = useCallback(() => {
+    const current = cropQueue[0];
+    setCropQueue((prev) => prev.slice(1));
+    if (!current) return;
+    setBannerError(null);
+    startUpload(current.file, current.meta, current.signature, current.replaceAsset);
+  }, [cropQueue, startUpload]);
 
   const handleEditExistingImage = useCallback(async (asset: UploadedAsset) => {
     setBannerError(null);
@@ -886,6 +904,19 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
 
       {/* Dropzone */}
       <div
+        role="button"
+        tabIndex={disabled ? -1 : 0}
+        aria-disabled={disabled}
+        aria-label={label ? `Choose file for ${label}` : 'Choose file to upload'}
+        onClick={() => {
+          if (!disabled) fileInputRef.current?.click();
+        }}
+        onKeyDown={(e) => {
+          if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
+        }}
         onDragEnter={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -911,7 +942,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             void handleIncomingFiles(e.dataTransfer.files);
           }
         }}
-        className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
+        className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors sm:p-5 ${disabled ? '' : 'cursor-pointer'} ${
           disabled
             ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-60'
             : isDragging
@@ -938,8 +969,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             <p className="text-sm font-medium text-slate-800">
               Drag and drop {multiple ? 'files' : 'a file'} here, or browse from your device
             </p>
-            <p className="text-xs text-slate-500">
-              {hint || 'JPG, PNG, WebP, GIF, BMP, HEIC, HEIF or SVG images up to 5 MB each'}
+            <p className="text-xs leading-relaxed text-slate-600">
+              {hint || 'JPG, PNG, WebP, GIF, BMP, HEIC, HEIF or SVG images up to 5 MB each.'}
+            </p>
+            <p className="text-xs leading-relaxed text-slate-600">
+              {enableCrop
+                ? `Crop opens for JPG, PNG and WebP. Recommended ratio: ${resolvedPreset === 'logo' ? '1:1' : resolvedPreset === 'portrait' ? '3:4' : resolvedPreset === 'banner' ? '16:9' : resolvedPreset === 'gallery' ? '4:3' : 'free'}. GIF, SVG and PDF upload without crop.`
+                : 'Files upload without crop.'}
+              {disabled ? ' Upload is currently disabled for this field.' : ''}
             </p>
           </div>
 
@@ -947,7 +984,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
               aria-label={
                 multiple
                   ? label
@@ -957,7 +994,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                     ? `Browse File for ${label}`
                     : 'Browse File to upload'
               }
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1A3D5C] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1A3D5C] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               Browse {multiple ? 'Files' : 'File'}
@@ -967,9 +1004,9 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
               <button
                 type="button"
                 disabled={disabled}
-                onClick={() => cameraInputRef.current?.click()}
+                onClick={(e) => { e.stopPropagation(); cameraInputRef.current?.click(); }}
                 aria-label="Use Camera to take photo"
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F2942] transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
                 <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                 Use Camera
@@ -1210,6 +1247,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         preset={resolvedPreset}
         onCancel={handleCropCancel}
         onConfirm={handleCropConfirm}
+        onUseOriginal={handleUseOriginalFromCrop}
       />
     </div>
   );

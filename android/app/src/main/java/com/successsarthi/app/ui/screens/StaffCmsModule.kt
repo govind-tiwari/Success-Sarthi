@@ -59,6 +59,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -94,6 +96,7 @@ import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.components.UploadedMediaResult
 import com.successsarthi.app.ui.components.cardOriginTransition
+import com.successsarthi.app.ui.components.formatPublishedAt
 import com.successsarthi.app.ui.components.rememberSarthiHaptics
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
@@ -108,7 +111,7 @@ fun WebsiteCmsModule(
     onDeleteItem: (String) -> Unit,
 ) {
     val vm = rememberSarthiViewModel()
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     // Inventory is a builder-controlled optional module, off by default.
     // Records/backend support are retained; only the APK surface is hidden
     // until the website builder enables and publishes it.
@@ -651,6 +654,15 @@ private fun CmsContentItemsSection(
             }
 
             sortedItems.forEach { item ->
+                val displayTitle = item.title.ifBlank {
+                    when (item.section) {
+                        "gallery" -> "Gallery photo #${item.sortOrder}"
+                        "banner" -> "Hero banner #${item.sortOrder}"
+                        "catalog" -> "Campus item #${item.sortOrder}"
+                        "notice" -> "Public notice #${item.sortOrder}"
+                        else -> "Content item #${item.sortOrder}"
+                    }
+                }
                 val sectionItems = sortedItems.filter { it.section == item.section }
                 val idxInSection = sectionItems.indexOfFirst { it.id == item.id }
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -659,18 +671,37 @@ private fun CmsContentItemsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (item.mediaUrl.isNotBlank()) {
-                        SmartSchoolImage(
-                            url = item.mediaUrl,
-                            contentDescription = item.title,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        ) {}
+                    Surface(
+                        color = SarthiColors.SurfaceSubtle,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        if (item.mediaUrl.isNotBlank()) {
+                            SmartSchoolImage(
+                                url = item.mediaUrl,
+                                contentDescription = displayTitle,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                            ) {}
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = item.section.take(1).uppercase(),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SarthiColors.Navy,
+                                )
+                            }
+                        }
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatusPill("${item.section.uppercase()} #${item.sortOrder}", SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StatusPill("${item.section.replaceFirstChar { it.uppercase() }} · ${item.sortOrder}", SarthiColors.GoldSoft, SarthiColors.GoldDark)
                             if (!item.visible) {
                                 StatusPill("HIDDEN", SarthiColors.SurfaceSubtle, SarthiColors.InkSubtle)
                             }
@@ -678,7 +709,7 @@ private fun CmsContentItemsSection(
                                 StatusPill("NO CONSENT", SarthiColors.WarningBg, SarthiColors.WarningText)
                             }
                         }
-                        Text(item.title, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(displayTitle, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (item.subtitle.isNotBlank()) {
                             Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 2)
                         }
@@ -738,7 +769,7 @@ private fun CmsContentItemsSection(
 
             SarthiUndoBanner(
                 visible = pendingUndoDelete != null,
-                message = "Removed \"${pendingUndoDelete?.title.orEmpty()}\"",
+                message = "Removed \"${pendingUndoDelete?.title?.ifBlank { "content item" } ?: "content item"}\"",
                 onUndo = { pendingUndoDelete = null },
                 onDismiss = {
                     val target = pendingUndoDelete
@@ -792,6 +823,7 @@ private fun WebsiteBuilderSection(
         )
     }
 
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Surface(
         color = SarthiColors.SurfaceWhite,
         shape = MaterialTheme.shapes.medium,
@@ -882,6 +914,9 @@ private fun WebsiteBuilderSection(
                             Switch(
                                 checked = sec.enabled,
                                 onCheckedChange = { enabled -> updateSection(sec.id) { it.copy(enabled = enabled) } },
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Show ${sec.label} on website"
+                                },
                             )
                         }
 
@@ -1152,15 +1187,22 @@ private fun WebsiteBuilderSection(
                                 color = SarthiColors.Ink,
                             )
                             Text(
-                                text = listOfNotNull(ver.publishedAt.take(16).replace('T', ' '), ver.note?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                text = formatPublishedAt(ver.publishedAt),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SarthiColors.InkSubtle,
-                                maxLines = 2,
                             )
+                            if (!ver.note.isNullOrBlank()) {
+                                Text(
+                                    text = ver.note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkMuted,
+                                )
+                            }
                         }
                         TextButton(
                             onClick = { pendingRollbackVersion = ver.version },
                             enabled = !isPublishing,
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("Rollback")
                         }
@@ -1171,6 +1213,7 @@ private fun WebsiteBuilderSection(
         }
     }
 
+    }
     pendingRollbackVersion?.let { verNum ->
         SarthiConfirmBottomSheet(
             title = "Restore Version v$verNum?",

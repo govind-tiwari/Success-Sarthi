@@ -15,6 +15,8 @@ import {
   Globe,
   IndianRupee,
   Layers,
+  PanelLeftClose,
+  PanelLeftOpen,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -274,6 +276,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   );
   const [activeKey, setActiveKey] = useState<ModuleKey>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [exitingImpersonation, setExitingImpersonation] = useState(false);
 
   // Sliding tab pill geometry (GPU-composited transform only, zero layout thrash)
@@ -351,8 +354,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSidebarOpen(false);
     };
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [sidebarOpen]);
 
   const visibleNav = NAV_ITEMS.filter((n) => canAccessModule(effectiveRole, effectiveApproval, n.key));
@@ -403,7 +411,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   // Completely separate standalone Developer Shell for Super Admin (zero school navigation)
   if (isActualSuperAdmin && !isImpersonating) {
     return (
-      <div className="min-h-screen flex flex-col bg-[#F8F9FA] text-[#0F172A]">
+      <div className="portal-shell min-h-screen flex flex-col bg-[var(--admin-canvas)] text-[#0F172A]">
         <a
           href="#dev-main-content"
           className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
@@ -454,7 +462,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               type="button"
               onClick={props.onSignOut}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-white px-3.5 py-1.5 text-xs font-semibold text-[#0F2942] transition-colors duration-150 hover:bg-slate-100 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
-            >
+             aria-label="Sign Out">
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               Sign Out
             </button>
@@ -478,7 +486,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </div>
         )}
 
-        <main id="dev-main-content" className="flex-1 p-4 sm:p-6 max-w-[1400px] w-full mx-auto">
+        <main id="dev-main-content" className="portal-container flex-1 py-4 sm:py-6">
           <DeveloperControlPlane
             schoolId={props.settings.schoolId}
             currentUserEmail={props.user?.email}
@@ -529,9 +537,19 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     canAccessModule(effectiveRole, effectiveApproval, a.key)
   );
   const todayStr = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const studentIds = new Set(props.students.map((st) => st.id));
   const todayPresent = new Set(
-    props.attendanceEvents.filter((e) => e.dateKey === todayStr && e.eventType === 'tap_in').map((e) => e.personId)
+    props.attendanceEvents
+      .filter(
+        (e) =>
+          e.dateKey === todayStr &&
+          e.eventType === 'tap_in' &&
+          e.personType === 'student' &&
+          studentIds.has(e.personId)
+      )
+      .map((e) => e.personId)
   ).size;
+  const canSeeBilling = canAccessModule(effectiveRole, effectiveApproval, 'billing');
   const totalCollected = props.bills.filter((b) => b.status === 'paid').reduce((s, b) => s + b.total, 0);
   const pendingDues = props.students.reduce((s, st) => s + st.feeDue, 0);
   const pendingAdmissionsCount = props.admissions.filter((a) => a.status === 'pending').length;
@@ -572,7 +590,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   })).filter((g) => g.items.length > 0);
 
   return (
-    <div className="min-h-screen flex bg-[var(--admin-canvas)] text-[#0F172A]">
+    <div className="portal-shell min-h-screen flex bg-[var(--admin-canvas)] text-[#0F172A]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
@@ -590,11 +608,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
       <aside
         id="portal-sidebar"
         aria-label="Portal navigation drawer"
-        className={`no-print fixed inset-y-0 left-0 z-50 w-64 flex flex-col border-r border-slate-200 bg-white transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:static lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`no-print fixed inset-y-0 left-0 z-50 flex w-[min(18rem,calc(100vw-3rem))] flex-col border-r border-slate-200 bg-white shadow-xl transition-[transform,width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none lg:sticky lg:top-0 lg:h-dvh lg:shrink-0 lg:translate-x-0 lg:shadow-none ${
+          sidebarOpen ? 'visible translate-x-0' : 'invisible -translate-x-full lg:visible'
+        } ${sidebarCollapsed ? 'lg:w-[4.75rem]' : 'lg:w-64'}`}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+        <div className={`flex items-center justify-between border-b border-slate-200 px-4 py-4 ${sidebarCollapsed ? "lg:justify-center lg:px-2" : "sm:px-5"}`}>
           <button
             type="button"
             onClick={props.onBackToWebsite}
@@ -605,7 +623,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               schoolName={props.settings.schoolName}
               size="sm"
             />
-            <span className="truncate">{props.settings.schoolName}</span>
+            <span className={`truncate ${sidebarCollapsed ? "lg:sr-only" : ""}`}>{props.settings.schoolName}</span>
           </button>
           <button
             type="button"
@@ -620,7 +638,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         <nav
           ref={navContainerRef}
           aria-label="Portal modules"
-          className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-5"
+          className={`relative flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-5 ${sidebarCollapsed ? "lg:px-2" : ""}`}
         >
           {pillStyle.ready && (
             <span
@@ -638,7 +656,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           )}
           {groupedNav.map(({ group, items }) => (
             <div key={group} className="space-y-0.5">
-              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400 select-none">
+              <p className={`px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500 select-none ${sidebarCollapsed ? "lg:sr-only" : ""}`}>
                 {group}
               </p>
               {items.map((item) => {
@@ -653,12 +671,14 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                     }}
                     type="button"
                     aria-current={active ? 'page' : undefined}
+                    aria-label={sidebarCollapsed ? item.label : undefined}
+                    title={sidebarCollapsed ? item.label : undefined}
                     onClick={() => {
                       setActiveKey(item.key);
                       setSidebarOpen(false);
                       props.onTrackModule(item.key);
                     }}
-                    className={`relative z-10 flex min-h-[44px] lg:min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors duration-150 whitespace-nowrap cursor-pointer motion-reduce:transition-none ${
+                    className={`relative z-10 flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13px] ${sidebarCollapsed ? 'lg:justify-center lg:px-2' : ''} transition-colors duration-150 whitespace-nowrap cursor-pointer motion-reduce:transition-none ${
                       active
                         ? pillStyle.ready
                           ? 'font-semibold text-white'
@@ -672,11 +692,11 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                         strokeWidth={active ? 2.25 : 1.75}
                         aria-hidden="true"
                       />
-                      <span className="truncate">{item.label}</span>
+                      <span className={`truncate ${sidebarCollapsed ? "lg:sr-only" : ""}`}>{item.label}</span>
                     </span>
                     {badge && (
                       <span
-                        className={`inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                        className={`inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${sidebarCollapsed ? 'lg:absolute lg:right-1 lg:top-1 lg:min-w-[18px] lg:px-1' : ''} ${
                           active
                             ? 'bg-white/20 text-white'
                             : badge.tone === 'warn'
@@ -696,9 +716,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           ))}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 space-y-3">
+        <div className={`border-t border-slate-200 p-4 space-y-3 ${sidebarCollapsed ? "lg:p-2" : ""}`}>
           {isActualOwner ? (
-            <div>
+            <div className={sidebarCollapsed ? "lg:hidden" : ""}>
               <label htmlFor="preview-role-select" className="block text-[11px] font-medium text-slate-500">
                 Preview Role View (Owner)
               </label>
@@ -721,17 +741,19 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               </select>
             </div>
           ) : (
-            <div className="rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <div className={`rounded-md bg-slate-50 px-3 py-2 text-[11px] text-slate-600 ${sidebarCollapsed ? "lg:hidden" : ""}`}>
               Assigned Role: <strong className="text-[#0F2942]">{getRoleDisplayLabel(actualRole)}</strong>
             </div>
           )}
           <button
             type="button"
             onClick={props.onBackToWebsite}
-            className="flex min-h-[44px] lg:min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer motion-reduce:transition-none"
+            aria-label="View public website"
+            title={sidebarCollapsed ? 'View public website' : undefined}
+            className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer motion-reduce:transition-none"
           >
-            <Globe className="h-3.5 w-3.5" />
-            View Public Website
+            <Globe className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className={sidebarCollapsed ? 'lg:sr-only' : ''}>View Public Website</span>
           </button>
         </div>
       </aside>
@@ -797,6 +819,16 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   aria-hidden="true"
                 />
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+              aria-expanded={!sidebarCollapsed}
+              aria-controls="portal-sidebar"
+              aria-label={sidebarCollapsed ? 'Expand navigation' : 'Collapse navigation'}
+              className="hidden min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg p-1.5 text-slate-600 transition-colors duration-150 hover:bg-slate-100 lg:inline-flex cursor-pointer motion-reduce:transition-none"
+            >
+              {sidebarCollapsed ? <PanelLeftOpen className="h-5 w-5" aria-hidden="true" /> : <PanelLeftClose className="h-5 w-5" aria-hidden="true" />}
             </button>
             <div className="hidden sm:flex lg:hidden shrink-0">
               <SchoolLogoMark
@@ -873,10 +905,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 <button
                   type="button"
                   onClick={props.onSignOut}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] whitespace-nowrap cursor-pointer motion-reduce:transition-none"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] whitespace-nowrap cursor-pointer motion-reduce:transition-none"
                 >
                   <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">Sign Out</span>
+                  <span className="hidden sm:inline" aria-hidden="true">Sign Out</span>
                 </button>
               </div>
             ) : (
@@ -884,7 +916,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 type="button"
                 onClick={props.onSignIn}
                 disabled={props.authLoading}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
               >
                 <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                 {props.authLoading ? 'Signing in...' : 'Google Sign-In'}
@@ -903,7 +935,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
           </div>
         )}
 
-        <main id="main-content" className="flex-1 p-4 sm:p-6 max-w-[1200px] w-full mx-auto">
+        <main id="main-content" className="portal-container flex-1 py-4 sm:py-6">
           <div
             key={currentModule}
             className={`transition-opacity duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:opacity-100 ${
@@ -938,7 +970,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div className="portal-kpi-grid">
                 <div className="rounded-lg border border-slate-200 bg-white p-4">
                   <p className="text-xs text-slate-500">Attendance</p>
                   <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F2942]">{myStudent.attendancePct}%</p>
@@ -1025,7 +1057,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               />
 
               {/* Executive KPI Grid (strictly real backend state) */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="portal-kpi-grid">
                 <AdminKpiCard
                   label="Students Enrolled"
                   value={props.students.length}
@@ -1072,8 +1104,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   style={{ transitionDelay: '45ms' }}
                   className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
                 />
+                {canSeeBilling && (
+                <>
                 <AdminKpiCard
-                  label="Collected Billing"
+                  label="Collected (all paid bills)"
                   value={totalCollected}
                   prefix="₹"
                   sub="Fees + Books + Uniforms"
@@ -1100,10 +1134,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
                 />
                 <AdminKpiCard
-                  label="Pending Dues"
+                  label="Current Student Dues"
                   value={pendingDues}
                   prefix="₹"
-                  sub={`${pendingAdmissionsCount} new enquiries`}
+                  sub="Unpaid student fee balance"
                   icon={CalendarClock}
                   tone={pendingDues > 0 ? 'warn' : 'ok'}
                   badge={
@@ -1124,6 +1158,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                   style={{ transitionDelay: '135ms' }}
                   className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
                 />
+                </>
+                )}
               </div>
 
               {/* Real Operational Health & Class Strength Visualization */}
@@ -1210,9 +1246,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                       </p>
                     </div>
 
+                    {canSeeBilling && (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-slate-700">Fee Collection Ratio</span>
+                        <span className="font-medium text-slate-700">Collected vs Current Dues</span>
                         <span className="font-mono font-semibold tabular-nums text-sky-700">
                           {collectionPct}%
                         </span>
@@ -1228,6 +1265,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                         ₹{totalCollected.toLocaleString('en-IN')} collected · ₹{pendingDues.toLocaleString('en-IN')} pending
                       </p>
                     </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3.5 text-xs">
                       <div className="rounded-lg bg-slate-50 px-3 py-2.5">

@@ -94,15 +94,15 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
           {marks.length === 0 ? (
             <p className="py-4 text-xs text-slate-500">No marks published for this student yet.</p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                    <th className="py-2 pr-4 font-semibold">Subject</th>
-                    <th className="py-2 px-3 font-semibold text-right">Marks</th>
-                    <th className="py-2 px-3 font-semibold text-right">Max</th>
-                    <th className="py-2 px-3 font-semibold w-36">Progress</th>
-                    <th className="py-2 pl-3 font-semibold text-right">Grade</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Subject</th>
+                    <th scope="col" className="py-2 px-3 font-semibold text-right">Marks</th>
+                    <th scope="col" className="py-2 px-3 font-semibold text-right">Max</th>
+                    <th scope="col" className="py-2 px-3 font-semibold w-36">Progress</th>
+                    <th scope="col" className="py-2 pl-3 font-semibold text-right">Grade</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">

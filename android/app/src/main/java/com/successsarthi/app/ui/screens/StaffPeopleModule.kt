@@ -1071,7 +1071,6 @@ private fun StudentsSubSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = canWriteStudents, onClick = openEdit)
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1145,46 +1144,59 @@ private fun StudentsSubSection(
                             }
                         }
                         if (canWriteStudents || canResetPasswords) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                itemVerticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                OutlinedButton(
-                                    onClick = { certificateStudent = stu },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Certificate", maxLines = 1, softWrap = false)
-                                }
-                                if (canResetPasswords) {
-                                    val isResetting = "reset_pw_${stu.id}" in busyKeys
                                     OutlinedButton(
-                                        onClick = { pendingResetStudent = stu },
-                                        enabled = !isResetting,
+                                        onClick = { certificateStudent = stu },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     ) {
-                                        if (isResetting) {
-                                            CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
-                                        } else {
-                                            Text("Reset PW", maxLines = 1, softWrap = false)
+                                        Text("Certificate", maxLines = 1, softWrap = false)
+                                    }
+                                    if (canResetPasswords) {
+                                        val isResetting = "reset_pw_${stu.id}" in busyKeys
+                                        OutlinedButton(
+                                            onClick = { pendingResetStudent = stu },
+                                            enabled = !isResetting,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        ) {
+                                            if (isResetting) {
+                                                CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
+                                            } else {
+                                                Text("Reset Password", maxLines = 1, softWrap = false)
+                                            }
                                         }
                                     }
                                 }
                                 if (canWriteStudents) {
                                     val isDeletingStudent = "students_del_${stu.id}" in busyKeys
-                                    IconButton(
-                                        onClick = openEdit,
-                                        modifier = Modifier.size(48.dp),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
-                                    }
-                                    IconButton(
-                                        onClick = { pendingDeleteStudent = stu },
-                                        enabled = !isDeletingStudent,
-                                        modifier = Modifier.size(48.dp),
-                                    ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
+                                        OutlinedButton(
+                                            onClick = openEdit,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Edit", maxLines = 1, softWrap = false)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { pendingDeleteStudent = stu },
+                                            enabled = !isDeletingStudent,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        ) {
+                                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Delete", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
                             }
@@ -1199,7 +1211,7 @@ private fun StudentsSubSection(
             ThumbZoneSearchBar(
                 query = search,
                 onQueryChange = { search = it },
-                placeholder = "Search name, ID, roll, class, card",
+                placeholder = "Search students",
                 filterLabel = "Filter enrollment stream",
                 activeFilterCount = if (streamFilter != "all") 1 else 0,
                 onFilterClick = if (snapshot.settings.hasCoaching == true) {

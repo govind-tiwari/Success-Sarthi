@@ -334,7 +334,7 @@ fun AdminStudentFeeOverviewTab(
                 onSend = { message, selectedPhones, selectedEmail, channels ->
                     vm?.sendFeeReminder(
                         studentId = selectedStudentId,
-                        billingPeriods = unpaidPeriods,
+                        billingPeriods = emptyList(), // Server derives pending periods from authoritative ledger
                         message = message,
                         selectedPhones = selectedPhones,
                         selectedEmail = selectedEmail,

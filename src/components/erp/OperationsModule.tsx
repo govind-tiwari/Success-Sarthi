@@ -99,12 +99,12 @@ const AcademicTablePreview: React.FC<{
 }> = ({ columns, rows, title }) => {
   if (!columns.length || !rows.length) return null;
   return (
-    <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+    <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
       <table className="w-full min-w-[360px] text-left text-xs">
         <thead className="border-b border-slate-200 bg-slate-50 text-[#0F2942]">
           <tr>
             {columns.map((col, idx) => (
-              <th key={idx} className="px-3 py-2 font-semibold whitespace-nowrap">
+              <th scope="col" key={idx} className="px-3 py-2 font-semibold whitespace-nowrap">
                 {col || `Column ${idx + 1}`}
               </th>
             ))}
@@ -218,12 +218,12 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+      <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
         <table className="w-full min-w-[460px] text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-100/80">
             <tr>
               {safeCols.map((col, cIdx) => (
-                <th key={cIdx} className="p-2 align-middle">
+                <th scope="col" key={cIdx} className="p-2 align-middle">
                   <div className="flex items-center gap-1">
                     <input
                       aria-label={`Column ${cIdx + 1} header`}
@@ -246,7 +246,7 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
                   </div>
                 </th>
               ))}
-              <th className="w-12 p-2 text-center text-[10px] font-medium text-slate-500">Row</th>
+              <th scope="col" className="w-12 p-2 text-center text-[10px] font-medium text-slate-500">Row</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -889,14 +889,14 @@ export const OperationsModule: React.FC<Props> = ({
             </div>
 
             <div className="overflow-hidden rounded-lg border border-slate-200">
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">Student</th>
-                      <th className="px-4 py-2.5 font-medium">Existing Score</th>
-                      <th className="px-4 py-2.5 font-medium w-32">Score (/ {Number(mkMaxScore) || 100})</th>
-                      <th className="px-4 py-2.5 font-medium w-20 text-center">Grade</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Student</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Existing Score</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium w-32">Score (/ {Number(mkMaxScore) || 100})</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium w-20 text-center">Grade</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1977,15 +1977,15 @@ export const OperationsModule: React.FC<Props> = ({
                 <BookOpen className="h-4 w-4 text-[#0F2942]" />
                 <h3 className="text-sm font-semibold text-[#0F2942]">Inventory, Library & Assets ({inventory.length})</h3>
               </div>
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">SKU</th>
-                      <th className="px-4 py-2.5 font-medium">Item</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Stock</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Price</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">SKU</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Item</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Stock</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Price</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2285,7 +2285,7 @@ export const OperationsModule: React.FC<Props> = ({
             {adminStatusMsg}
           </div>
         )}
-        <div className="overflow-x-auto">
+        <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
           {displayedUsers.length === 0 ? (
             <p className="px-5 py-4 text-xs text-slate-500">
               No signed-in user profiles recorded yet. Sign in with Google OAuth to sync your profile across active databases.
@@ -2294,12 +2294,12 @@ export const OperationsModule: React.FC<Props> = ({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="px-4 py-2.5 font-medium">User</th>
-                  <th className="px-4 py-2.5 font-medium">Role</th>
-                  <th className="px-4 py-2.5 font-medium">Approval</th>
-                  <th className="px-4 py-2.5 font-medium">Auth Method(s)</th>
-                  <th className="px-4 py-2.5 font-medium text-right">Logins</th>
-                  <th className="px-4 py-2.5 font-medium">Last Login</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium">User</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium">Role</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium">Approval</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium">Auth Method(s)</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium text-right">Logins</th>
+                  <th scope="col" className="px-4 py-2.5 font-medium">Last Login</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
