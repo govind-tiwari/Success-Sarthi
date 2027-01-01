@@ -38,8 +38,13 @@ export async function POST(request: Request) {
 
   const schoolId = String(body.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
 
-  // Strict environment isolation: Production NEVER touches Supabase!
-  if (appEnv === 'production') {
+  // Strict environment isolation: Production uses AWS Amplify Gen 3 PostgreSQL / DATABASE_URL
+  // and NEVER touches Supabase. Only fall back to the legacy AppSync gate when no Postgres backend is active.
+  if (
+    appEnv === 'production' &&
+    !process.env.AMPLIFY_BACKEND_URL?.trim() &&
+    !process.env.DATABASE_URL?.trim()
+  ) {
     const awsEndpoint = process.env.AWS_APPSYNC_ENDPOINT || process.env.NEXT_PUBLIC_AWS_APPSYNC_ENDPOINT;
     if (!awsEndpoint) {
       return NextResponse.json(
