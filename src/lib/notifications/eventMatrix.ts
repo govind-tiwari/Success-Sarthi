@@ -56,7 +56,26 @@ export type NotificationEventType =
   | 'inventory.item_issued'
   | 'holidays.published'
   | 'settings.updated'
-  | 'content.updated';
+  | 'content.updated'
+  | 'content.published'
+  | 'content.unpublished'
+  | 'content.deleted'
+  | 'website.published'
+  | 'notices.updated'
+  | 'notices.unpublished'
+  | 'notices.deleted'
+  | 'academics.updated'
+  | 'academics.unpublished'
+  | 'academics.deleted'
+  | 'holidays.updated'
+  | 'holidays.deleted'
+  | 'billing.bill_deleted'
+  | 'billing.offer_updated'
+  | 'admin.record_created'
+  | 'admin.record_updated'
+  | 'admin.record_deleted'
+  | 'admin.record_published'
+  | 'admin.record_unpublished';
 
 export interface NotificationEventSpec {
   eventType: NotificationEventType;
@@ -396,8 +415,8 @@ export const NOTIFICATION_EVENT_MATRIX: Record<NotificationEventType, Notificati
     androidChannelId: 'sarthi_admin',
     priority: 'normal',
     deliveryChannel: 'in_app',
-    defaultActionRoute: 'settings',
-    description: 'School configuration or attendance cutoff updated.',
+    defaultActionRoute: 'audit',
+    description: 'School configuration or attendance cutoff updated by an admin.',
   },
   'content.updated': {
     eventType: 'content.updated',
@@ -405,8 +424,106 @@ export const NOTIFICATION_EVENT_MATRIX: Record<NotificationEventType, Notificati
     androidChannelId: 'sarthi_admin',
     priority: 'normal',
     deliveryChannel: 'in_app',
-    defaultActionRoute: 'cms',
-    description: 'Public website CMS banner/gallery/catalog updated.',
+    defaultActionRoute: 'audit',
+    description: 'Public website CMS banner/gallery/catalog updated by an admin.',
+  },
+  // Admin-change events. Category stays within the in_app_notifications DB
+  // CHECK list (no 'admin_changes' category exists in migrations), so these
+  // map to 'system'; the audit action route is what surfaces them to admins.
+  'content.published': {
+    eventType: 'content.published', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'Website content item made visible by an admin.',
+  },
+  'content.unpublished': {
+    eventType: 'content.unpublished', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'Website content item hidden by an admin.',
+  },
+  'content.deleted': {
+    eventType: 'content.deleted', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'audit',
+    description: 'Website content item deleted by an admin.',
+  },
+  'website.published': {
+    eventType: 'website.published', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'Website configuration published or rolled back by an admin.',
+  },
+  'notices.updated': {
+    eventType: 'notices.updated', category: 'notices', androidChannelId: 'sarthi_notices',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'notices',
+    description: 'A published notice was edited by an admin.',
+  },
+  'notices.unpublished': {
+    eventType: 'notices.unpublished', category: 'notices', androidChannelId: 'sarthi_notices',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'notices',
+    description: 'A published notice was withdrawn (moved back to scheduled/draft).',
+  },
+  'notices.deleted': {
+    eventType: 'notices.deleted', category: 'notices', androidChannelId: 'sarthi_notices',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'notices',
+    description: 'A published notice was deleted by an admin.',
+  },
+  'academics.updated': {
+    eventType: 'academics.updated', category: 'academics', androidChannelId: 'sarthi_academics',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'academics',
+    description: 'Published homework/timetable/exam item was edited.',
+  },
+  'academics.unpublished': {
+    eventType: 'academics.unpublished', category: 'academics', androidChannelId: 'sarthi_academics',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'academics',
+    description: 'Published homework/timetable/exam item was unpublished.',
+  },
+  'academics.deleted': {
+    eventType: 'academics.deleted', category: 'academics', androidChannelId: 'sarthi_academics',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'academics',
+    description: 'Published homework/timetable/exam item was deleted.',
+  },
+  'holidays.updated': {
+    eventType: 'holidays.updated', category: 'holidays', androidChannelId: 'sarthi_notices',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'notices',
+    description: 'Holiday/exam/event calendar entry was edited.',
+  },
+  'holidays.deleted': {
+    eventType: 'holidays.deleted', category: 'holidays', androidChannelId: 'sarthi_notices',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'notices',
+    description: 'Holiday/exam/event calendar entry was deleted.',
+  },
+  'billing.bill_deleted': {
+    eventType: 'billing.bill_deleted', category: 'billing', androidChannelId: 'sarthi_billing',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'fees',
+    description: 'Fee invoice deleted by an admin.',
+  },
+  'billing.offer_updated': {
+    eventType: 'billing.offer_updated', category: 'billing', androidChannelId: 'sarthi_billing',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'Fee offer edited, deactivated, or deleted by an admin (admin copy).',
+  },
+  'admin.record_created': {
+    eventType: 'admin.record_created', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'An admin created a record; sent to other admins/relevant staff, never the actor.',
+  },
+  'admin.record_updated': {
+    eventType: 'admin.record_updated', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'An admin updated a record; sent to other admins/relevant staff, never the actor.',
+  },
+  'admin.record_deleted': {
+    eventType: 'admin.record_deleted', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'both', defaultActionRoute: 'audit',
+    description: 'An admin deleted a record; sent to other admins/relevant staff, never the actor.',
+  },
+  'admin.record_published': {
+    eventType: 'admin.record_published', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'An admin published a record; admin copy for other admins.',
+  },
+  'admin.record_unpublished': {
+    eventType: 'admin.record_unpublished', category: 'system', androidChannelId: 'sarthi_admin',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'An admin unpublished a record; admin copy for other admins.',
   },
 };
 

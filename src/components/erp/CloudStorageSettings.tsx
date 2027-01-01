@@ -15,6 +15,7 @@ import {
   formatStudentId,
 } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
+import { parseOptionalNumber, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 
 interface InfraStatus {
   schoolId: string;
@@ -52,6 +53,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
   const [savedNotice, setSavedNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!canViewPlatformInfra) {
@@ -77,6 +79,19 @@ export const CloudStorageSettings: React.FC<Props> = ({
 
   const handleSave = async () => {
     if (saving) return;
+    const numericRules: Record<string, { min: number; max?: number; label: string }> = {
+      studentIdNextSeq: { min: 1, label: 'Student ID next sequence' },
+      studentIdPadding: { min: 0, max: 8, label: 'Student ID padding' },
+      coachingIdNextSeq: { min: 1, label: 'Coaching ID next sequence' },
+      coachingIdPadding: { min: 0, max: 8, label: 'Coaching ID padding' },
+    };
+    for (const [key, draft] of Object.entries(numericDrafts)) {
+      const rule = numericRules[key];
+      if (rule && validateNumericDraft(draft, { required: true, min: rule.min, max: rule.max, allowDecimal: false })) {
+        setSavedNotice({ tone: 'err', text: `${rule.label} is required and must be a whole number${rule.max === undefined ? ` of at least ${rule.min}` : ` between ${rule.min} and ${rule.max}`}.` });
+        return;
+      }
+    }
     setSaving(true);
     setSavedNotice(null);
     try {
@@ -465,34 +480,38 @@ export const CloudStorageSettings: React.FC<Props> = ({
           </div>
           <div>
             <label htmlFor="id-seq-next" className="block text-xs font-medium text-slate-700">Next Sequence Number</label>
-            <input
+            <PremiumNumberInput
               id="id-seq-next"
-              type="number"
+              required
+              allowDecimal={false}
               min={1}
               value={settings.studentIdNextSeq}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  studentIdNextSeq: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                })
-              }
+              onChange={(e) => {
+                  const draft = e.target.value;
+                  setNumericDrafts((prev) => ({ ...prev, studentIdNextSeq: draft }));
+                  const parsed = parseOptionalNumber(draft);
+                  if (parsed !== null && Number.isInteger(parsed) && parsed >= 1) {
+                    onUpdateSettings({ ...settings, studentIdNextSeq: parsed });
+                  }
+                }}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </div>
           <div>
             <label htmlFor="id-seq-padding" className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
-            <input
+            <PremiumNumberInput
               id="id-seq-padding"
-              type="number"
               min={0}
               max={8}
               value={settings.studentIdPadding}
-              onChange={(e) =>
-                onUpdateSettings({
-                  ...settings,
-                  studentIdPadding: Math.min(8, Math.max(0, Math.floor(Number(e.target.value) || 0))),
-                })
-              }
+              onChange={(e) => {
+                  const draft = e.target.value;
+                  setNumericDrafts((prev) => ({ ...prev, studentIdPadding: draft }));
+                  const parsed = parseOptionalNumber(draft);
+                  if (parsed !== null && Number.isInteger(parsed) && parsed >= 0 && parsed <= 8) {
+                    onUpdateSettings({ ...settings, studentIdPadding: parsed });
+                  }
+                }}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
             />
           </div>
@@ -537,34 +556,38 @@ export const CloudStorageSettings: React.FC<Props> = ({
               </div>
               <div>
                 <label htmlFor="coaching-seq-next" className="block text-xs font-medium text-slate-700">Starting / Next Number</label>
-                <input
+                <PremiumNumberInput
                   id="coaching-seq-next"
-                  type="number"
+                  required
+                  allowDecimal={false}
                   min={1}
                   value={settings.coachingIdNextSeq ?? 1}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      coachingIdNextSeq: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                    })
+                  onChange={(e) => {
+                  const draft = e.target.value;
+                  setNumericDrafts((prev) => ({ ...prev, coachingIdNextSeq: draft }));
+                  const parsed = parseOptionalNumber(draft);
+                  if (parsed !== null && Number.isInteger(parsed) && parsed >= 1) {
+                    onUpdateSettings({ ...settings, coachingIdNextSeq: parsed });
                   }
+                }}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
                 />
               </div>
               <div>
                 <label htmlFor="coaching-seq-padding" className="block text-xs font-medium text-slate-700">Zero-Padding Digits</label>
-                <input
+                <PremiumNumberInput
                   id="coaching-seq-padding"
-                  type="number"
                   min={0}
                   max={8}
                   value={settings.coachingIdPadding ?? 3}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      ...settings,
-                      coachingIdPadding: Math.min(8, Math.max(0, Math.floor(Number(e.target.value) || 0))),
-                    })
+                  onChange={(e) => {
+                  const draft = e.target.value;
+                  setNumericDrafts((prev) => ({ ...prev, coachingIdPadding: draft }));
+                  const parsed = parseOptionalNumber(draft);
+                  if (parsed !== null && Number.isInteger(parsed) && parsed >= 0 && parsed <= 8) {
+                    onUpdateSettings({ ...settings, coachingIdPadding: parsed });
                   }
+                }}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
                 />
               </div>

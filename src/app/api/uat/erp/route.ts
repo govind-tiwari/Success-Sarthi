@@ -19,9 +19,12 @@ import {
 import { ensureStudentCredentialInSupabase } from '@/lib/server/studentAuth';
 import {
   notifyAdmissionSubmitted,
+  notifyErpCollectionDeletion,
   notifyErpCollectionMutation,
   notifySettingsUpdated,
+  notifyWebsitePublished,
 } from '@/lib/server/notificationTriggers';
+import { changedSettingsLabels } from '@/lib/notifications/adminChanges';
 import {
   DEFAULT_WEBSITE_CONFIG,
   INITIAL_SETTINGS,
@@ -835,13 +838,22 @@ export async function PUT(request: Request) {
       }
     }
     const dbStart = Date.now();
-    const { data: existingBrandingRow } = await supabase
-      .from('erp_records')
-      .select('data')
-      .eq('school_id', schoolId)
-      .eq('collection', 'settings')
-      .eq('id', 'branding')
-      .maybeSingle();
+    const [{ data: existingBrandingRow }, { data: existingSettingsRow }] = await Promise.all([
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'settings')
+        .eq('id', 'branding')
+        .maybeSingle(),
+      supabase
+        .from('school_settings')
+        .select(
+          'school_name, cutoff_time, school_gstin, student_id_prefix, student_id_next_seq, student_id_padding, student_id_suffix, storage_bucket, storage_public_base_url'
+        )
+        .eq('school_id', schoolId)
+        .maybeSingle(),
+    ]);
     const existingBranding = (existingBrandingRow?.data as Partial<SchoolSettings> | null) ?? {};
 
     const nextWebsiteConfig =
@@ -888,6 +900,58 @@ export async function PUT(request: Request) {
       brandingPayload.websiteHistory = nextWebsiteHistory;
     }
 
+    const settingsChangedLabels = [
+      ...changedSettingsLabels(
+        (existingSettingsRow as Record<string, unknown> | null) ?? {},
+        {
+          school_name: String(s.schoolName || 'Success Sarthi').trim().slice(0, 120),
+          cutoff_time: rawCutoffTime,
+          school_gstin: String(s.schoolGstin || '').trim().slice(0, 30),
+          student_id_prefix: String(s.studentIdPrefix || 'SS-2026-').trim().slice(0, 24),
+          student_id_next_seq: Math.max(1, Math.floor(Number(s.studentIdNextSeq) || 1)),
+          student_id_padding: Math.min(8, Math.max(1, Math.floor(Number(s.studentIdPadding) || 3))),
+          student_id_suffix: String(s.studentIdSuffix || '').trim().slice(0, 16),
+          storage_bucket: String(s.r2BucketName || 'success-sarthi-media').trim().slice(0, 80),
+          storage_public_base_url: rawR2PublicBaseUrl.slice(0, 240),
+        },
+        {
+          school_name: 'school name',
+          cutoff_time: 'attendance cutoff',
+          school_gstin: 'GSTIN',
+          student_id_prefix: 'student ID format',
+          student_id_next_seq: 'student ID sequence',
+          student_id_padding: 'student ID format',
+          student_id_suffix: 'student ID format',
+          storage_bucket: 'storage',
+          storage_public_base_url: 'storage',
+        }
+      ),
+      ...changedSettingsLabels(
+        existingBranding as unknown as Record<string, unknown>,
+        brandingPayload,
+        {
+          schoolTagline: 'tagline',
+          academicSession: 'academic session',
+          heroBadgeText: 'hero badge',
+          schoolAddress: 'address',
+          schoolPhone: 'phone',
+          schoolPhones: 'phone',
+          schoolEmail: 'email',
+          schoolLogoUrl: 'logo',
+          showTopperBanner: 'topper banner',
+          featuredTopperStudentId: 'featured topper',
+          libraryCountDisplay: 'library count',
+          sectionsEnabled: 'website sections',
+          hasCoaching: 'coaching',
+          coachingIdPrefix: 'coaching ID format',
+          coachingIdNextSeq: 'coaching ID sequence',
+          coachingIdPadding: 'coaching ID format',
+          coachingIdSuffix: 'coaching ID format',
+          websiteConfig: 'website configuration',
+        }
+      ),
+    ];
+
     const [{ error }, { error: brandingError }] = await Promise.all([
       supabase.from('school_settings').upsert({
         school_id: schoolId,
@@ -926,6 +990,7 @@ export async function PUT(request: Request) {
         cutoffTime: String(s.cutoffTime || '08:30').trim(),
         actorId: authCheck.user?.internalUserId || '',
         actorName: authCheck.user?.displayName || authCheck.user?.email || 'Owner',
+        changedLabels: [...new Set(settingsChangedLabels)],
       }).catch(() => {});
     });
 
@@ -1278,6 +1343,7 @@ export async function PUT(request: Request) {
       previousById,
       actorId,
       actorName,
+      mutationAt: now,
     }).catch(() => {});
   });
 
@@ -1482,6 +1548,14 @@ export async function POST(request: Request) {
       if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
       invalidatePublicMediaCache();
       revalidatePath('/');
+      after(async () => {
+        await notifyWebsitePublished(supabase, {
+          schoolId,
+          version: nextVersion,
+          actorId: adminCheck.user.internalUserId,
+          actorName,
+        }).catch(() => {});
+      });
       return NextResponse.json({
         ok: true,
         version: nextVersion,
@@ -1519,6 +1593,15 @@ export async function POST(request: Request) {
     if (result.error) return NextResponse.json({ error: result.error }, { status: 500 });
     invalidatePublicMediaCache();
     revalidatePath('/');
+    after(async () => {
+      await notifyWebsitePublished(supabase, {
+        schoolId,
+        version: nextVersion,
+        rolledBack: true,
+        actorId: adminCheck.user.internalUserId,
+        actorName,
+      }).catch(() => {});
+    });
     return NextResponse.json({
       ok: true,
       version: nextVersion,
@@ -1711,7 +1794,7 @@ export async function DELETE(request: Request) {
     .eq('school_id', schoolId)
     .eq('collection', collection)
     .eq('id', id)
-    .select('id');
+    .select('id, data');
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!deletedRows || deletedRows.length === 0) {
     // Fallback for legacy rows whose JSONB data.id differs from erp_records.id
@@ -1721,7 +1804,7 @@ export async function DELETE(request: Request) {
       .eq('school_id', schoolId)
       .eq('collection', collection)
       .eq('data->>id', id)
-      .select('id');
+      .select('id, data');
     if (legacyErr) return NextResponse.json({ error: legacyErr.message }, { status: 500 });
     deletedRows = legacyRows;
   }
@@ -1733,7 +1816,7 @@ export async function DELETE(request: Request) {
       .eq('school_id', schoolId)
       .eq('collection', collection)
       .eq('data->>sku', id)
-      .select('id');
+      .select('id, data');
     if (skuErr) return NextResponse.json({ error: skuErr.message }, { status: 500 });
     deletedRows = skuRows;
   }
@@ -1776,6 +1859,22 @@ export async function DELETE(request: Request) {
   if (PUBLIC_REVALIDATE_COLLECTIONS.has(collection)) {
     revalidatePath('/');
   }
+
+  const deletedRecord =
+    ((deletedRows[0] as { data?: Record<string, unknown> } | undefined)?.data as
+      | Record<string, unknown>
+      | undefined) ?? { id };
+  const deleteActorId = authCheck.user.internalUserId;
+  const deleteActorName = authCheck.user.displayName || authCheck.user.email || 'Staff';
+  after(async () => {
+    await notifyErpCollectionDeletion(supabase, {
+      schoolId,
+      collection,
+      record: { ...deletedRecord, id: String(deletedRecord.id || id) },
+      actorId: deleteActorId,
+      actorName: deleteActorName,
+    }).catch(() => {});
+  });
 
   return NextResponse.json({ ok: true, id });
 }

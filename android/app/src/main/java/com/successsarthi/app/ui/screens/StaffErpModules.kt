@@ -124,7 +124,15 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.MorphButtonPhase
 import com.successsarthi.app.ui.components.MorphingActionButton
 import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
+import com.successsarthi.app.ui.components.SarthiDateField
+import com.successsarthi.app.ui.components.SarthiDateTimeField
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.SarthiTimeField
+import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
+import com.successsarthi.app.ui.components.isValidIsoDateTimeOrBlank
+import com.successsarthi.app.ui.components.parseOptionalDouble
+import com.successsarthi.app.ui.components.parseOptionalInt
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
@@ -739,8 +747,10 @@ fun BillingModule(
             val tuitionPrice = if (selectedStudent.feeDue > 0) {
                 selectedStudent.feeDue
             } else {
-                tuitionAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                tuitionAmountText.parseOptionalDouble()?.coerceAtLeast(0.0) ?: 0.0
             }
+            val customAmount = customAmountText.parseOptionalDouble()
+            val customAmountMissing = customLabel.isNotBlank() && (customAmount == null || customAmount <= 0.0)
             val cartItems = buildList {
                 if (includeTuition && tuitionPrice > 0) {
                     add(
@@ -754,14 +764,15 @@ fun BillingModule(
                 sellableItems.filter { it.sku in selectedSkus }.forEach { item ->
                     add(BillLineItem(label = item.title, qty = 1, price = item.price, sku = item.sku))
                 }
-                val customAmount = customAmountText.toDoubleOrNull() ?: 0.0
-                if (customLabel.isNotBlank() && customAmount > 0) {
+                if (customLabel.isNotBlank() && customAmount != null && customAmount > 0) {
                     add(BillLineItem(label = customLabel.trim(), qty = 1, price = customAmount))
                 }
             }
             val subtotal = cartItems.sumOf { it.price * it.qty }
-            val discount = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-            val lateFee = lateFeeText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            // Blank discount/late fee means "none" for the total; the fields
+            // themselves stay blank and are never rewritten as 0.
+            val discount = discountText.parseOptionalDouble()?.coerceAtLeast(0.0) ?: 0.0
+            val lateFee = lateFeeText.parseOptionalDouble()?.coerceAtLeast(0.0) ?: 0.0
             val total = (subtotal - discount + lateFee).coerceAtLeast(0.0)
             Surface(
                 color = SarthiColors.SurfaceWhite,
@@ -789,16 +800,18 @@ fun BillingModule(
                         )
                     }
                     if (includeTuition && selectedStudent.feeDue <= 0) {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = tuitionAmountText,
                             onValueChange = { tuitionAmountText = it },
-                            label = { Text("Tuition amount to charge (₹) *") },
-                            supportingText = {
-                                Text("No fee due is recorded for this student. The class monthly fee is suggested; edit and confirm the exact amount before billing.")
+                            label = "Tuition amount to charge (₹) *",
+                            decimal = true,
+                            minValue = 0.0,
+                            supportingText = "No fee due is recorded for this student. The class monthly fee is suggested; edit and confirm the exact amount before billing.",
+                            errorText = if (tuitionAmountText.isNotBlank() && tuitionPrice <= 0) {
+                                "Enter an amount above 0, or untick tuition above."
+                            } else {
+                                null
                             },
-                            isError = tuitionPrice <= 0,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -832,30 +845,35 @@ fun BillingModule(
                         keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    SarthiNumericField(
                         value = customAmountText,
                         onValueChange = { customAmountText = it },
-                        label = { Text("Custom amount (₹)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        label = "Custom amount (₹)",
+                        decimal = true,
+                        minValue = 0.0,
+                        errorText = if (customAmountMissing) {
+                            "Enter the custom amount, or clear the custom item label. Blank is not billed as ₹0."
+                        } else {
+                            null
+                        },
                         keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = discountText,
                             onValueChange = { discountText = it },
-                            label = { Text("Discount (₹)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = "Discount (₹)",
+                            decimal = true,
+                            minValue = 0.0,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = lateFeeText,
                             onValueChange = { lateFeeText = it },
-                            label = { Text("Late fee (₹)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = "Late fee (₹)",
+                            decimal = true,
+                            minValue = 0.0,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -907,7 +925,7 @@ fun BillingModule(
                         loadingLabel = "Saving Receipt...",
                         successLabel = "Receipt Recorded",
                         phase = receiptPhase,
-                        enabled = cartItems.isNotEmpty() && subtotal > 0.0 && (!includeTuition || tuitionPrice > 0),
+                        enabled = cartItems.isNotEmpty() && subtotal > 0.0 && !customAmountMissing && (!includeTuition || tuitionPrice > 0),
                         onClick = {
                             onCreateBill(
                                 selectedStudent,
@@ -1348,13 +1366,15 @@ fun AcademicsModule(
                             onSelect = { marksClassKey = it },
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = maxScoreText,
                             onValueChange = { maxScoreText = it },
-                            label = { Text("Max Marks", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(104.dp),
+                            label = "Max Marks",
+                            decimal = true,
+                            minValue = 1.0,
+                            required = true,
+                            errorText = if (maxScoreText.isBlank()) "Required" else null,
+                            modifier = Modifier.width(120.dp),
                         )
                     }
                     SarthiDropdown(
@@ -1373,7 +1393,7 @@ fun AcademicsModule(
                     if (classStudents.isEmpty()) {
                         Text("No students enrolled in $marksClassKey yet.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                     } else {
-                        val maxScore = maxScoreText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 100.0
+                        val maxScore = maxScoreText.parseOptionalDouble()?.takeIf { it > 0.0 } ?: 100.0
                         classStudents.forEach { stu ->
                             val existingScore = stu.marks.firstOrNull {
                                 it.subject.equals(marksSubject, ignoreCase = true) &&
@@ -1392,13 +1412,14 @@ fun AcademicsModule(
                                     Text(stu.name, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(stu.loginId, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.InkSubtle)
                                 }
-                                OutlinedTextField(
+                                SarthiNumericField(
                                     value = raw,
                                     onValueChange = { scoreDrafts[stu.id] = it },
-                                    label = { Text("Score") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    modifier = Modifier.width(88.dp),
+                                    label = "Score",
+                                    decimal = true,
+                                    minValue = 0.0,
+                                    maxValue = maxScore,
+                                    modifier = Modifier.width(104.dp),
                                 )
                                 StatusPill(
                                     text = grade,
@@ -1441,7 +1462,7 @@ fun AcademicsModule(
 
                         Button(
                             onClick = {
-                                val maxScore = maxScoreText.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 100.0
+                                val maxScore = maxScoreText.parseOptionalDouble()?.takeIf { it > 0.0 } ?: 100.0
                                 val entries = classStudents.mapNotNull { stu ->
                                     val txt = scoreDrafts[stu.id] ?: stu.marks.firstOrNull {
                                         it.subject.equals(marksSubject, ignoreCase = true) &&
@@ -1465,7 +1486,7 @@ fun AcademicsModule(
                                     if (ok) scoreDrafts.clear()
                                 }
                             },
-                            enabled = !isSubmittingMarks,
+                            enabled = !isSubmittingMarks && (maxScoreText.parseOptionalDouble()?.let { it > 0.0 } == true),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
@@ -1580,29 +1601,28 @@ fun AcademicsModule(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = slot,
-                                onValueChange = { slot = it },
-                                label = { Text("Date / Time Slot") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Right) }),
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = dueDate,
-                                onValueChange = { dueDate = it },
-                                label = { Text("Due Date (YYYY-MM-DD)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        SarthiDateTimeField(
+                            value = slot,
+                            onValueChange = { slot = it },
+                            label = "Date / Time Slot",
+                            allowFreeText = true,
+                            placeholder = "e.g. Monday, Period 2 — or pick a date & time",
+                            keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        SarthiDateField(
+                            value = dueDate,
+                            onValueChange = { dueDate = it },
+                            label = "Due Date",
+                            supportingText = if (kind == "homework") {
+                                "Leave blank to use tomorrow for homework."
+                            } else {
+                                null
+                            },
+                            imeAction = ImeAction.Done,
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
 
                         UnifiedFileUploaderBar(
                             label = "Add Attachment (Camera / Gallery / PDF)",
@@ -1748,7 +1768,7 @@ fun AcademicsModule(
                                     }
                                 }
                             },
-                            enabled = !isPublishingAcademic && title.isNotBlank() && pubSubject.isNotBlank(),
+                            enabled = !isPublishingAcademic && title.isNotBlank() && pubSubject.isNotBlank() && isValidIsoDateOrBlank(dueDate.trim()),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
@@ -2314,14 +2334,11 @@ fun NoticesModule(
                         }
                     }
                     if (noticeStatus == "scheduled") {
-                        OutlinedTextField(
+                        SarthiDateTimeField(
                             value = scheduledAt,
                             onValueChange = { scheduledAt = it },
-                            label = { Text("Schedule Date & Time *") },
-                            placeholder = { Text("2027-01-05 09:30") },
-                            supportingText = { Text("Format: yyyy-MM-dd HH:mm (24-hour)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            label = "Schedule Date & Time *",
+                            required = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -2344,7 +2361,8 @@ fun NoticesModule(
                                 }
                             }
                         },
-                        enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()) && (noticeStatus != "scheduled" || scheduledAt.isNotBlank()),
+                        enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()) &&
+                            (noticeStatus != "scheduled" || (scheduledAt.isNotBlank() && isValidIsoDateTimeOrBlank(scheduledAt.trim()))),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
@@ -2535,17 +2553,20 @@ fun InventoryModule(
         val cleanSku = formSku.trim().uppercase()
         val rawPrice = formPrice.trim()
         val rawStock = formStock.trim()
-        val parsedPrice = if (rawPrice.isEmpty()) 0.0 else rawPrice.toDoubleOrNull()
-        val parsedStock = if (rawStock.isEmpty()) 0 else rawStock.toIntOrNull()
+        // Blank is not silently 0: type 0 for a free item / out of stock.
+        val parsedPrice = rawPrice.parseOptionalDouble()
+        val parsedStock = rawStock.parseOptionalInt()
 
         skuError = if (cleanSku.isEmpty()) "SKU is required." else null
         titleError = if (cleanTitle.isEmpty()) "Item title is required." else null
         priceError = when {
+            rawPrice.isEmpty() -> "Price is required (type 0 if free)."
             parsedPrice == null -> "Enter a valid price."
             parsedPrice < 0.0 -> "Price cannot be negative."
             else -> null
         }
         stockError = when {
+            rawStock.isEmpty() -> "Stock is required (type 0 if out of stock)."
             parsedStock == null -> "Enter a valid whole number."
             parsedStock < 0 -> "Stock cannot be negative."
             else -> null
@@ -2876,42 +2897,32 @@ fun InventoryModule(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = formPrice,
                             onValueChange = {
                                 formPrice = it
                                 priceError = null
                                 formError = null
                             },
-                            label = { Text("Price (₹)") },
-                            isError = priceError != null,
-                            supportingText = priceError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
-                            singleLine = true,
+                            label = "Price (₹)",
+                            decimal = true,
+                            minValue = 0.0,
+                            errorText = priceError,
                             enabled = !isSaving,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = formStock,
                             onValueChange = {
-                                formStock = it.filter { ch -> ch.isDigit() }
+                                formStock = it
                                 stockError = null
                                 formError = null
                             },
-                            label = { Text("Stock") },
-                            isError = stockError != null,
-                            supportingText = stockError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
-                            singleLine = true,
+                            label = "Stock",
+                            minValue = 0.0,
+                            errorText = stockError,
                             enabled = !isSaving,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Done,
-                            ),
+                            imeAction = ImeAction.Done,
                             modifier = Modifier.weight(0.8f),
                         )
                     }
@@ -3003,7 +3014,7 @@ fun AdminUsersModule(
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
 ) {
     if (adminConsole == null) {
-        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and role logs.")
+        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and notification deliveries.")
         return
     }
     val vm = rememberSarthiViewModel()
@@ -3015,7 +3026,7 @@ fun AdminUsersModule(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(0 to "Users (${adminConsole.users.size})", 1 to "Audit (${adminConsole.accountAudit.size})", 2 to "Outbox (${adminConsole.notifications.size})")) { (idx, label) ->
+            items(listOf(0 to "Users (${adminConsole.users.size})", 1 to "Notifications (${adminConsole.notifications.count { it.status == "failed" || it.status == "pending" }} to review)", 2 to "Outbox (${adminConsole.notifications.size})")) { (idx, label) ->
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
@@ -3118,29 +3129,115 @@ fun AdminUsersModule(
                 }
             }
             1 -> {
-                val entries = adminConsole.accountAudit.filter { entry ->
-                    query.isBlank() ||
-                        entry.action.lowercase().contains(query) ||
-                        (entry.actorEmail ?: "").lowercase().contains(query) ||
-                        (entry.targetEmail ?: "").lowercase().contains(query)
+                // Notifications: delivery health at a glance + items that need
+                // attention. Full history stays in the Outbox tab.
+                val all = adminConsole.notifications
+                val sentCount = all.count { it.status == "sent" }
+                val pendingCount = all.count { it.status == "pending" }
+                val failedCount = all.count { it.status == "failed" }
+                Surface(
+                    color = SarthiColors.SurfaceWhite,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, SarthiColors.Border),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Notification Delivery",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SarthiColors.Navy,
+                        )
+                        Text(
+                            "${all.size} total · $sentCount sent · $pendingCount pending · $failedCount failed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SarthiColors.InkMuted,
+                        )
+                        val byChannel = all.groupingBy { it.channel.ifBlank { "unknown" } }.eachCount()
+                        if (byChannel.isNotEmpty()) {
+                            Text(
+                                byChannel.entries.sortedByDescending { it.value }
+                                    .joinToString(" · ") { (channel, count) -> "$channel: $count" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkSubtle,
+                            )
+                        }
+                        if (failedCount > 0) {
+                            InlineNoticeBanner(
+                                message = "$failedCount notification(s) failed to deliver. Retry them below or check the recipient details in Outbox.",
+                                isError = true,
+                            )
+                        } else if (all.isNotEmpty()) {
+                            InlineNoticeBanner(
+                                message = "No failed notifications. Pending items will be sent automatically.",
+                                isSuccess = true,
+                            )
+                        }
+                    }
                 }
-                if (entries.isEmpty()) {
-                    EmptyStateCard(Icons.Outlined.Shield, "No Audit Entries", "Account and role changes will appear here.")
+                val attention = all.filter { entry ->
+                    (entry.status == "failed" || entry.status == "pending") &&
+                        (query.isBlank() ||
+                            entry.channel.lowercase().contains(query) ||
+                            entry.status.lowercase().contains(query) ||
+                            entry.recipient.lowercase().contains(query) ||
+                            entry.subject.lowercase().contains(query) ||
+                            entry.eventType.lowercase().contains(query))
                 }
-                entries.take(100).forEach { entry ->
+                Text(
+                    "Needs Attention (${attention.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SarthiColors.Navy,
+                )
+                if (attention.isEmpty()) {
+                    EmptyStateCard(
+                        Icons.Outlined.Campaign,
+                        if (all.isEmpty()) "No Notifications Yet" else "All Caught Up",
+                        if (all.isEmpty()) {
+                            "Fee reminders, marks notices and other deliveries will appear here."
+                        } else {
+                            "Nothing is failed or pending. See Outbox for the full delivery history."
+                        },
+                    )
+                }
+                attention.take(100).forEach { entry ->
                     Surface(
                         color = SarthiColors.SurfaceWhite,
                         shape = MaterialTheme.shapes.medium,
                         border = BorderStroke(1.dp, SarthiColors.Border),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(entry.action, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            Text(
-                                "${entry.actorEmail ?: entry.actorUid} -> ${entry.targetEmail ?: entry.targetUid}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SarthiColors.InkMuted,
-                            )
-                            Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.subject.ifBlank { entry.eventType }, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                    Text(
+                                        "${entry.channel} · ${entry.recipient} · attempts ${entry.attempts}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                    )
+                                    entry.lastError?.takeIf { it.isNotBlank() }?.let { error ->
+                                        Text(error, style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+                                    }
+                                    Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                }
+                                StatusPill(
+                                    entry.status.uppercase(),
+                                    if (entry.status == "failed") SarthiColors.DangerBg else SarthiColors.GoldSoft,
+                                    if (entry.status == "failed") SarthiColors.DangerText else SarthiColors.GoldDark,
+                                )
+                            }
+                            if (isOwner) {
+                                val retryBusy = "notif_retry_${entry.id}" in busyKeys
+                                OutlinedButton(
+                                    onClick = { vm?.retryNotification(entry.id) },
+                                    enabled = !retryBusy,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(
+                                        if (retryBusy) "Retrying..." else "Retry Notification",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3418,7 +3515,13 @@ fun CloudScopeSettingsModule(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Attendance, IDs & Storage", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                OutlinedTextField(value = cutoffTime, onValueChange = { cutoffTime = it }, label = { Text("Late Attendance Cutoff (HH:mm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                SarthiTimeField(
+                    value = cutoffTime,
+                    onValueChange = { cutoffTime = it },
+                    label = "Late Attendance Cutoff",
+                    supportingText = "24-hour time, e.g. 09:30. Blank keeps the saved cutoff.",
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 HorizontalDivider(color = SarthiColors.Border)
                 Row(
@@ -3454,8 +3557,8 @@ fun CloudScopeSettingsModule(
                 }
 
                 val previewSchoolId = remember(prefix, nextSeq, padding, suffix) {
-                    val seq = (nextSeq.toIntOrNull() ?: 1).coerceAtLeast(1)
-                    val pad = (padding.toIntOrNull() ?: 3).coerceIn(0, 8)
+                    val seq = (nextSeq.parseOptionalInt() ?: settings.studentIdNextSeq).coerceAtLeast(1)
+                    val pad = (padding.parseOptionalInt() ?: settings.studentIdPadding).coerceIn(0, 8)
                     val numStr = if (pad > 0) seq.toString().padStart(pad, '0') else seq.toString()
                     "$prefix$numStr$suffix"
                 }
@@ -3466,22 +3569,23 @@ fun CloudScopeSettingsModule(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(
+                    SarthiNumericField(
                         value = nextSeq,
-                        onValueChange = { nextSeq = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Next #") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        onValueChange = { nextSeq = it },
+                        label = "Next #",
+                        minValue = 1.0,
+                        supportingText = "Blank keeps saved",
                         modifier = Modifier.weight(0.7f),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    SarthiNumericField(
                         value = padding,
-                        onValueChange = { padding = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Padding") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        onValueChange = { padding = it },
+                        label = "Padding",
+                        minValue = 0.0,
+                        maxValue = 8.0,
+                        supportingText = "Blank keeps saved",
                         modifier = Modifier.weight(0.7f),
                     )
                     OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("Suffix") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -3489,8 +3593,8 @@ fun CloudScopeSettingsModule(
 
                 if (hasCoaching) {
                     val previewCoachingId = remember(coachingPrefix, coachingNextSeq, coachingPadding, coachingSuffix) {
-                        val seq = (coachingNextSeq.toIntOrNull() ?: 1).coerceAtLeast(1)
-                        val pad = (coachingPadding.toIntOrNull() ?: 3).coerceIn(0, 8)
+                        val seq = (coachingNextSeq.parseOptionalInt() ?: (settings.coachingIdNextSeq ?: 1)).coerceAtLeast(1)
+                        val pad = (coachingPadding.parseOptionalInt() ?: (settings.coachingIdPadding ?: 3)).coerceIn(0, 8)
                         val numStr = if (pad > 0) seq.toString().padStart(pad, '0') else seq.toString()
                         "$coachingPrefix$numStr$coachingSuffix"
                     }
@@ -3502,22 +3606,23 @@ fun CloudScopeSettingsModule(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = coachingPrefix, onValueChange = { coachingPrefix = it }, label = { Text("Coaching Prefix") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = coachingNextSeq,
-                            onValueChange = { coachingNextSeq = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Start #") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            onValueChange = { coachingNextSeq = it },
+                            label = "Start #",
+                            minValue = 1.0,
+                            supportingText = "Blank keeps saved",
                             modifier = Modifier.weight(0.7f),
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = coachingPadding,
-                            onValueChange = { coachingPadding = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Padding") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            onValueChange = { coachingPadding = it },
+                            label = "Padding",
+                            minValue = 0.0,
+                            maxValue = 8.0,
+                            supportingText = "Blank keeps saved",
                             modifier = Modifier.weight(0.7f),
                         )
                         OutlinedTextField(value = coachingSuffix, onValueChange = { coachingSuffix = it }, label = { Text("Suffix") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -3571,16 +3676,16 @@ fun CloudScopeSettingsModule(
                                 libraryCountDisplay = libraryCountDisplay.trim(),
                                 showTopperBanner = showTopperBanner,
                                 featuredTopperStudentId = featuredTopperId,
-                                cutoffTime = cutoffTime.trim(),
+                                cutoffTime = cutoffTime.trim().ifBlank { settings.cutoffTime },
                                 studentIdPrefix = prefix.trim(),
-                                studentIdNextSeq = (nextSeq.toIntOrNull() ?: 1).coerceAtLeast(1),
-                                studentIdPadding = (padding.toIntOrNull() ?: 3).coerceIn(0, 8),
+                                studentIdNextSeq = (nextSeq.parseOptionalInt() ?: settings.studentIdNextSeq).coerceAtLeast(1),
+                                studentIdPadding = (padding.parseOptionalInt() ?: settings.studentIdPadding).coerceIn(0, 8),
                                 studentIdSuffix = suffix.trim(),
                                 hasCoaching = hasCoaching,
                                 sectionsEnabled = sectionsEnabled,
                                 coachingIdPrefix = coachingPrefix.trim().ifBlank { "SC-2026-" },
-                                coachingIdNextSeq = (coachingNextSeq.toIntOrNull() ?: 1).coerceAtLeast(1),
-                                coachingIdPadding = (coachingPadding.toIntOrNull() ?: 3).coerceIn(0, 8),
+                                coachingIdNextSeq = (coachingNextSeq.parseOptionalInt() ?: (settings.coachingIdNextSeq ?: 1)).coerceAtLeast(1),
+                                coachingIdPadding = (coachingPadding.parseOptionalInt() ?: (settings.coachingIdPadding ?: 3)).coerceIn(0, 8),
                                 coachingIdSuffix = coachingSuffix.trim(),
                                 r2BucketName = bucket.trim(),
                             )

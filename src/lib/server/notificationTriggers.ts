@@ -2,6 +2,12 @@ import 'server-only';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { formatClassLabel } from '@/lib/erpHelpers';
 import {
+  ADMIN_CHANGE_COLLECTIONS,
+  fingerprintAdminChange,
+  planAdminChangeNotifications,
+  type AdminChangeDispatch,
+} from '@/lib/notifications/adminChanges';
+import {
   getActiveStaffProfilesByRoles,
   resolveClassTeacherRecipients,
   resolveStaffProfileRecipient,
@@ -9,15 +15,9 @@ import {
   type NotificationRecipient,
 } from '@/lib/notifications/eventMatrix';
 import type {
-  AcademicItem,
   AdmissionRecord,
   AttendanceEvent,
-  FeeBill,
-  HolidayEvent,
-  InventoryItem,
   NoticeRecord,
-  SchoolClass,
-  StaffRecord,
   StudentRecord,
 } from '@/types/erp';
 import {
@@ -292,10 +292,27 @@ export async function notifyUserRoleOrStatusChanged(
       bucket: new Date().toISOString().slice(0, 16),
       title: 'Your Portal Role Was Updated',
       body: `Your role changed from ${params.previousRole} to ${params.nextRole} by ${params.actorName}.`,
-      recipients: [targetRecipient, ...owners],
+      recipients: [targetRecipient],
       actorId: params.actorId,
       actorName: params.actorName,
       actionRoute: 'overview',
+      data: {
+        targetUserId: params.targetUserId,
+        previousRole: params.previousRole,
+        nextRole: params.nextRole,
+      },
+    });
+    await dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: 'auth.role_changed',
+      entityId: `${params.targetUserId}:${params.nextRole}`,
+      bucket: new Date().toISOString().slice(0, 16),
+      title: 'User role updated',
+      body: `${params.actorName} changed ${params.targetEmail || params.targetUserId}'s role from ${params.previousRole} to ${params.nextRole}.`,
+      recipients: owners,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actionRoute: 'audit',
       data: {
         targetUserId: params.targetUserId,
         previousRole: params.previousRole,
@@ -311,11 +328,31 @@ export async function notifyUserRoleOrStatusChanged(
       entityId: `${params.targetUserId}:${params.nextStatus}`,
       bucket: new Date().toISOString().slice(0, 16),
       title: `Account Status: ${params.nextStatus.replace('_', ' ')}`,
-      body: `Account access status for ${params.targetEmail || params.targetUserId} changed to ${params.nextStatus.replace('_', ' ')}.`,
-      recipients: [targetRecipient, ...owners],
+      body: `${params.actorName} changed the account access status for ${params.targetEmail || params.targetUserId} to ${params.nextStatus.replace('_', ' ')}.`,
+      recipients: [targetRecipient],
       actorId: params.actorId,
       actorName: params.actorName,
       actionRoute: 'overview',
+      data: {
+        targetUserId: params.targetUserId,
+        previousStatus: params.previousStatus,
+        nextStatus: params.nextStatus,
+      },
+    });
+  }
+
+  if (params.nextStatus !== params.previousStatus) {
+    await dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: 'auth.access_status_changed',
+      entityId: `${params.targetUserId}:${params.nextStatus}`,
+      bucket: new Date().toISOString().slice(0, 16),
+      title: `Account status updated: ${params.nextStatus.replace('_', ' ')}`,
+      body: `${params.actorName} changed the account access status for ${params.targetEmail || params.targetUserId} to ${params.nextStatus.replace('_', ' ')}.`,
+      recipients: owners,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actionRoute: 'audit',
       data: {
         targetUserId: params.targetUserId,
         previousStatus: params.previousStatus,
@@ -419,7 +456,7 @@ export async function notifyStudentPasswordEvent(
     bucket: new Date().toISOString().slice(0, 16),
     title: isReset ? 'Portal Password Reset' : 'Password Updated Successfully',
     body: isReset
-      ? `Your Student Portal password (${params.loginId}) was reset by school administration. You will be asked to set a new password on next sign-in.`
+      ? `Your Student Portal password (${params.loginId}) was reset by ${params.actorName}. You will be asked to set a new password on next sign-in.`
       : `Your Student Portal password (${params.loginId}) was updated. Contact the school office if you did not make this change.`,
     recipients,
     actorId: params.actorId,
@@ -513,25 +550,115 @@ export async function notifySettingsUpdated(
     cutoffTime: string;
     actorId: string;
     actorName: string;
+    /** Labels of fields that actually changed; empty array = no-op, skip. */
+    changedLabels?: string[];
+    mutationAt?: string;
+  }
+): Promise<void> {
+  if (params.changedLabels && params.changedLabels.length === 0) return;
+  const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  if (!dir) return;
+  const minute = (params.mutationAt || new Date().toISOString()).slice(0, 16);
+  const labels = (params.changedLabels ?? []).slice(0, 8);
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'settings.updated',
+    entityId: `settings:${params.schoolId}`,
+    bucket: `${fingerprintAdminChange(['settings', labels, params.cutoffTime])}:${minute}`,
+    title: 'School settings updated',
+    body:
+      `${params.actorName} updated school settings for ${params.schoolName}` +
+      (labels.length > 0 ? ` (${labels.join(', ')})` : '') +
+      `. Attendance cutoff: ${params.cutoffTime}.`,
+    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'audit',
+    data: {
+      cutoffTime: params.cutoffTime,
+      ...(labels.length > 0 ? { changedFields: labels.join(', ') } : {}),
+    },
+  });
+}
+
+export async function notifyWebsitePublished(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    version: number;
+    rolledBack?: boolean;
+    actorId: string;
+    actorName: string;
   }
 ): Promise<void> {
   const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
   if (!dir) return;
   await dispatchBusinessNotification(supabase, {
     schoolId: params.schoolId,
-    eventType: 'settings.updated',
-    entityId: `settings:${params.schoolId}`,
-    bucket: new Date().toISOString().slice(0, 16),
-    title: 'School Settings Updated',
-    body: `${params.actorName} updated settings for ${params.schoolName} (Attendance cutoff: ${params.cutoffTime}).`,
+    eventType: 'website.published',
+    entityId: `website:${params.schoolId}:v${params.version}`,
+    title: params.rolledBack
+      ? `Website rolled back (v${params.version})`
+      : `Website published (v${params.version})`,
+    body: `${params.actorName} ${params.rolledBack ? 'rolled back the website configuration, published as' : 'published website version'} v${params.version}.`,
     recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
     actorId: params.actorId,
     actorName: params.actorName,
-    actionRoute: 'settings',
-    data: { cutoffTime: params.cutoffTime },
+    actionRoute: 'audit',
+    data: { version: params.version, rolledBack: Boolean(params.rolledBack) },
   });
 }
 
+async function executeAdminChangeDispatches(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    collection: string;
+    record: Record<string, unknown>;
+    dispatches: AdminChangeDispatch[];
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  for (const dispatch of params.dispatches) {
+    if (dispatch.via === 'notice_dispatch') {
+      const channel = String(params.record.channel || 'portal_push').toLowerCase();
+      if (channel === 'whatsapp' || channel === 'both') {
+        // Channel-aware publish incl. WhatsApp outbox (dedupes by notice id).
+        await dispatchNotice(supabase, {
+          schoolId: params.schoolId,
+          notice: params.record as unknown as NoticeRecord,
+          actorId: params.actorId,
+          actorName: params.actorName,
+        });
+        continue;
+      }
+      // Portal-push publish goes through the planner dispatch so the
+      // fingerprint+minute bucket lets a re-publish after unpublish notify
+      // again, while a retried dispatch of the same publish dedupes.
+    }
+    await dispatchBusinessNotification(supabase, {
+      schoolId: params.schoolId,
+      eventType: dispatch.eventType,
+      entityId: dispatch.entityId,
+      bucket: dispatch.bucket,
+      title: dispatch.title,
+      body: dispatch.body,
+      recipients: dispatch.recipients,
+      actorId: params.actorId,
+      actorName: params.actorName,
+      actionRoute: dispatch.actionRoute,
+      data: dispatch.data,
+    });
+  }
+}
+
+/**
+ * Generic + domain notifications for one committed ERP upsert batch.
+ * Planning (recipients, transitions, no-op suppression, dedupe bucket) lives
+ * in the pure planner; this function only loads the directory and executes.
+ * Admission creation keeps its dedicated email + enquiry flow.
+ */
 export async function notifyErpCollectionMutation(
   supabase: SupabaseClient,
   params: {
@@ -541,341 +668,251 @@ export async function notifyErpCollectionMutation(
     previousById: Map<string, Record<string, unknown>>;
     actorId: string;
     actorName: string;
+    mutationAt?: string;
   }
 ): Promise<void> {
   const { schoolId, collection, records, previousById, actorId, actorName } = params;
-  if (records.length === 0) return;
-
-  const supported = new Set([
-    'students',
-    'admissions',
-    'staff',
-    'classes',
-    'attendance',
-    'bills',
-    'notices',
-    'academics',
-    'inventory',
-    'holidays',
-    'content',
-  ]);
-  if (!supported.has(collection)) return;
+  if (records.length === 0 || !ADMIN_CHANGE_COLLECTIONS[collection]) return;
 
   const dir = await loadNotificationDirectory(supabase, schoolId).catch(() => null);
   if (!dir) return;
-
-  const nowBucket = new Date().toISOString().slice(0, 16);
+  const mutationAt = params.mutationAt || new Date().toISOString();
 
   for (const raw of records.slice(0, 25)) {
     const id = String(raw.id || '');
-    const prev = previousById.get(id);
+    if (!id) continue;
+    const prev = previousById.get(id) ?? null;
 
-    if (collection === 'notices') {
-      const notice = raw as unknown as NoticeRecord;
-      if (prev && prev.status === 'sent' && notice.status === 'sent') continue;
-      if (notice.status !== 'sent') continue;
-      // Channel is honoured server-side: portal_push/both send push,
-      // whatsapp/both queue WhatsApp outbox rows (see noticeDispatch).
-      await dispatchNotice(supabase, {
-        schoolId,
-        notice,
-        actorId,
-        actorName,
-      });
-    } else if (collection === 'academics') {
-      const item = raw as unknown as AcademicItem;
-      if (!item.published) continue;
-      if (prev && prev.published === true && prev.title === item.title && prev.dateOrSlot === item.dateOrSlot) {
-        continue;
-      }
-      const clsLower = item.className.trim().toLowerCase();
-      const secLower = item.section.trim().toLowerCase();
-      const targetStudents = dir.students.filter(
-        (s) =>
-          s.status !== 'transferred' &&
-          s.className.trim().toLowerCase() === clsLower &&
-          (!secLower || s.section.trim().toLowerCase() === secLower)
-      );
-      const recipients: NotificationRecipient[] = targetStudents.map((s) => ({
-        recipientType: 'student',
-        recipientId: s.id,
-        recipientRole: 'student',
-        displayName: s.name,
-      }));
-      recipients.push(
-        ...resolveClassTeacherRecipients({
-          className: item.className,
-          section: item.section,
-          classes: dir.classes,
-          staff: dir.staff,
-          profiles: dir.profiles,
-        })
-      );
-      const kindLabel = item.kind === 'homework' ? 'Homework' : item.kind === 'exam' ? 'Exam Schedule' : 'Timetable';
-      const itemClassLabel = formatClassLabel(item.className, item.section, Boolean(item.section));
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'academics.published',
-        entityId: item.id,
-        bucket: prev ? nowBucket : undefined,
-        title: `New ${kindLabel}: ${item.subject}`,
-        body: `${item.title} (${itemClassLabel}) — ${item.dateOrSlot}.`,
-        recipients,
-        actorId,
-        actorName: item.teacherName || actorName,
-        actionRoute: 'academics',
-        data: {
-          academicId: item.id,
-          kind: item.kind,
-          className: item.className,
-          section: item.section,
-        },
-      });
-    } else if (collection === 'bills') {
-      const bill = raw as unknown as FeeBill;
-      const isNew = !prev;
-      const statusChanged = prev && prev.status !== bill.status;
-      if (!isNew && !statusChanged) continue;
-
-      const recipients: NotificationRecipient[] = [];
-      if (bill.studentId) {
-        recipients.push({
-          recipientType: 'student',
-          recipientId: bill.studentId,
-          recipientRole: 'student',
-          displayName: bill.studentName,
-        });
-      }
-      recipients.push(...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']));
-
-      const eventType: NotificationEventType =
-        bill.status === 'paid'
-          ? 'billing.bill_paid'
-          : isNew
-            ? 'billing.bill_created'
-            : 'billing.bill_status_updated';
-      const title =
-        bill.status === 'paid'
-          ? `Fee Payment Confirmed (${bill.billNumber})`
-          : isNew
-            ? `New Fee Invoice (${bill.billNumber})`
-            : `Invoice Updated: ${bill.status.toUpperCase()}`;
-      const body = `${bill.studentName} (${bill.className}) — ₹${bill.total} via ${bill.paymentMode.toUpperCase()}. Status: ${bill.status}.`;
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType,
-        entityId: `${bill.id}:${bill.status}`,
-        title,
-        body,
-        recipients,
-        actorId,
-        actorName,
-        actionRoute: 'fees',
-        data: {
-          billId: bill.id,
-          billNumber: bill.billNumber,
-          status: bill.status,
-          total: bill.total,
-        },
-      });
-    } else if (collection === 'students') {
-      const student = raw as unknown as StudentRecord;
-      if (!prev) {
-        const recipients: NotificationRecipient[] = [
-          ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
-          ...resolveClassTeacherRecipients({
-            className: student.className,
-            section: student.section,
-            classes: dir.classes,
-            staff: dir.staff,
-            profiles: dir.profiles,
-          }),
-        ];
-        const studentClassLabel = formatClassLabel(student.className, student.section, Boolean(student.section));
-        await dispatchBusinessNotification(supabase, {
-          schoolId,
-          eventType: 'students.enrolled',
-          entityId: student.id,
-          title: `Student Enrolled: ${student.name}`,
-          body: `${student.name} (${student.loginId || student.id}) joined Class ${studentClassLabel}.`,
-          recipients,
-          actorId,
-          actorName,
-          actionRoute: 'people',
-          data: { studentId: student.id, className: studentClassLabel },
-        });
-      } else if (prev.cardStatus !== 'revoked' && student.cardStatus === 'revoked') {
-        const recipients: NotificationRecipient[] = [
-          { recipientType: 'student', recipientId: student.id, recipientRole: 'student', displayName: student.name },
-          ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
-        ];
-        await dispatchBusinessNotification(supabase, {
-          schoolId,
-          eventType: 'students.card_revoked',
-          entityId: `${student.id}:revoked`,
-          bucket: nowBucket,
-          title: 'NFC Card Revoked',
-          body: `The NFC attendance card for ${student.name} (${student.loginId || student.id}) has been revoked by administration.`,
-          recipients,
-          actorId,
-          actorName,
-          actionRoute: 'attendance',
-          data: { studentId: student.id },
-        });
-      }
-    } else if (collection === 'admissions') {
+    if (collection === 'admissions' && !prev) {
       const adm = raw as unknown as AdmissionRecord;
-      if (!prev) {
-        await notifyAdmissionSubmitted(supabase, {
-          schoolId,
-          admissionId: adm.id,
-          applicantName: adm.applicantName,
-          targetClass: adm.targetClass,
-          guardianName: adm.guardianName,
-        });
-      } else if (prev.status !== adm.status) {
-        await dispatchBusinessNotification(supabase, {
-          schoolId,
-          eventType: 'admissions.status_updated',
-          entityId: `${adm.id}:${adm.status}`,
-          title: `Admission ${adm.status.toUpperCase()}: ${adm.applicantName}`,
-          body: `${adm.applicantName}'s enquiry for ${adm.targetClass} moved from ${String(prev.status)} to ${adm.status}.`,
-          recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']),
-          actorId,
-          actorName,
-          actionRoute: 'people',
-          data: { admissionId: adm.id, status: adm.status },
-        });
-      }
-    } else if (collection === 'classes') {
-      const cls = raw as unknown as SchoolClass;
-      if (prev && prev.teacherName === cls.teacherName && prev.classTeacherId === cls.classTeacherId) continue;
-      if (!cls.teacherName && !cls.classTeacherId) continue;
-      const teacherRecipients = resolveClassTeacherRecipients({
-        className: cls.name,
-        section: cls.section,
-        classes: [cls],
-        staff: dir.staff,
-        profiles: dir.profiles,
-      });
-      const clsLabel = formatClassLabel(cls.name, cls.section, Boolean(cls.section));
-      await dispatchBusinessNotification(supabase, {
+      await notifyAdmissionSubmitted(supabase, {
         schoolId,
-        eventType: 'classes.teacher_assigned',
-        entityId: `${cls.id}:${cls.classTeacherId || cls.teacherName}`,
-        title: `Class Teacher Assigned: ${clsLabel}`,
-        body: `${cls.teacherName} is assigned as Class Teacher for ${clsLabel}.`,
-        recipients: [...teacherRecipients, ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive'])],
-        actorId,
-        actorName,
-        actionRoute: 'attendance',
-        data: { classId: cls.id, className: clsLabel },
+        admissionId: adm.id,
+        applicantName: adm.applicantName,
+        targetClass: adm.targetClass,
+        guardianName: adm.guardianName,
       });
-    } else if (collection === 'staff') {
-      const st = raw as unknown as StaffRecord;
-      const matched = resolveStaffProfileRecipient({ staffRecord: st, profiles: dir.profiles });
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'staff.profile_updated',
-        entityId: `${st.id}:${prev ? 'upd' : 'new'}`,
-        bucket: nowBucket,
-        title: prev ? 'Your Assignments Were Updated' : `Welcome to ${schoolId}`,
-        body: `Profile updated for ${st.name}. Classes: ${(st.assignedClasses ?? []).join(', ') || 'None'}. Subjects: ${(st.assignedSubjects ?? []).join(', ') || 'General'}.`,
-        recipients: matched,
-        actorId,
-        actorName,
-        actionRoute: 'overview',
-        data: { staffId: st.id },
-      });
-    } else if (collection === 'attendance') {
-      const evt = raw as unknown as AttendanceEvent;
-      if (evt.eventType !== 'manual_correction' || prev) continue;
-      const recipients: NotificationRecipient[] = [
-        ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
-      ];
-      if (evt.personType === 'student' && evt.personId) {
-        recipients.push({
-          recipientType: 'student',
-          recipientId: evt.personId,
-          recipientRole: 'student',
-          displayName: evt.personName,
-        });
-      }
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'attendance.manual_correction',
-        entityId: evt.id,
-        title: `Attendance Corrected: ${evt.personName}`,
-        body: `${evt.personName}'s attendance on ${evt.dateKey} was manually updated by ${actorName}.`,
-        recipients,
-        actorId,
-        actorName,
-        actionRoute: 'attendance',
-        data: { personId: evt.personId, dateKey: evt.dateKey },
-      });
-    } else if (collection === 'inventory') {
-      const item = raw as unknown as InventoryItem;
-      const issuedChanged = (prev?.issuedTo || '') !== (item.issuedTo || '') && Boolean(item.issuedTo);
-      if (!issuedChanged) continue;
-      const studentMatch = dir.students.find(
-        (s) =>
-          s.id === item.issuedTo ||
-          s.loginId === item.issuedTo ||
-          s.name.trim().toLowerCase() === String(item.issuedTo || '').trim().toLowerCase()
-      );
-      const recipients: NotificationRecipient[] = studentMatch
-        ? [{ recipientType: 'student', recipientId: studentMatch.id, recipientRole: 'student', displayName: studentMatch.name }]
-        : getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff']);
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'inventory.item_issued',
-        entityId: `${item.id}:${item.issuedTo}`,
-        bucket: nowBucket,
-        title: `Item Issued: ${item.title}`,
-        body: `${item.title} was issued to ${item.issuedTo}.${item.dueDate ? ` Due date: ${item.dueDate}.` : ''}`,
-        recipients,
-        actorId,
-        actorName,
-        actionRoute: 'operations',
-        data: { inventoryId: item.id },
-      });
-    } else if (collection === 'holidays') {
-      const hol = raw as unknown as HolidayEvent;
-      if (prev) continue;
-      const recipients: NotificationRecipient[] = [
-        ...dir.students
-          .filter((s) => s.status !== 'transferred')
-          .map((s) => ({ recipientType: 'student' as const, recipientId: s.id, recipientRole: 'student' as const, displayName: s.name })),
-        ...getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive', 'staff', 'teacher']),
-      ];
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'holidays.published',
-        entityId: hol.id,
-        title: `${hol.kind === 'holiday' ? 'Holiday' : hol.kind === 'exam' ? 'Exam' : 'School Event'}: ${hol.title}`,
-        body: `Scheduled on ${hol.date}. Check your school calendar for details.`,
-        recipients,
-        actorId,
-        actorName,
-        actionRoute: 'notices',
-        data: { holidayId: hol.id, date: hol.date, kind: hol.kind },
-      });
-    } else if (collection === 'content') {
-      await dispatchBusinessNotification(supabase, {
-        schoolId,
-        eventType: 'content.updated',
-        entityId: id,
-        bucket: nowBucket,
-        title: 'Website Content Updated',
-        body: `${actorName} updated public website content (${String(raw.title || id)}).`,
-        recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner']),
-        actorId,
-        actorName,
-        actionRoute: 'cms',
-        data: { contentId: id },
-      });
+      continue;
     }
+
+    const dispatches = planAdminChangeNotifications({
+      collection,
+      record: raw,
+      previous: prev,
+      actorId,
+      actorName,
+      directory: dir,
+      mutationAt,
+    });
+    await executeAdminChangeDispatches(supabase, {
+      schoolId,
+      collection,
+      record: raw,
+      dispatches,
+      actorId,
+      actorName,
+    });
   }
+}
+
+/** Notifications for one committed ERP delete (record = deleted snapshot). */
+export async function notifyErpCollectionDeletion(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    collection: string;
+    record: Record<string, unknown>;
+    actorId: string;
+    actorName: string;
+    mutationAt?: string;
+  }
+): Promise<void> {
+  const { schoolId, collection, record, actorId, actorName } = params;
+  if (!ADMIN_CHANGE_COLLECTIONS[collection]) return;
+  const dir = await loadNotificationDirectory(supabase, schoolId).catch(() => null);
+  if (!dir) return;
+  const dispatches = planAdminChangeNotifications({
+    collection,
+    record,
+    previous: record,
+    deleted: true,
+    actorId,
+    actorName,
+    directory: dir,
+    mutationAt: params.mutationAt || new Date().toISOString(),
+  });
+  await executeAdminChangeDispatches(supabase, {
+    schoolId,
+    collection,
+    record,
+    dispatches,
+    actorId,
+    actorName,
+  });
+}
+
+export interface FeeOfferNotificationInput {
+  id: string;
+  code: string;
+  title: string;
+  description?: string;
+  offerType?: string;
+  scope: string;
+  isPublic?: boolean;
+  isActive: boolean;
+  targetClassNames: string[];
+  targetStudentIds: string[];
+  discountPaise?: number;
+  discountBps?: number;
+  bundleMonths?: number;
+  bundleTotalPaise?: number;
+  applicablePeriods?: string[];
+  minMonths?: number;
+  startDate?: string;
+  expiryDate: string;
+  maxRedemptions?: number | null;
+}
+
+/**
+ * Fee-offer lifecycle: publish/activate notifies eligible students plus
+ * other admins/staff; edit/deactivate/delete notifies other admins/staff
+ * only (no student spam for admin bookkeeping).
+ */
+export async function notifyFeeOfferMutation(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    action: 'created' | 'updated' | 'deleted';
+    offer: FeeOfferNotificationInput;
+    previous?: FeeOfferNotificationInput | null;
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  const { schoolId, action, offer, actorId, actorName } = params;
+  const previous = params.previous ?? null;
+  const activated =
+    offer.isActive && (action === 'created' || (previous !== null && !previous.isActive));
+  const deactivated = action === 'updated' && previous?.isActive === true && !offer.isActive;
+  if (action === 'updated' && previous) {
+    const fingerprint = (o: FeeOfferNotificationInput) =>
+      fingerprintAdminChange([
+        o.code, o.title, o.description ?? '', o.offerType ?? '', o.scope,
+        o.isPublic ?? false, o.isActive,
+        [...o.targetClassNames].sort(), [...o.targetStudentIds].sort(),
+        o.discountPaise ?? 0, o.discountBps ?? 0, o.bundleMonths ?? 0,
+        o.bundleTotalPaise ?? 0, [...(o.applicablePeriods ?? [])].sort(),
+        o.minMonths ?? 0, o.startDate ?? '', o.expiryDate,
+        o.maxRedemptions ?? null,
+      ]);
+    if (fingerprint(offer) === fingerprint(previous)) return; // no-op edit
+  }
+
+  const dir = await loadNotificationDirectory(supabase, schoolId).catch(() => null);
+  if (!dir) return;
+  const minute = new Date().toISOString().slice(0, 16);
+  const bucket = `${fingerprintAdminChange([
+    'fee_offer', action, previous, offer,
+  ])}:${minute}`;
+  const verb = activated
+    ? 'published'
+    : deactivated
+      ? 'deactivated'
+      : action === 'deleted'
+        ? 'deleted'
+        : action;
+
+  if (activated) {
+    const eligible = dir.students.filter((s) => {
+      if (s.status === 'transferred') return false;
+      if (offer.scope === 'global') return true;
+      if (offer.scope === 'class') {
+        return offer.targetClassNames.some(
+          (c) => c.trim().toLowerCase() === s.className.trim().toLowerCase()
+        );
+      }
+      if (offer.scope === 'student') return offer.targetStudentIds.includes(s.id);
+      return false;
+    });
+    await dispatchBusinessNotification(supabase, {
+      schoolId,
+      eventType: 'billing.offer_available',
+      entityId: offer.id,
+      bucket,
+      title: `Fee offer available: ${offer.title}`,
+      body: `${actorName} published the fee offer "${offer.title}" (${offer.code})${offer.expiryDate ? `, valid until ${offer.expiryDate}` : ''}.`,
+      recipients: eligible.map((s) => ({
+        recipientType: 'student' as const,
+        recipientId: s.id,
+        recipientRole: 'student' as const,
+        displayName: s.name,
+      })),
+      actorId,
+      actorName,
+      actionRoute: 'fees',
+      data: { offerId: offer.id, code: offer.code, scope: offer.scope },
+    });
+  }
+
+  await dispatchBusinessNotification(supabase, {
+    schoolId,
+    eventType: activated ? 'admin.record_published' : 'billing.offer_updated',
+    entityId: offer.id,
+    bucket,
+    title: `Fee offer ${verb}: ${offer.title}`,
+    body: `${actorName} ${verb} the fee offer "${offer.title}" (${offer.code}).`,
+    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
+    actorId,
+    actorName,
+    actionRoute: 'audit',
+    data: { offerId: offer.id, code: offer.code, scope: offer.scope, action },
+  });
+  await dispatchBusinessNotification(supabase, {
+    schoolId,
+    eventType: activated ? 'admin.record_published' : 'billing.offer_updated',
+    entityId: offer.id,
+    bucket,
+    title: `Fee offer ${verb}: ${offer.title}`,
+    body: `${actorName} ${verb} the fee offer "${offer.title}" (${offer.code}).`,
+    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['staff']),
+    actorId,
+    actorName,
+    actionRoute: 'fees',
+    data: { offerId: offer.id, code: offer.code, scope: offer.scope, action },
+  });
+}
+
+/**
+ * Billing-settings change: other owner/executive admins only, changed-field
+ * labels only (bank/UPI values never leave the settings record).
+ */
+export async function notifyBillingSettingsUpdated(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    changedLabels: string[];
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  if (params.changedLabels.length === 0) return;
+  const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  if (!dir) return;
+  const labels = [...new Set(params.changedLabels)].slice(0, 8);
+  const minute = new Date().toISOString().slice(0, 16);
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'settings.updated',
+    entityId: `billing-settings:${params.schoolId}`,
+    bucket: `${fingerprintAdminChange(['billing-settings', labels])}:${minute}`,
+    title: 'Billing settings updated',
+    body: `${params.actorName} updated billing settings (${labels.join(', ')}).`,
+    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'audit',
+    data: { changedFields: labels.join(', ') },
+  });
 }
 
 // =============================================================================
@@ -1008,7 +1045,7 @@ export async function notifyPaymentSubmitted(
       eventType: 'billing.payment_submitted',
       entityId: params.submissionId,
       title: `Payment Submitted: ${params.studentName}`,
-      body: `₹${amountRupees} via ${params.paymentMode.toUpperCase()}${params.referenceUtr ? ` (Ref: ${params.referenceUtr})` : ''} for ${params.className || 'Student'}. Pending verification.`,
+      body: `${params.actorName} submitted ₹${amountRupees} via ${params.paymentMode.toUpperCase()}${params.referenceUtr ? ` (Ref: ${params.referenceUtr})` : ''} for ${params.className || 'Student'}. Pending verification.`,
       recipients,
       actorId: params.actorId,
       actorName: params.actorName,
@@ -1082,7 +1119,7 @@ export async function notifyPaymentVerified(
     eventType: 'billing.payment_verified',
     entityId: params.submissionId,
     title: `Payment Verified (${params.receiptNumber})`,
-    body: `Your payment of ₹${amountRupees} has been verified. Receipt ${params.receiptNumber} is ready to download.`,
+    body: `${params.actorName} verified your payment of ₹${amountRupees}. Receipt ${params.receiptNumber} is ready to download.`,
     recipients: [recipient],
     actorId: params.actorId,
     actorName: params.actorName,
@@ -1133,7 +1170,7 @@ export async function notifyPaymentRejected(
     eventType: 'billing.payment_rejected',
     entityId: params.submissionId,
     title: 'Fee Payment Could Not Be Verified',
-    body: `Your submitted payment was rejected. Reason: ${params.reason}. Please review and resubmit with valid proof.`,
+    body: `${params.actorName} could not verify your submitted payment. Reason: ${params.reason}. Please review and resubmit with valid proof.`,
     recipients: [
       {
         recipientType: 'student',

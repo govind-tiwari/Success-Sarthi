@@ -1582,6 +1582,20 @@ fun SarthiDropdown(
     enabled: Boolean = true,
     placeholder: String = "Select...",
 ) {
+    // Long lists (students, classes, staff) get a searchable bottom sheet;
+    // short lists keep the compact dropdown. Same option contract either way.
+    if (options.size > 8) {
+        SarthiSearchableSelector(
+            label = label,
+            selectedValue = selectedValue,
+            options = options,
+            onSelect = onSelect,
+            modifier = modifier,
+            enabled = enabled,
+            placeholder = placeholder,
+        )
+        return
+    }
     var expanded by remember { mutableStateOf(false) }
     val displayLabel = remember(selectedValue, options) {
         options.firstOrNull { it.first == selectedValue }?.second

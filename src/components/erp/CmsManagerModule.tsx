@@ -42,6 +42,7 @@ import type {
   WebsiteConfig,
   WebsiteSectionConfig,
 } from '../../types/erp';
+import { PremiumNumberInput } from '@/components/ui/FormControls';
 
 interface Props {
   items: PublicContentItem[];
@@ -1222,18 +1223,16 @@ export const CmsManagerModule: React.FC<Props> = ({
                 className="rounded border border-slate-300 px-2.5 py-2"
               />
               <div className="flex gap-2">
-                <input
+                <PremiumNumberInput
                   aria-label="Item price in rupees"
-                  type="number"
                   min={0}
                   value={invPrice}
                   onChange={(e) => setInvPrice(e.target.value)}
                   placeholder="Price ₹"
                   className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
                 />
-                <input
+                <PremiumNumberInput
                   aria-label="Exact quantity"
-                  type="number"
                   min={0}
                   value={invStock}
                   onChange={(e) => setInvStock(e.target.value)}
@@ -1425,8 +1424,7 @@ export const CmsManagerModule: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block font-medium text-slate-600">Price (₹)</label>
-                <input
-                  type="number"
+                <PremiumNumberInput
                   min={0}
                   value={editingInv.price}
                   onChange={(e) => setEditingInv({ ...editingInv, price: Math.max(0, Number(e.target.value || 0)) })}
@@ -1435,8 +1433,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-600">Exact Quantity</label>
-                <input
-                  type="number"
+                <PremiumNumberInput
                   min={0}
                   value={editingInv.stock}
                   onChange={(e) => setEditingInv({ ...editingInv, stock: Math.max(0, Math.floor(Number(e.target.value || 0))) })}

@@ -366,3 +366,169 @@ test('isNotificationRouteAllowedForRole prevents unauthorized deep-link navigati
   assert.equal(isNotificationRouteAllowedForRole('executive', 'audit'), true);
   assert.equal(isNotificationRouteAllowedForRole('owner', 'settings'), true);
 });
+
+// --- Admin-change planner (backend notification overhaul) ---
+import {
+  changedSettingsLabels,
+  planAdminChangeNotifications,
+} from '../src/lib/notifications/adminChanges';
+
+const directory = { profiles, students, staff, classes };
+const MUTATION_AT = '2027-01-02T10:15:30.000Z';
+const plan = (input: Parameters<typeof planAdminChangeNotifications>[0]) =>
+  planAdminChangeNotifications({ mutationAt: MUTATION_AT, directory, ...input });
+const recipientIds = (dispatches: ReturnType<typeof plan>) =>
+  dispatches.flatMap((d) => d.recipients.map((r) => r.recipientId));
+
+test('admin change: no-op update notifies nobody; meaningful update excludes actor and routes admins to audit', () => {
+  const prev = { id: 'stu_1', name: 'Aarav', className: 'Class 10', section: 'A', guardianPhone: '9000000001', updatedAt: 'x' };
+  assert.deepEqual(
+    plan({ collection: 'students', record: { ...prev, updatedAt: 'y' }, previous: prev, actorId: 'u_owner', actorName: 'Owner Admin' }),
+    []
+  );
+  const dispatches = plan({
+    collection: 'students',
+    record: { ...prev, guardianPhone: '9000000999' },
+    previous: prev,
+    actorId: 'u_owner',
+    actorName: 'Owner Admin',
+  });
+  assert.ok(dispatches.length >= 1);
+  assert.ok(!recipientIds(dispatches).includes('u_owner'), 'actor excluded');
+  assert.ok(recipientIds(dispatches).includes('u_exec'), 'other admin notified');
+  assert.ok(recipientIds(dispatches).includes('u_t1'), 'relevant class teacher notified');
+  assert.ok(!recipientIds(dispatches).includes('u_t2'), 'unrelated teacher not notified');
+  const adminCopy = dispatches.find((d) => d.actionRoute === 'audit');
+  assert.ok(adminCopy);
+  assert.match(adminCopy.body, /Owner Admin updated/);
+  assert.match(adminCopy.body, /contact details/);
+  assert.ok(!JSON.stringify(dispatches).includes('9000000999'), 'sensitive value never copied');
+});
+
+test('admin change: delete notifies other admins + relevant teacher, not the deleted student', () => {
+  const record = { id: 'stu_1', name: 'Aarav', className: 'Class 10', section: 'A' };
+  const dispatches = plan({
+    collection: 'students', record, previous: record, deleted: true,
+    actorId: 'u_exec', actorName: 'Principal Exec',
+  });
+  assert.ok(dispatches.some((d) => d.eventType === 'admin.record_deleted' && d.actionRoute === 'audit'));
+  assert.ok(recipientIds(dispatches).includes('u_owner'));
+  assert.ok(recipientIds(dispatches).includes('u_t1'));
+  assert.ok(!recipientIds(dispatches).includes('u_exec'), 'actor excluded');
+  assert.ok(!recipientIds(dispatches).includes('stu_1'), 'deleted student not notified');
+});
+
+test('admin change: notice publish/update/unpublish/delete transitions and draft silence', () => {
+  const draft = { id: 'n1', title: 'Holiday', body: 'Closed', audience: 'class', targetValue: 'Class 10', channel: 'portal_push', status: 'scheduled', scheduledAt: '' };
+  const sent = { ...draft, status: 'sent' };
+
+  const draftCreate = plan({ collection: 'notices', record: draft, previous: null, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(!recipientIds(draftCreate).includes('stu_1'), 'draft does not spam audience');
+  assert.ok(recipientIds(draftCreate).includes('u_exec'));
+
+  const publish = plan({ collection: 'notices', record: sent, previous: draft, actorId: 'u_owner', actorName: 'Owner Admin' });
+  const audienceCopy = publish.find((d) => d.via === 'notice_dispatch');
+  assert.ok(audienceCopy);
+  assert.deepEqual(audienceCopy.recipients.map((r) => r.recipientId).sort(), ['stu_1', 'stu_2', 'u_t1']);
+  assert.ok(publish.some((d) => d.actionRoute === 'audit' && d.recipients.some((r) => r.recipientId === 'u_exec')));
+
+  const edit = plan({ collection: 'notices', record: { ...sent, body: 'Closed tomorrow' }, previous: sent, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(edit.some((d) => d.eventType === 'notices.updated' && d.recipients.some((r) => r.recipientId === 'stu_1')));
+
+  const unpublish = plan({ collection: 'notices', record: draft, previous: sent, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(unpublish.some((d) => d.eventType === 'notices.unpublished'));
+
+  const del = plan({ collection: 'notices', record: sent, previous: sent, deleted: true, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(del.some((d) => d.eventType === 'notices.deleted' && d.recipients.some((r) => r.recipientId === 'stu_2')));
+
+  // Everyone-audience publish: admins already in audience, no duplicate admin copy.
+  const everyone = { ...sent, audience: 'everyone', targetValue: '' };
+  const everyonePublish = plan({ collection: 'notices', record: everyone, previous: { ...everyone, status: 'scheduled' }, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.equal(everyonePublish.filter((d) => d.actionRoute === 'audit').length, 0);
+});
+
+test('admin change: academic publish/unpublish and content visibility transitions', () => {
+  const hw = { id: 'a1', kind: 'homework', className: 'Class 10', section: 'A', subject: 'Maths', title: 'Ex 5', dateOrSlot: '2027-01-03', teacherName: 'Anita Sharma', published: false };
+  const published = { ...hw, published: true };
+  const pub = plan({ collection: 'academics', record: published, previous: hw, actorId: 'u_t1', actorName: 'Anita Sharma' });
+  assert.ok(pub.some((d) => d.eventType === 'academics.published' && d.recipients.some((r) => r.recipientId === 'stu_1')));
+  assert.ok(!recipientIds(pub).includes('u_t1'), 'actor teacher excluded even as class teacher');
+  assert.ok(pub.some((d) => d.actionRoute === 'audit'));
+
+  const unpub = plan({ collection: 'academics', record: hw, previous: published, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(unpub.some((d) => d.eventType === 'academics.unpublished' && d.recipients.some((r) => r.recipientId === 'stu_2')));
+
+  const content = { id: 'c1', section: 'gallery', title: 'Sports Day', subtitle: '', category: 'gallery', mediaUrl: 'https://x/y.jpg', visible: false, sortOrder: 1 };
+  const shown = plan({ collection: 'content', record: { ...content, visible: true }, previous: content, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].eventType, 'content.published');
+  assert.equal(shown[0].actionRoute, 'audit');
+  assert.deepEqual(shown[0].recipients.map((r) => r.recipientId), ['u_exec']);
+
+  const hidden = plan({ collection: 'content', record: content, previous: { ...content, visible: true }, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.equal(hidden[0].eventType, 'content.unpublished');
+});
+
+test('admin change: dedupe bucket is stable for a retried mutation and changes for a new transition', () => {
+  const prev = { id: 'c1', section: 'gallery', title: 'A', subtitle: '', category: 'g', mediaUrl: '', visible: false, sortOrder: 1 };
+  const next = { ...prev, visible: true };
+  const a = plan({ collection: 'content', record: next, previous: prev, actorId: 'u_owner', actorName: 'Owner Admin' });
+  const b = plan({ collection: 'content', record: next, previous: prev, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.equal(a[0].bucket, b[0].bucket, 'same mutation retry dedupes');
+  const later = planAdminChangeNotifications({
+    collection: 'content', record: next, previous: prev, actorId: 'u_owner',
+    actorName: 'Owner Admin', directory, mutationAt: '2027-01-02T11:15:30.000Z',
+  });
+  assert.notEqual(a[0].bucket, later[0].bucket, 're-publish in a later minute notifies again');
+  const reverse = plan({ collection: 'content', record: prev, previous: next, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.notEqual(a[0].bucket, reverse[0].bucket);
+});
+
+test('admin change: staff salary edit labels only, staff member + other admins, no value leak', () => {
+  const prev = { id: 'stf_t1', name: 'Anita Sharma', email: 'anita@school.in', role: 'teacher', department: 'Mathematics', salary: 40000, assignedClasses: ['Class 10-A'], assignedSubjects: ['Mathematics'], modules: [], leaveBalance: 10, loginId: 'T-01', phone: '9999999991', cardCode: 'TC-1', leaveRequests: [] };
+  const dispatches = plan({
+    collection: 'staff', record: { ...prev, salary: 45000 }, previous: prev,
+    actorId: 'u_owner', actorName: 'Owner Admin',
+  });
+  assert.ok(recipientIds(dispatches).includes('u_t1'), 'staff member notified');
+  assert.ok(recipientIds(dispatches).includes('u_exec'), 'other admin notified');
+  assert.ok(!JSON.stringify(dispatches).includes('45000'));
+  assert.ok(dispatches.some((d) => /pay details/.test(d.body)));
+});
+
+test('admin change: bill update/delete reach student + office staff + admins without duplicates', () => {
+  const bill = { id: 'b1', billNumber: 'INV-1', studentId: 'stu_1', studentName: 'Aarav', className: 'Class 10', items: [], subtotal: 100, discount: 0, lateFee: 0, total: 100, paymentMode: 'cash', status: 'pending', dateKey: '2027-01-02' };
+  const upd = plan({ collection: 'bills', record: { ...bill, discount: 10, total: 90 }, previous: bill, actorId: 'u_staff', actorName: 'Office Staff' });
+  const ids = recipientIds(upd);
+  assert.equal(new Set(ids).size, ids.length, 'no duplicate recipients across copies');
+  assert.ok(ids.includes('stu_1') && ids.includes('u_owner'));
+  assert.ok(!ids.includes('u_staff'), 'actor excluded');
+
+  const del = plan({ collection: 'bills', record: bill, previous: bill, deleted: true, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(del.some((d) => d.eventType === 'billing.bill_deleted' && d.recipients.some((r) => r.recipientId === 'stu_1')));
+});
+
+test('admin change: readers and holidays, attendance tap records stay with NFC path', () => {
+  const reader = { id: 'r1', name: 'Gate 1', gate: 'Main', kind: 'nfc-reader', approved: false, deviceCode: 'DEV-SECRET-1', lastSeen: 'x' };
+  const approved = plan({ collection: 'readers', record: { ...reader, approved: true }, previous: reader, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.deepEqual(recipientIds(approved), ['u_exec']);
+  assert.ok(!JSON.stringify(approved).includes('DEV-SECRET-1'));
+
+  const tap = { id: 'att1', personId: 'stu_1', personName: 'Aarav', personType: 'student', eventType: 'tap_in', dateKey: '2027-01-02', timestampMs: 1 };
+  assert.deepEqual(plan({ collection: 'attendance', record: tap, previous: null, actorId: 'u_staff', actorName: 'Office Staff' }), []);
+
+  const holiday = { id: 'h1', title: 'Winter Break', date: '2027-01-10', kind: 'holiday' };
+  const holUpd = plan({ collection: 'holidays', record: { ...holiday, date: '2027-01-11' }, previous: holiday, actorId: 'u_owner', actorName: 'Owner Admin' });
+  assert.ok(holUpd.some((d) => d.eventType === 'holidays.updated' && d.recipients.some((r) => r.recipientId === 'stu_3')));
+  assert.ok(!recipientIds(holUpd).includes('stu_left'));
+});
+
+test('changedSettingsLabels: identical re-save is a no-op, labels only', () => {
+  const labels = { cutoff_time: 'attendance cutoff', school_gstin: 'GSTIN', websiteConfig: 'website configuration' };
+  const prev = { cutoff_time: '08:30', school_gstin: 'X', websiteConfig: { version: 2, updatedAt: 'a', primaryColor: '#111' } };
+  assert.deepEqual(changedSettingsLabels(prev, { ...prev, websiteConfig: { version: 2, updatedAt: 'b', primaryColor: '#111' } }, labels), []);
+  assert.deepEqual(
+    changedSettingsLabels(prev, { ...prev, cutoff_time: '08:45' }, labels),
+    ['attendance cutoff']
+  );
+});

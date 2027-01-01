@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Package, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, Users, X } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Package, Plus, RefreshCw, Send, Trash2, Users, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
@@ -27,7 +27,6 @@ import {
 import type {
   AcademicAttachment,
   AcademicItem,
-  AccountAuditRecord,
   ApprovalStatus,
   AuditEntry,
   HolidayEvent,
@@ -40,6 +39,7 @@ import type {
   UserProfileRecord,
   UserRole,
 } from '../../types/erp';
+import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, SearchableSelect, validateNumericDraft } from '@/components/ui/FormControls';
 
 function todayLocalDateKey(): string {
   const d = new Date();
@@ -358,7 +358,6 @@ export const OperationsModule: React.FC<Props> = ({
   holidays,
   staff,
   students,
-  auditLogs,
   users = [],
   onAddAcademic,
   onUpdateAcademic,
@@ -478,6 +477,8 @@ export const OperationsModule: React.FC<Props> = ({
   const [invPrice, setInvPrice] = useState('');
   const [invStock, setInvStock] = useState('10');
   const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [editingInvDrafts, setEditingInvDrafts] = useState<Record<string, string>>({});
+  const [editingInvError, setEditingInvError] = useState<string | null>(null);
   const [issueBookId, setIssueBookId] = useState<string | null>(null);
   const [issueStudentName, setIssueStudentName] = useState(students[0]?.name || '');
   const [issueDueDate, setIssueDueDate] = useState('2027-01-15');
@@ -488,10 +489,9 @@ export const OperationsModule: React.FC<Props> = ({
   const [holKind, setHolKind] = useState<HolidayEvent['kind']>('holiday');
   const [editingHolId, setEditingHolId] = useState<string | null>(null);
 
-  // Audit search + Admin User Management state
-  const [auditSearch, setAuditSearch] = useState('');
+  // Admin user management + notification outbox state. Backend audit records
+  // are intentionally not shown in this ordinary admin UI.
   const [remoteUsers, setRemoteUsers] = useState<UserProfileRecord[] | null>(null);
-  const [accountAudit, setAccountAudit] = useState<AccountAuditRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationOutboxRecord[]>([]);
   const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
@@ -552,7 +552,6 @@ export const OperationsModule: React.FC<Props> = ({
       });
       const data = (await res.json().catch(() => null)) as {
         users?: UserProfileRecord[];
-        accountAudit?: AccountAuditRecord[];
         notifications?: NotificationOutboxRecord[];
         error?: string;
       } | null;
@@ -561,7 +560,6 @@ export const OperationsModule: React.FC<Props> = ({
         return;
       }
       setRemoteUsers(data?.users ?? []);
-      setAccountAudit(data?.accountAudit ?? []);
       setNotifications(data?.notifications ?? []);
     } catch {
       setAdminStatusMsg('Admin user sync unavailable right now.');
@@ -594,7 +592,7 @@ export const OperationsModule: React.FC<Props> = ({
         setAdminStatusMsg(data.error || 'Role update rejected by server.');
         return;
       }
-      setAdminStatusMsg('User access updated and recorded in account audit history.');
+      setAdminStatusMsg('User access updated successfully.');
       await refreshAdminUsers();
     } catch {
       setAdminStatusMsg('Network error updating user access.');
@@ -627,23 +625,8 @@ export const OperationsModule: React.FC<Props> = ({
     [academics, acKindFilter]
   );
 
-  const filteredAudit = useMemo(() => {
-    const q = auditSearch.trim().toLowerCase();
-    if (!q) return auditLogs;
-    return auditLogs.filter(
-      (a) =>
-        a.action.toLowerCase().includes(q) ||
-        a.actorName.toLowerCase().includes(q) ||
-        a.entityType.toLowerCase().includes(q) ||
-        a.entityId.toLowerCase().includes(q) ||
-        a.reason.toLowerCase().includes(q)
-    );
-  }, [auditLogs, auditSearch]);
-
   const usersPagination = useClientPagination(displayedUsers, 10, schoolId);
   const notificationsPagination = useClientPagination(notifications, 10, schoolId);
-  const accountAuditPagination = useClientPagination(accountAudit, 10, schoolId);
-  const auditPagination = useClientPagination(filteredAudit, 25, auditSearch);
 
   if (section === 'academics') {
     const activeMkClassTag = classTagOptions.includes(mkClassTag) ? mkClassTag : (classTagOptions[0] || mkClassTag);
@@ -895,8 +878,7 @@ export const OperationsModule: React.FC<Props> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-600 mb-1">Max Marks</label>
-                <input
-                  type="number"
+                <PremiumNumberInput
                   min={1}
                   max={500}
                   value={mkMaxScore}
@@ -937,8 +919,7 @@ export const OperationsModule: React.FC<Props> = ({
                             {existing ? `${existing.score}/${existing.maxScore} (${existing.grade})` : 'Not entered'}
                           </td>
                           <td className="px-4 py-2.5">
-                            <input
-                              type="number"
+                            <PremiumNumberInput
                               aria-label={`Marks for ${stu.name}`}
                               min={0}
                               max={maxNum}
@@ -1135,8 +1116,7 @@ export const OperationsModule: React.FC<Props> = ({
                 className="sm:col-span-3 rounded-md border border-slate-300 px-3 py-2 text-xs"
               />
               <div>
-                <input
-                  type="date"
+                <PremiumDateInput
                   value={acDueDate}
                   onChange={(e) => setAcDueDate(e.target.value)}
                   aria-label="Due Date"
@@ -1430,7 +1410,7 @@ export const OperationsModule: React.FC<Props> = ({
                 )}
                 <input aria-label="Subject" value={editingAc.subject} onChange={(e) => setEditingAc({ ...editingAc, subject: e.target.value })} placeholder="Subject" className="rounded border border-slate-300 px-3 py-1.5" />
                 <input aria-label="Date or slot" value={editingAc.dateOrSlot} onChange={(e) => setEditingAc({ ...editingAc, dateOrSlot: e.target.value })} placeholder="Date / Slot" className="rounded border border-slate-300 px-3 py-1.5" />
-                <input type="date" value={editingAc.dueDate || ''} onChange={(e) => setEditingAc({ ...editingAc, dueDate: e.target.value || undefined })} aria-label="Due Date" className="rounded border border-slate-300 px-3 py-1.5" />
+                <PremiumDateInput value={editingAc.dueDate || ''} onChange={(e) => setEditingAc({ ...editingAc, dueDate: e.target.value || undefined })} aria-label="Due Date" className="rounded border border-slate-300 px-3 py-1.5" />
                 <input aria-label="Teacher name" value={editingAc.teacherName} onChange={(e) => setEditingAc({ ...editingAc, teacherName: e.target.value })} placeholder="Teacher Name" className="rounded border border-slate-300 px-3 py-1.5" />
               </div>
               <textarea
@@ -1719,9 +1699,8 @@ export const OperationsModule: React.FC<Props> = ({
           {ntStatus === 'scheduled' && (
             <div className="text-xs">
               <label htmlFor="notice-scheduled-at" className="block font-medium text-slate-600 mb-1">Schedule Date &amp; Time *</label>
-              <input
+              <PremiumDateInput mode="datetime-local"
                 id="notice-scheduled-at"
-                type="datetime-local"
                 required
                 value={ntScheduledAt}
                 onChange={(e) => setNtScheduledAt(e.target.value)}
@@ -1914,9 +1893,8 @@ export const OperationsModule: React.FC<Props> = ({
                 </select>
               </div>
               {editingNt.status === 'scheduled' && (
-                <input
+                <PremiumDateInput mode="datetime-local"
                   aria-label="Schedule date and time"
-                  type="datetime-local"
                   value={editingNt.scheduledAt ? editingNt.scheduledAt.replace(' ', 'T').slice(0, 16) : ''}
                   onChange={(e) => setEditingNt({ ...editingNt, scheduledAt: e.target.value.replace('T', ' ') })}
                   className="w-full rounded border border-slate-300 px-3 py-1.5"
@@ -1987,9 +1965,9 @@ export const OperationsModule: React.FC<Props> = ({
               </select>
               <input aria-label="Item SKU" required value={invSku} onChange={(e) => setInvSku(e.target.value)} placeholder="SKU" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
               <input aria-label="Item title" required value={invTitle} onChange={(e) => setInvTitle(e.target.value)} placeholder="Item title" className="col-span-2 rounded border border-slate-300 px-2 py-1.5" />
-              <input aria-label="Item price in rupees" type="number" min={0} value={invPrice} onChange={(e) => setInvPrice(e.target.value)} placeholder="Price ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
+              <PremiumNumberInput aria-label="Item price in rupees" min={0} value={invPrice} onChange={(e) => setInvPrice(e.target.value)} placeholder="Price ₹" className="rounded border border-slate-300 px-2 py-1.5 font-mono" />
               <div className="flex gap-1">
-                <input aria-label="Stock quantity" type="number" min={0} value={invStock} onChange={(e) => setInvStock(e.target.value)} placeholder="Qty" className="w-16 rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <PremiumNumberInput aria-label="Stock quantity" min={0} value={invStock} onChange={(e) => setInvStock(e.target.value)} placeholder="Qty" className="w-16 rounded border border-slate-300 px-2 py-1.5 font-mono" />
                 <button type="submit" className="flex-1 rounded bg-[#0F2942] px-2 py-1.5 text-white cursor-pointer">Add</button>
               </div>
             </form>
@@ -2098,10 +2076,22 @@ export const OperationsModule: React.FC<Props> = ({
               </div>
               {issueBookId && (
                 <div className="border-t border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center gap-2 text-xs">
-                  <select aria-label="Select student to issue book" value={issueStudentName} onChange={(e) => setIssueStudentName(e.target.value)} className="rounded border border-slate-300 bg-white px-2 py-1">
-                    {students.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
-                  </select>
-                  <input aria-label="Book return due date" type="date" value={issueDueDate} onChange={(e) => setIssueDueDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
+                  <div className="min-w-[min(18rem,100%)] flex-1">
+                    <SearchableSelect
+                      label="Student to issue book"
+                      required
+                      value={issueStudentName}
+                      onChange={setIssueStudentName}
+                      placeholder="Search student"
+                      options={students.map((s) => ({
+                        value: s.name,
+                        label: s.name,
+                        group: formatClassLabel(s.className, s.section, sectionsEnabled),
+                        keywords: `${s.loginId} ${s.rollNo}`,
+                      }))}
+                    />
+                  </div>
+                  <PremiumDateInput aria-label="Book return due date" value={issueDueDate} onChange={(e) => setIssueDueDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
                   <button
                     type="button"
                     onClick={() => {
@@ -2192,7 +2182,7 @@ export const OperationsModule: React.FC<Props> = ({
               <p className="font-semibold text-[#0F2942]">{editingHolId ? 'Edit Event' : 'Add Holiday / Event'}</p>
               <input aria-label="Event or holiday title" required value={holTitle} onChange={(e) => setHolTitle(e.target.value)} placeholder="Title" className="w-full rounded border border-slate-300 px-2.5 py-1.5" />
               <div className="flex gap-2">
-                <input aria-label="Event date" required type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1.5" />
+                <PremiumDateInput aria-label="Event date" required value={holDate} onChange={(e) => setHolDate(e.target.value)} className="flex-1 rounded border border-slate-300 px-2 py-1.5" />
                 <select aria-label="Event category" value={holKind} onChange={(e) => setHolKind(e.target.value as HolidayEvent['kind'])} className="rounded border border-slate-300 bg-white px-2 py-1.5">
                   <option value="holiday">Holiday</option>
                   <option value="exam">Exam</option>
@@ -2225,22 +2215,31 @@ export const OperationsModule: React.FC<Props> = ({
           {editingInv && (
             <>
               <input aria-label="Item title" value={editingInv.title} onChange={(e) => setEditingInv({ ...editingInv, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input aria-label="Item SKU" value={editingInv.sku} onChange={(e) => setEditingInv({ ...editingInv, sku: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
                 <input aria-label="Class tag" value={editingInv.classTag} onChange={(e) => setEditingInv({ ...editingInv, classTag: e.target.value })} className="rounded border border-slate-300 px-3 py-1.5" />
-                <input aria-label="Price" type="number" value={editingInv.price} onChange={(e) => setEditingInv({ ...editingInv, price: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
-                <input aria-label="Stock quantity" type="number" value={editingInv.stock} onChange={(e) => setEditingInv({ ...editingInv, stock: Number(e.target.value) || 0 })} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <PremiumNumberInput aria-label="Price" required min={0} value={editingInvDrafts.price ?? editingInv.price} onChange={(e) => { const draft = e.target.value; setEditingInvDrafts((prev) => ({ ...prev, price: draft })); const parsed = parseOptionalNumber(draft); if (parsed !== null && parsed >= 0) setEditingInv({ ...editingInv, price: parsed }); }} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
+                <PremiumNumberInput aria-label="Stock quantity" required allowDecimal={false} min={0} value={editingInvDrafts.stock ?? editingInv.stock} onChange={(e) => { const draft = e.target.value; setEditingInvDrafts((prev) => ({ ...prev, stock: draft })); const parsed = parseOptionalNumber(draft); if (parsed !== null && Number.isInteger(parsed) && parsed >= 0) setEditingInv({ ...editingInv, stock: parsed }); }} className="rounded border border-slate-300 px-3 py-1.5 font-mono" />
               </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setEditingInv(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
+              {editingInvError ? <p role="alert" className="text-xs font-medium text-rose-700">{editingInvError}</p> : null}
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button type="button" onClick={() => { setEditingInv(null); setEditingInvDrafts({}); setEditingInvError(null); }} className="min-h-11 rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
                 <button
                   type="button"
                   onClick={() => {
+                    const priceError = editingInvDrafts.price === undefined ? null : validateNumericDraft(editingInvDrafts.price, { required: true, min: 0 });
+                    const stockError = editingInvDrafts.stock === undefined ? null : validateNumericDraft(editingInvDrafts.stock, { required: true, min: 0, allowDecimal: false });
+                    if (priceError || stockError) {
+                      setEditingInvError(priceError ? 'Price is required. Enter 0 only for a free item.' : 'Stock quantity is required. Enter 0 only when out of stock.');
+                      return;
+                    }
+                    setEditingInvError(null);
                     onUpdateInventory(editingInv);
                     onAddAudit('UPDATE_INVENTORY', 'inventory', editingInv.sku, `Updated ${editingInv.title}`);
                     setEditingInv(null);
+                    setEditingInvDrafts({});
                   }}
-                  className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+                  className="min-h-11 rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
                 >
                   Save Item
                 </button>
@@ -2255,21 +2254,9 @@ export const OperationsModule: React.FC<Props> = ({
   return (
     <div className="space-y-6">
       <AdminPageHeader
-        icon={ShieldCheck}
-        title="Users, Audit & Alerts"
-        subtitle="Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes."
-        actions={
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            <input
-              aria-label="Search audit log"
-              value={auditSearch}
-              onChange={(e) => setAuditSearch(e.target.value)}
-              placeholder="Search action, actor, ID..."
-              className="min-h-[40px] rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-1.5 text-xs shadow-xs transition-colors focus:border-[#0F2942] focus:outline-none"
-            />
-          </div>
-        }
+        icon={Users}
+        title="Users & Notifications"
+        subtitle="Manage sign-in access and roles, and check notification delivery. New sign-ins and access changes also appear in the bell notifications at the top."
       />
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
@@ -2405,33 +2392,56 @@ export const OperationsModule: React.FC<Props> = ({
         />
       </div>
 
-      {canViewAdminData && (notifications.length > 0 || accountAudit.length > 0) && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+      {canViewAdminData && (
+        <div>
           <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
             <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">
-              <MailCheck className="h-4 w-4 text-[#0F2942]" />
-              <h3 className="text-sm font-semibold text-[#0F2942]">
-                Admin Notification Outbox ({notifications.length})
-              </h3>
+              <MailCheck className="h-4 w-4 shrink-0 text-[#0F2942]" aria-hidden="true" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F2942]">
+                  Notification Outbox ({notifications.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Delivery queue for email and push alerts. Failed email alerts can be retried here;
+                  everyone also keeps their in-app notification history in the bell.
+                </p>
+              </div>
             </div>
             <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
               {notifications.length === 0 ? (
-                <p className="p-4 text-slate-500">No notification events queued yet.</p>
+                <p className="p-4 text-slate-500">No notification deliveries queued yet. New sign-ins, access changes, fees, and notices will appear here when alerts are sent.</p>
               ) : (
                 notificationsPagination.pageItems.map((n) => (
                   <div key={n.id} className="flex items-start justify-between gap-2 p-3">
                     <div className="min-w-0">
-                      <p className="font-medium text-slate-900 truncate">{n.subject || n.eventType}</p>
-                      <p className="font-mono text-[10px] text-slate-500">
-                        {n.channel} · {n.status} · attempts: {n.attempts}
+                      <p className="font-medium text-slate-900 break-words">{n.subject || n.eventType.replace(/[._]/g, ' ')}</p>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 font-semibold capitalize ${
+                            n.status === 'sent'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : n.status === 'failed'
+                                ? 'bg-rose-50 text-rose-700'
+                                : n.status === 'pending'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {n.status.replace(/_/g, ' ')}
+                        </span>
+                        <span className="font-mono">
+                          {n.channel.replace(/_/g, ' ')} · attempts: {n.attempts}
+                          {n.recipient ? ` · to ${n.recipient}` : ''}
+                        </span>
                       </p>
-                      {n.lastError && <p className="text-[10px] text-amber-700 mt-0.5">{n.lastError}</p>}
+                      {n.lastError && <p className="text-[10px] text-amber-700 mt-0.5 break-words">{n.lastError}</p>}
                     </div>
                     {n.channel === 'email_resend' && n.status !== 'sent' && (
                       <button
                         type="button"
                         onClick={() => void handleRetryNotification(n.id)}
-                        className="rounded border border-slate-300 px-2 py-0.5 text-[10px] text-[#0F2942] hover:bg-slate-50 cursor-pointer shrink-0"
+                        aria-label={`Retry notification: ${n.subject || n.eventType}`}
+                        className="inline-flex min-h-[36px] items-center rounded border border-slate-300 px-2.5 py-0.5 text-[10px] font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer shrink-0"
                       >
                         Retry
                       </button>
@@ -2453,96 +2463,8 @@ export const OperationsModule: React.FC<Props> = ({
               onNext={notificationsPagination.nextPage}
             />
           </div>
-
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">
-              <ShieldCheck className="h-4 w-4 text-[#0F2942]" />
-              <h3 className="text-sm font-semibold text-[#0F2942]">
-                Account &amp; Role Audit ({accountAudit.length})
-              </h3>
-            </div>
-            <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
-              {accountAudit.length === 0 ? (
-                <p className="p-4 text-slate-500">No account or role changes recorded yet.</p>
-              ) : (
-                accountAuditPagination.pageItems.map((a) => (
-                  <div key={a.id} className="p-3">
-                    <p className="font-mono text-[11px] font-medium text-[#0F2942]">{a.action}</p>
-                    <p className="text-[11px] text-slate-600">
-                      Target: {a.targetEmail || a.targetUid} · By: {a.actorEmail || a.actorUid}
-                    </p>
-                    <p className="font-mono text-[10px] text-slate-400">
-                      {(a.createdAt || '').slice(0, 16).replace('T', ' ')}
-                    </p>
-                  </div>
-                ))
-              )}
-            </div>
-            <ClientPaginationBar
-              page={accountAuditPagination.page}
-              pageSize={accountAuditPagination.pageSize}
-              totalItems={accountAuditPagination.totalItems}
-              totalPages={accountAuditPagination.totalPages}
-              startIndex={accountAuditPagination.startIndex}
-              endIndex={accountAuditPagination.endIndex}
-              label="account audit logs"
-              onPageSizeChange={accountAuditPagination.setPageSize}
-              onPrev={accountAuditPagination.prevPage}
-              onNext={accountAuditPagination.nextPage}
-            />
-          </div>
         </div>
       )}
-
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-              <tr>
-                <th className="px-4 py-2.5 font-medium">Timestamp</th>
-                <th className="px-4 py-2.5 font-medium">Actor</th>
-                <th className="px-4 py-2.5 font-medium">Action</th>
-                <th className="px-4 py-2.5 font-medium">Entity</th>
-                <th className="px-4 py-2.5 font-medium">Reason</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {auditPagination.pageItems.map((a) => (
-                <tr key={a.id}>
-                  <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">{a.createdAt}</td>
-                  <td className="px-4 py-2.5 font-medium">{a.actorName} <span className="text-slate-400">· {a.actorRole}</span></td>
-                  <td className="px-4 py-2.5 font-mono text-[11px] text-[#0F2942]">
-                    <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3" aria-hidden="true" />{a.action}</span>
-                  </td>
-                  <td className="px-4 py-2.5 font-mono text-[11px]">{a.entityType}:{a.entityId}</td>
-                  <td className="px-4 py-2.5 text-slate-700">{a.reason}</td>
-                </tr>
-              ))}
-              {filteredAudit.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-500">
-                    {auditSearch.trim()
-                      ? `No audit log entries match "${auditSearch.trim()}".`
-                      : 'No audit log entries recorded yet.'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <ClientPaginationBar
-          page={auditPagination.page}
-          pageSize={auditPagination.pageSize}
-          totalItems={auditPagination.totalItems}
-          totalPages={auditPagination.totalPages}
-          startIndex={auditPagination.startIndex}
-          endIndex={auditPagination.endIndex}
-          label="audit logs"
-          onPageSizeChange={auditPagination.setPageSize}
-          onPrev={auditPagination.prevPage}
-          onNext={auditPagination.nextPage}
-        />
-      </div>
     </div>
   );
 };

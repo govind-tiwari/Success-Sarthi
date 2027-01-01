@@ -75,6 +75,9 @@ import com.successsarthi.app.data.model.formatPeriodLabel
 import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.SarthiDateField
+import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
@@ -922,23 +925,22 @@ private fun StudentFeesDashboardCard(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = amountInput,
-                        onValueChange = { amountInput = it },
-                        label = { Text("Amount Paid (₹) *") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = paymentDate,
-                        onValueChange = { paymentDate = it },
-                        label = { Text("Date (YYYY-MM-DD)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SarthiNumericField(
+                    value = amountInput,
+                    onValueChange = { amountInput = it },
+                    label = "Amount Paid (₹) *",
+                    decimal = true,
+                    minValue = 0.0,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SarthiDateField(
+                    value = paymentDate,
+                    onValueChange = { paymentDate = it },
+                    label = "Payment Date",
+                    maxDate = todayIsoDate(),
+                    supportingText = "Leave blank to use today.",
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("upi", "bank_transfer", "cash", "cheque")) { m ->
                         FilterChip(
@@ -969,6 +971,8 @@ private fun StudentFeesDashboardCard(
                             selectedPeriods.isEmpty() -> submitError = "Select at least one billing month."
                             utrRef.isBlank() -> submitError = "Enter the UTR / payment reference number."
                             paise == null || paise <= 0L -> submitError = "Enter a valid positive amount."
+                            !isValidIsoDateOrBlank(paymentDate.trim()) ->
+                                submitError = "Payment date must be a real date in YYYY-MM-DD format."
                             else -> {
                                 submitError = null
                                 vm?.submitStudentFeePayment(

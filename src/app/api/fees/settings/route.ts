@@ -8,6 +8,26 @@ import {
   requireFeeAdmin,
 } from '@/lib/server/fees';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
+import { notifyBillingSettingsUpdated } from '@/lib/server/notificationTriggers';
+import { changedSettingsLabels } from '@/lib/notifications/adminChanges';
+
+const BILLING_SETTINGS_LABELS: Record<string, string> = {
+  currency: 'currency',
+  receipt_prefix: 'receipt format',
+  receipt_padding: 'receipt format',
+  due_day_of_month: 'due day',
+  late_fee_paise: 'late fee',
+  auto_generate_monthly: 'monthly auto-generation',
+  public_offer_banner_enabled: 'public offer banner',
+  upi_id: 'payment details',
+  upi_payee_name: 'payment details',
+  bank_account_name: 'bank details',
+  bank_account_number: 'bank details',
+  bank_ifsc: 'bank details',
+  bank_name: 'bank details',
+  qr_code_url: 'payment QR',
+  payment_instructions: 'payment instructions',
+};
 
 export async function GET(req: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
@@ -141,6 +161,19 @@ export async function PUT(req: Request) {
     }
   }
 
+  const { data: previousSettings } = await supabase
+    .from('billing_settings')
+    .select('*')
+    .eq('school_id', schoolId)
+    .maybeSingle();
+  const billingChangedLabels = changedSettingsLabels(
+    (previousSettings as Record<string, unknown> | null) ?? {},
+    updates,
+    Object.fromEntries(
+      Object.entries(BILLING_SETTINGS_LABELS).filter(([key]) => key in updates)
+    )
+  );
+
   const { data, error } = await supabase
     .from('billing_settings')
     .upsert(updates, { onConflict: 'school_id' })
@@ -156,6 +189,12 @@ export async function PUT(req: Request) {
 
   const user = authCheck.user;
   after(async () => {
+    await notifyBillingSettingsUpdated(supabase, {
+      schoolId,
+      changedLabels: billingChangedLabels,
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+    }).catch(() => {});
     await recordBillingAuditLog(supabase, {
       schoolId,
       actorId: user.internalUserId,

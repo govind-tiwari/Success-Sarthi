@@ -57,6 +57,7 @@ import type {
   StudentFinancialSummary,
   StudentRecord,
 } from '../../types/erp';
+import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 
 export type FeeSubTabKey =
   | 'counter'
@@ -1395,9 +1396,8 @@ const StudentBillingOverviewTab: React.FC<{
               <label htmlFor="ej-joining-date" className="block font-medium text-slate-700">
                 Joining Date
               </label>
-              <input
+              <PremiumDateInput
                 id="ej-joining-date"
-                type="date"
                 value={ejJoiningDate}
                 onChange={(e) => setEjJoiningDate(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
@@ -1407,9 +1407,8 @@ const StudentBillingOverviewTab: React.FC<{
               <label htmlFor="ej-pending-month" className="block font-medium text-slate-700">
                 Pending From Month
               </label>
-              <input
+              <PremiumDateInput mode="month"
                 id="ej-pending-month"
-                type="month"
                 value={ejPendingFromMonth}
                 onChange={(e) => setEjPendingFromMonth(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
@@ -1419,9 +1418,8 @@ const StudentBillingOverviewTab: React.FC<{
               <label htmlFor="ej-monthly-fee" className="block font-medium text-slate-700">
                 Monthly Fee (₹)
               </label>
-              <input
+              <PremiumNumberInput
                 id="ej-monthly-fee"
-                type="number"
                 min={0}
                 step="1"
                 value={ejMonthlyFeeRupees}
@@ -1461,9 +1459,8 @@ const StudentBillingOverviewTab: React.FC<{
                   <label htmlFor="ej-adj-amount" className="block text-[11px] font-medium text-slate-700">
                     Amount (₹) *
                   </label>
-                  <input
+                  <PremiumNumberInput
                     id="ej-adj-amount"
-                    type="number"
                     min={1}
                     step="0.01"
                     required
@@ -2208,9 +2205,8 @@ const PendingVerificationsTab: React.FC<{
               <label htmlFor="verify-amount-rupees" className="block font-medium text-slate-700">
                 Verified Amount Received (₹)
               </label>
-              <input
+              <PremiumNumberInput
                 id="verify-amount-rupees"
-                type="number"
                 step="0.01"
                 min={0}
                 required
@@ -2878,9 +2874,8 @@ const OffersAndBundlesTab: React.FC<{
                 <label htmlFor="offer-disc-rs" className="block font-medium text-slate-700">
                   Discount (₹)
                 </label>
-                <input
+                <PremiumNumberInput
                   id="offer-disc-rs"
-                  type="number"
                   min={0}
                   step="0.01"
                   value={form.discountRupees}
@@ -2894,9 +2889,8 @@ const OffersAndBundlesTab: React.FC<{
                 <label htmlFor="offer-disc-pct" className="block font-medium text-slate-700">
                   Discount (%)
                 </label>
-                <input
+                <PremiumNumberInput
                   id="offer-disc-pct"
-                  type="number"
                   min={0}
                   max={100}
                   step="0.01"
@@ -2912,9 +2906,8 @@ const OffersAndBundlesTab: React.FC<{
                   <label htmlFor="offer-bundle-months" className="block font-medium text-slate-700">
                     Bundle Months
                   </label>
-                  <input
+                  <PremiumNumberInput
                     id="offer-bundle-months"
-                    type="number"
                     min={2}
                     value={form.bundleMonths}
                     onChange={(e) => setForm({ ...form, bundleMonths: e.target.value })}
@@ -2925,9 +2918,8 @@ const OffersAndBundlesTab: React.FC<{
                   <label htmlFor="offer-bundle-total" className="block font-medium text-slate-700">
                     Flat Bundle Total (₹)
                   </label>
-                  <input
+                  <PremiumNumberInput
                     id="offer-bundle-total"
-                    type="number"
                     min={0}
                     step="0.01"
                     value={form.bundleTotalRupees}
@@ -2941,9 +2933,8 @@ const OffersAndBundlesTab: React.FC<{
               <label htmlFor="offer-min-months" className="block font-medium text-slate-700">
                 Min Months
               </label>
-              <input
+              <PremiumNumberInput
                 id="offer-min-months"
-                type="number"
                 min={1}
                 value={form.minMonths}
                 onChange={(e) => setForm({ ...form, minMonths: e.target.value })}
@@ -3034,9 +3025,8 @@ const OffersAndBundlesTab: React.FC<{
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label htmlFor="offer-start" className="block font-medium text-slate-700">Start Date</label>
-              <input
+              <PremiumDateInput
                 id="offer-start"
-                type="date"
                 required
                 value={form.startDate}
                 onChange={(e) => setForm({ ...form, startDate: e.target.value })}
@@ -3045,9 +3035,8 @@ const OffersAndBundlesTab: React.FC<{
             </div>
             <div>
               <label htmlFor="offer-expiry" className="block font-medium text-slate-700">Expiry Date</label>
-              <input
+              <PremiumDateInput
                 id="offer-expiry"
-                type="date"
                 required
                 value={form.expiryDate}
                 onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
@@ -3056,9 +3045,8 @@ const OffersAndBundlesTab: React.FC<{
             </div>
             <div>
               <label htmlFor="offer-max" className="block font-medium text-slate-700">Max Redemptions</label>
-              <input
+              <PremiumNumberInput
                 id="offer-max"
-                type="number"
                 min={1}
                 value={form.maxRedemptions}
                 onChange={(e) => setForm({ ...form, maxRedemptions: e.target.value })}
@@ -3138,6 +3126,7 @@ const QrAndBillingSettingsTab: React.FC<{
 }> = ({ schoolId, onAddAudit }) => {
   const [settings, setSettings] = useState<BillingSettings | null>(null);
   const [lateFeeRupees, setLateFeeRupees] = useState('0');
+  const [dueDayDraft, setDueDayDraft] = useState<string | null>(null);
   const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>(null);
   const [resolvedQrUrl, setResolvedQrUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -3218,6 +3207,12 @@ const QrAndBillingSettingsTab: React.FC<{
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settings || saving) return;
+    const dueDayError = dueDayDraft === null ? null : validateNumericDraft(dueDayDraft, { required: true, min: 1, max: 28, allowDecimal: false });
+    const lateFeeError = validateNumericDraft(lateFeeRupees, { required: true, min: 0 });
+    if (dueDayError || lateFeeError) {
+      setFeedback({ tone: 'err', text: dueDayError ? 'Due day is required and must be a whole number between 1 and 28.' : 'Late fee is required. Enter 0 if there is no late fee.' });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -3229,8 +3224,8 @@ const QrAndBillingSettingsTab: React.FC<{
         ...settings,
         schoolId,
         qrCodeUrl: sanitizedQrCodeUrl,
-        dueDayOfMonth: Math.min(28, Math.max(1, Math.trunc(Number(settings.dueDayOfMonth) || 10))),
-        lateFeePaise: rupeesToPaise(Math.max(0, Number(lateFeeRupees) || 0)),
+        dueDayOfMonth: settings.dueDayOfMonth,
+        lateFeePaise: rupeesToPaise(parseOptionalNumber(lateFeeRupees) ?? 0),
         updatedAt: new Date().toISOString(),
       };
       const res = await feeApiFetch<{ settings?: BillingSettings }>('/api/fees/settings', {
@@ -3362,25 +3357,31 @@ const QrAndBillingSettingsTab: React.FC<{
               </div>
               <div>
                 <label htmlFor="bs-due-day" className="block font-medium text-slate-700">Due Day of Month (1–28)</label>
-                <input
+                <PremiumNumberInput
                   id="bs-due-day"
-                  type="number"
                   min={1}
                   max={28}
-                  value={settings.dueDayOfMonth}
-                  onChange={(e) =>
-                    setSettings({ ...settings, dueDayOfMonth: Number(e.target.value) || 10 })
-                  }
+                  required
+                  allowDecimal={false}
+                  value={dueDayDraft ?? settings.dueDayOfMonth}
+                  onChange={(e) => {
+                    const draft = e.target.value;
+                    setDueDayDraft(draft);
+                    const parsed = parseOptionalNumber(draft);
+                    if (parsed !== null && Number.isInteger(parsed) && parsed >= 1 && parsed <= 28) {
+                      setSettings({ ...settings, dueDayOfMonth: parsed });
+                    }
+                  }}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
                 />
               </div>
               <div>
                 <label htmlFor="bs-late-fee" className="block font-medium text-slate-700">Default Late Fee (₹)</label>
-                <input
+                <PremiumNumberInput
                   id="bs-late-fee"
-                  type="number"
                   min={0}
                   step="0.01"
+                  required
                   value={lateFeeRupees}
                   onChange={(e) => setLateFeeRupees(e.target.value)}
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
@@ -3517,9 +3518,8 @@ const QrAndBillingSettingsTab: React.FC<{
             <label htmlFor="gen-period" className="block text-xs font-medium text-slate-700">
               Billing Period (YYYY-MM)
             </label>
-            <input
+            <PremiumDateInput mode="month"
               id="gen-period"
-              type="month"
               value={genPeriod}
               onChange={(e) => setGenPeriod(e.target.value)}
               className="mt-1 rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"

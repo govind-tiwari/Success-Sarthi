@@ -12,6 +12,7 @@ import {
   FeeSubTabBar,
   type FeeSubTabKey,
 } from './FeeManagementSubTabs';
+import { PremiumNumberInput } from '@/components/ui/FormControls';
 
 interface Props {
   schoolId: string;
@@ -439,9 +440,8 @@ export const BillingCounterModule: React.FC<Props> = ({
               <label htmlFor="billing-tuition-amount" className="block text-xs font-medium text-slate-700">
                 Tuition amount to charge (₹) *
               </label>
-              <input
+              <PremiumNumberInput
                 id="billing-tuition-amount"
-                type="number"
                 min={0}
                 value={tuitionAmountText}
                 onChange={(e) => setTuitionAmountText(e.target.value)}
@@ -497,9 +497,8 @@ export const BillingCounterModule: React.FC<Props> = ({
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
             <div>
               <label htmlFor="billing-discount" className="block text-xs font-medium text-slate-700">Discount (₹)</label>
-              <input
+              <PremiumNumberInput
                 id="billing-discount"
-                type="number"
                 min={0}
                 value={discount}
                 onChange={(e) => setDiscount(Number(e.target.value))}
@@ -508,9 +507,8 @@ export const BillingCounterModule: React.FC<Props> = ({
             </div>
             <div>
               <label htmlFor="billing-late-fee" className="block text-xs font-medium text-slate-700">Late Fee (₹)</label>
-              <input
+              <PremiumNumberInput
                 id="billing-late-fee"
-                type="number"
                 min={0}
                 value={lateFee}
                 onChange={(e) => setLateFee(Number(e.target.value))}

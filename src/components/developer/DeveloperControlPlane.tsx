@@ -41,6 +41,7 @@ import {
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
 import type { ImpersonationSessionRecord } from '../../types/erp';
+import { PremiumNumberInput } from '@/components/ui/FormControls';
 
 type DevTab =
   | 'health'
@@ -4373,9 +4374,8 @@ export const DeveloperControlPlane: React.FC<DeveloperControlPlaneProps> = ({
             <label htmlFor={`${uid}-rollback-ver`} className="block text-xs font-semibold text-[#0F2942]">
               Target Version
             </label>
-            <input
+            <PremiumNumberInput
               id={`${uid}-rollback-ver`}
-              type="number"
               min={1}
               max={Math.max(1, (rollbackEntry?.version ?? 2) - 1)}
               required

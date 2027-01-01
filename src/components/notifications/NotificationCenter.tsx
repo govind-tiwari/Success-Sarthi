@@ -53,16 +53,50 @@ interface NotificationCenterProps {
   onNavigate?: (actionRoute: string) => void;
 }
 
+// Backend categories (see notification event matrix): admin changes such as a
+// new sign-in awaiting a role or a role update use category 'users' with
+// 'auth.*' event types; access-status and password events use 'security'.
 const CATEGORIES = [
-  { key: 'all', label: 'All' },
-  { key: 'attendance', label: 'Attendance' },
-  { key: 'marks', label: 'Marks' },
-  { key: 'academics', label: 'Academics' },
-  { key: 'notices', label: 'Notices' },
-  { key: 'billing', label: 'Fees' },
-  { key: 'admissions', label: 'Admissions' },
-  { key: 'security', label: 'Security' },
+  { key: 'all', label: 'All', staffOnly: false },
+  { key: 'users', label: 'Users & access', staffOnly: true },
+  { key: 'system', label: 'Admin changes', staffOnly: true },
+  { key: 'security', label: 'Security', staffOnly: true },
+  { key: 'attendance', label: 'Attendance', staffOnly: false },
+  { key: 'marks', label: 'Marks', staffOnly: false },
+  { key: 'academics', label: 'Academics', staffOnly: false },
+  { key: 'notices', label: 'Notices', staffOnly: false },
+  { key: 'billing', label: 'Fees', staffOnly: false },
+  { key: 'admissions', label: 'Admissions', staffOnly: false },
+  { key: 'settings', label: 'Settings', staffOnly: true },
 ] as const;
+
+function isAdminChange(item: InAppNotificationDto): boolean {
+  // 'users'/'auth.*' = sign-in and role changes; 'system'/'admin.*' = record
+  // changes made by another admin (no dedicated DB category exists).
+  return (
+    item.category === 'users' ||
+    item.category === 'system' ||
+    item.eventType.startsWith('auth.') ||
+    item.eventType.startsWith('admin.')
+  );
+}
+
+function isImportant(item: InAppNotificationDto): boolean {
+  return (
+    item.priority === 'high' ||
+    item.category === 'users' ||
+    item.category === 'security' ||
+    item.eventType.startsWith('auth.') ||
+    item.eventType === 'admin.record_deleted'
+  );
+}
+
+function categoryLabel(item: InAppNotificationDto): string {
+  if (isAdminChange(item)) return 'Admin change';
+  if (item.category === 'billing') return 'Fees';
+  if (!item.category) return 'Update';
+  return item.category.charAt(0).toUpperCase() + item.category.slice(1);
+}
 
 function formatRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -93,8 +127,56 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   const [pushOptedOut, setPushOptedOut] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<InAppNotificationDto[]>([]);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const bellRef = useRef<HTMLButtonElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const openRef = useRef(false);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const initializedRef = useRef(false);
+  const sessionStartRef = useRef(Date.now());
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const lastAutoRefreshRef = useRef(0);
+  const inFlightRef = useRef(false);
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const queueToasts = useCallback(
+    (incoming: InAppNotificationDto[]) => {
+      // Only surface items that arrived while this session is open, once each,
+      // and only when the panel is closed (the open list already shows them).
+      const fresh = incoming.filter(
+        (item) =>
+          !item.isRead &&
+          isImportant(item) &&
+          !seenIdsRef.current.has(item.id) &&
+          Date.parse(item.createdAt) > sessionStartRef.current - 120_000
+      );
+      incoming.forEach((item) => seenIdsRef.current.add(item.id));
+      if (!initializedRef.current) {
+        initializedRef.current = true;
+        return;
+      }
+      if (fresh.length === 0 || openRef.current) return;
+      setToasts((prev) => {
+        const merged = [...fresh, ...prev.filter((t) => !fresh.some((f) => f.id === t.id))];
+        return merged.slice(0, 3);
+      });
+      fresh.slice(0, 3).forEach((item) => {
+        if (toastTimersRef.current.has(item.id)) return;
+        const timer = window.setTimeout(() => dismissToast(item.id), 9_000);
+        toastTimersRef.current.set(item.id, timer);
+      });
+    },
+    [dismissToast]
+  );
 
   const getHeaders = useCallback(async () => {
     if (authMode === 'student') {
@@ -104,11 +186,18 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   }, [authMode]);
 
   const fetchList = useCallback(
-    async (opts?: { reset?: boolean; categoryOverride?: string }) => {
+    async (opts?: {
+      reset?: boolean;
+      categoryOverride?: string;
+      silent?: boolean;
+      auto?: boolean;
+    }) => {
+      if (opts?.auto && inFlightRef.current) return;
       const reset = opts?.reset ?? true;
       const activeCat = opts?.categoryOverride ?? category;
       const offset = reset ? 0 : items.length;
-      setLoading(true);
+      inFlightRef.current = true;
+      if (!opts?.silent) setLoading(true);
       setError(null);
       try {
         const headers = await getHeaders();
@@ -132,6 +221,8 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           warning?: string;
         };
         const incoming = data.items ?? [];
+        if (reset) queueToasts(incoming);
+        else incoming.forEach((item) => seenIdsRef.current.add(item.id));
         setItems((prev) => {
           if (reset) return incoming;
           const seen = new Set(prev.map((x) => x.id));
@@ -142,10 +233,11 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Network error loading notifications.');
       } finally {
-        setLoading(false);
+        inFlightRef.current = false;
+        if (!opts?.silent) setLoading(false);
       }
     },
-    [category, getHeaders, items.length, schoolId]
+    [category, getHeaders, items.length, queueToasts, schoolId]
   );
 
   const fetchListRef = useRef(fetchList);
@@ -169,32 +261,49 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     }
 
     const unsubscribe = subscribeForegroundWebPush((evt) => {
-      void fetchListRef.current({ reset: true });
+      void fetchListRef.current({ reset: true, silent: true });
       if (evt.clicked && evt.actionRoute && onNavigateRef.current) {
         onNavigateRef.current(evt.actionRoute);
       }
     });
 
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void fetchListRef.current({ reset: true });
-      }
-    }, 45_000);
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void fetchListRef.current({ reset: true });
-      }
+    // Sensible visible-only polling plus instant refresh when the user comes
+    // back to the tab/window or the connection returns. Throttled so a burst
+    // of focus/online/visibility events causes a single request.
+    const refreshAuto = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshRef.current < 4_000) return;
+      lastAutoRefreshRef.current = now;
+      void fetchListRef.current({ reset: true, silent: true, auto: true });
     };
+    const interval = window.setInterval(refreshAuto, 30_000);
+    const onVisibility = () => refreshAuto();
+    const onFocus = () => {
+      setPushState(getWebPushSupportState());
+      refreshAuto();
+    };
+    const onOnline = () => refreshAuto();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
 
     return () => {
       unsubscribe();
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      toastTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+      toastTimersRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schoolId, authMode]);
+
+  useEffect(() => {
+    openRef.current = open;
+    if (open) closeBtnRef.current?.focus();
+  }, [open]);
 
   // Close popover when clicking outside or pressing Escape
   useEffect(() => {
@@ -202,6 +311,9 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     const onMouseDown = (e: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
         setOpen(false);
+        if (panelRef.current.contains(document.activeElement)) {
+          bellRef.current?.focus();
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -263,6 +375,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         body: JSON.stringify({ schoolId, markAllRead: true }),
       });
       if (res.ok) {
+        toasts.forEach((t) => dismissToast(t.id));
         setUnreadCount(0);
         setItems((prev) => prev.map((x) => ({ ...x, isRead: true })));
       }
@@ -272,6 +385,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   };
 
   const handleClickItem = async (item: InAppNotificationDto) => {
+    dismissToast(item.id);
     if (!item.isRead) {
       setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, isRead: true } : x)));
       setUnreadCount((c) => Math.max(0, c - 1));
@@ -305,6 +419,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
         }}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-controls="notification-center-panel"
         aria-label={unreadCount > 0 ? `Notifications (${unreadCount} unread)` : 'Notifications'}
         data-testid="notification-bell-button"
         className="relative inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 transition-[color,background-color,border-color,transform] duration-150 ease-out hover:bg-slate-50 hover:text-[#0F2942] active:scale-95 cursor-pointer"
@@ -321,13 +436,14 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
       {open && (
         <div
+          id="notification-center-panel"
           role="dialog"
-          aria-label="Notification Center"
-          className="anim-origin-pop [--origin-x:50%] [--origin-y:0%] sm:[--origin-x:100%] sm:[--origin-y:0%] fixed inset-x-3 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 z-50 sm:w-[min(92vw,400px)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl"
+          aria-labelledby="notification-center-heading"
+          className="anim-origin-pop [--origin-x:50%] [--origin-y:0%] sm:[--origin-x:100%] sm:[--origin-y:0%] fixed inset-x-3 top-14 z-50 flex max-h-[calc(100dvh-4.5rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:max-h-[min(85dvh,640px)] sm:w-[min(92vw,400px)]"
         >
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0F2942]">Notifications</h3>
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3">
+            <div className="min-w-0">
+              <h3 id="notification-center-heading" className="text-sm font-semibold text-[#0F2942]">Notifications</h3>
               <p className="text-[11px] text-slate-500">
                 {unreadCount > 0 ? `${unreadCount} unread` : 'All caught up'}
               </p>
@@ -354,6 +470,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               </button>
               <button
+                ref={closeBtnRef}
                 type="button"
                 onClick={() => {
                   setOpen(false);
@@ -368,7 +485,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             </div>
           </div>
 
-          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-700">
+          <div className="shrink-0 border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] text-slate-700">
             {pushState === 'permission_denied' ? (
               <div className="flex items-start gap-2 text-slate-600">
                 <BellOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
@@ -424,18 +541,23 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             )}
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-2">
-            {CATEGORIES.map((c) => {
+          <div
+            role="group"
+            aria-label="Filter notifications by category"
+            className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-slate-100 px-3 py-2"
+          >
+            {CATEGORIES.filter((c) => authMode === 'staff' || !c.staffOnly).map((c) => {
               const active = category === c.key;
               return (
                 <button
                   key={c.key}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setCategory(c.key);
                     void fetchList({ reset: true, categoryOverride: c.key });
                   }}
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                  className={`inline-flex min-h-[36px] shrink-0 items-center rounded-full px-3 py-1 text-[11px] font-medium transition cursor-pointer sm:min-h-[28px] ${
                     active
                       ? 'bg-[#0F2942] text-white'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -453,7 +575,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
             </div>
           )}
 
-          <div className="overscroll-rubber max-h-[380px] overflow-y-auto divide-y divide-slate-100">
+          <div className="overscroll-rubber min-h-0 flex-1 overflow-y-auto divide-y divide-slate-100">
             {loading && items.length === 0 ? (
               <div className="flex items-center justify-center py-12 text-slate-500">
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -463,7 +585,9 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 <BellOff className="h-7 w-7 text-slate-300" />
                 <p className="mt-2 text-xs font-semibold text-slate-700">No notifications yet</p>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Attendance alerts, marks, notices, and fee updates will appear here.
+                  {authMode === 'staff'
+                    ? 'New sign-ins, access changes, attendance alerts, marks, notices, and fee updates will appear here.'
+                    : 'Attendance alerts, marks, notices, and fee updates will appear here.'}
                 </p>
               </div>
             ) : (
@@ -471,6 +595,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  aria-label={`${item.isRead ? '' : 'Unread. '}${isImportant(item) ? 'Important. ' : ''}${categoryLabel(item)}: ${item.title}. ${formatRelativeTime(item.createdAt)}`}
                   onClick={() => void handleClickItem(item)}
                   className={`flex w-full items-start gap-2.5 px-4 py-3 text-left transition-[color,background-color,transform] duration-150 hover:bg-slate-50 active:scale-[0.99] cursor-pointer ${
                     item.isRead ? 'bg-white' : 'bg-amber-50/40'
@@ -488,20 +613,28 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                           item.priority === 'high' ? 'text-rose-700' : 'text-slate-500'
                         }`}
                       >
-                        {item.category}
+                        {categoryLabel(item)}
+                        {item.priority === 'high' && (
+                          <span className="ml-1.5 rounded-full bg-rose-50 px-1.5 py-0.5 normal-case tracking-normal text-rose-700">
+                            Important
+                          </span>
+                        )}
                       </span>
                       <span className="shrink-0 text-[10px] text-slate-400">
                         {formatRelativeTime(item.createdAt)}
                       </span>
                     </div>
                     <p
-                      className={`mt-0.5 text-xs text-[#0F2942] ${
+                      className={`mt-0.5 break-words text-xs text-[#0F2942] ${
                         item.isRead ? 'font-medium' : 'font-bold'
                       }`}
                     >
                       {item.title}
                     </p>
-                    <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-600">{item.body}</p>
+                    <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-slate-600">{item.body}</p>
+                    {item.actorName && (
+                      <p className="mt-0.5 truncate text-[10px] text-slate-400">by {item.actorName}</p>
+                    )}
                   </div>
                 </button>
               ))
@@ -520,6 +653,53 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {toasts.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="New important notifications"
+          className="fixed inset-x-3 bottom-3 z-[60] space-y-2 sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[min(92vw,360px)]"
+        >
+          {toasts.map((item) => (
+            <div
+              key={item.id}
+              className="anim-notification-toast flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white p-3 shadow-2xl"
+            >
+              <span
+                className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700 ring-1 ring-amber-100"
+                aria-hidden="true"
+              >
+                <BellRing className="h-4 w-4" />
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleClickItem(item)}
+                aria-label={`Open notification: ${item.title}`}
+                className="min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <span className="block text-[10px] font-semibold uppercase tracking-wide text-rose-700">
+                  {categoryLabel(item)}
+                </span>
+                <span className="mt-0.5 block break-words text-xs font-bold text-[#0F2942]">
+                  {item.title}
+                </span>
+                <span className="mt-0.5 line-clamp-2 block break-words text-[11px] text-slate-600">
+                  {item.body}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => dismissToast(item.id)}
+                aria-label={`Dismiss notification: ${item.title}`}
+                className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

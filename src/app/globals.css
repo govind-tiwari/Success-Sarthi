@@ -246,6 +246,17 @@
   }
 }
 
+@keyframes notification-toast-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @keyframes rubber-y {
   0% {
     transform: translate3d(0, 0, 0) scaleY(1);
@@ -289,6 +300,10 @@
   .anim-origin-pop {
     transform-origin: var(--origin-x, 50%) var(--origin-y, 50%);
     animation: origin-pop var(--dur-ui) var(--ease-standard) backwards;
+  }
+
+  .anim-notification-toast {
+    animation: notification-toast-in var(--dur-ui) var(--ease-standard) backwards;
   }
 
   .anim-stagger-item {
@@ -388,12 +403,80 @@
   .anim-mask-reveal,
   .anim-stagger-item,
   .anim-origin-pop,
+  .anim-notification-toast,
   .anim-skeleton-handoff,
   .anim-blur-icon {
     opacity: 1 !important;
     clip-path: none !important;
     filter: none !important;
     transform: none !important;
+  }
+}
+
+
+/* Shared form and responsive standards.
+   Root causes addressed here: flex/grid children defaulting to min-content,
+   fixed control heights below touch size, long labels forcing overflow, and
+   dialogs/tables wider than small viewports. Component classes still own
+   colour and layout; these rules only provide safe minimum behaviour. */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  select,
+  textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  select {
+    min-height: 2.75rem;
+  }
+
+  textarea {
+    min-height: 5.5rem;
+    resize: vertical;
+  }
+
+  label,
+  legend {
+    overflow-wrap: anywhere;
+  }
+
+  form,
+  fieldset,
+  .grid > *,
+  .flex > * {
+    min-width: 0;
+  }
+
+  table {
+    max-width: 100%;
+  }
+
+  dialog {
+    max-width: calc(100vw - 1.5rem);
+    max-height: calc(100dvh - 1.5rem);
+  }
+
+  @media (max-width: 640px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+    select,
+    textarea {
+      font-size: 16px; /* prevents iOS focus zoom without disabling user scaling */
+    }
   }
 }
 
