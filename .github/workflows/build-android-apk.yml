@@ -78,7 +78,7 @@ jobs:
 
       - name: Prepare optional release keystore
         id: keystore
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        if: ${{ github.event_name == 'push' || inputs.build_type == 'release' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -155,9 +155,10 @@ jobs:
       - name: Print APK signing fingerprints (for Firebase Google Sign-In)
         run: |
           APK_PATH="$(find android/app/build/outputs/apk -name '*.apk' | head -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           if [ -n "$APK_PATH" ]; then
             echo "Built APK: $APK_PATH"
-            apksigner verify --print-certs "$APK_PATH" || keytool -printcert -jarfile "$APK_PATH" || true
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
           fi
 
       - name: Upload APK artifact
