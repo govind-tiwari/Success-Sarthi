@@ -739,12 +739,15 @@ fun ImageCropPreviewDialog(
     defaultAspectRatio: Float? = null,
     onDismiss: () -> Unit,
     onConfirm: (bytes: ByteArray, width: Int, height: Int) -> Unit,
+    onUseOriginal: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sourceBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
     var decoding by remember(sourceUri) { mutableStateOf(true) }
     var decodeError by remember(sourceUri) { mutableStateOf<String?>(null) }
+    var previewError by remember(sourceUri) { mutableStateOf<String?>(null) }
+    var decodeAttempt by remember(sourceUri) { mutableIntStateOf(0) }
     var confirming by remember(sourceUri) { mutableStateOf(false) }
 
     var rotation by remember(sourceUri) { mutableIntStateOf(0) }
@@ -763,7 +766,7 @@ fun ImageCropPreviewDialog(
     var previewBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
     var previewSize by remember(sourceUri) { mutableStateOf<Pair<Int, Int>?>(null) }
 
-    LaunchedEffect(sourceUri) {
+    LaunchedEffect(sourceUri, decodeAttempt) {
         decoding = true
         decodeError = null
         val decodedResult = withContext(Dispatchers.IO) {
@@ -793,8 +796,13 @@ fun ImageCropPreviewDialog(
                 null
             }
         }
-        previewBitmap = nextPreview
-        previewSize = nextPreview?.let { it.width to it.height }
+        if (nextPreview == null) {
+            previewError = "Preview could not be generated for this ratio. Try Free or 1:1, or use the original image."
+        } else {
+            previewError = null
+            previewBitmap = nextPreview
+            previewSize = nextPreview.width to nextPreview.height
+        }
     }
 
     val isPortraitOrSquare = selectedPreset == CropAspectPreset.PORTRAIT_3_4 || selectedPreset == CropAspectPreset.SQUARE
@@ -843,11 +851,30 @@ fun ImageCropPreviewDialog(
                             }
                         }
                     }
-                    !decodeError.isNullOrBlank() || previewBitmap == null -> {
-                        InlineNoticeBanner(
-                            decodeError ?: "Could not decode the selected image.",
-                            isError = true,
-                        )
+                    !decodeError.isNullOrBlank() -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InlineNoticeBanner(
+                                decodeError ?: "Could not decode the selected image.",
+                                isError = true,
+                            )
+                            Text(
+                                "Supported: JPG, PNG, WebP, GIF, BMP, HEIC and HEIF up to 5 MB. Some HEIC files need a newer Android decoder; converting to JPG usually fixes this.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkMuted,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { decodeAttempt += 1 },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) { Text("Retry") }
+                                if (onUseOriginal != null) {
+                                    OutlinedButton(
+                                        onClick = onUseOriginal,
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    ) { Text("Use Original") }
+                                }
+                            }
+                        }
                     }
                     else -> {
                         val activePreview = previewBitmap
@@ -885,6 +912,15 @@ fun ImageCropPreviewDialog(
                                 Icon(Icons.Outlined.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Rotate 90°")
+                            }
+                        }
+                        if (!previewError.isNullOrBlank()) {
+                            InlineNoticeBanner(previewError.orEmpty(), isError = true)
+                            if (onUseOriginal != null) {
+                                OutlinedButton(
+                                    onClick = onUseOriginal,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text("Use Original Image") }
                             }
                         }
                         FlowRow(
@@ -1104,7 +1140,7 @@ fun UnifiedFileUploaderBar(
         }
     }
 
-    fun handleRawFileUri(uri: Uri, forcedName: String? = null) {
+    fun handleRawFileUri(uri: Uri, forcedName: String? = null, forceNoCrop: Boolean = false) {
         val (displayName, _) = queryDisplayNameAndSize(context, uri)
         val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
         val isHeicHint = mime == "image/heic" || mime == "image/heif" ||
@@ -1142,7 +1178,7 @@ fun UnifiedFileUploaderBar(
         // supported in the APK and fails sniffing in the raw path below.
         val skipCrop = mime == "image/gif" || mime == "image/svg+xml" ||
             displayName.endsWith(".gif", true) || displayName.endsWith(".svg", true)
-        if (isImage && allowCrop && !skipCrop) {
+        if (isImage && allowCrop && !skipCrop && !forceNoCrop) {
             uploadError = null
             pendingCropUriString = uri.toString()
             return
@@ -1393,6 +1429,15 @@ fun UnifiedFileUploaderBar(
             style = MaterialTheme.typography.labelMedium,
             color = SarthiColors.Navy,
         )
+        Text(
+            text = if (allowDocuments) {
+                "JPG, PNG, WebP, GIF, BMP, HEIC, HEIF up to 5 MB each, or PDF up to ${max(1, (maxFileBytes / (1024 * 1024)).toInt())} MB. Crop opens for supported images; GIF and PDF upload without crop."
+            } else {
+                "JPG, PNG, WebP, GIF, BMP, HEIC or HEIF up to 5 MB each. Crop opens for supported images; GIF uploads without crop."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = SarthiColors.InkMuted,
+        )
 
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -1401,13 +1446,18 @@ fun UnifiedFileUploaderBar(
             ) {
                 OutlinedButton(
                     onClick = {
-                        galleryLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        uploadError = null
+                        runCatching {
+                            galleryLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }.onFailure {
+                            uploadError = "Could not open the photo picker on this device. Try Choose PDF / Document or restart the app."
+                        }
                     },
                     enabled = !uploading,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1428,7 +1478,7 @@ fun UnifiedFileUploaderBar(
                     },
                     enabled = !uploading,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1439,13 +1489,18 @@ fun UnifiedFileUploaderBar(
             if (allowDocuments) {
                 OutlinedButton(
                     onClick = {
-                        documentLauncher.launch(
-                            arrayOf("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/heic", "image/heif")
-                        )
+                        uploadError = null
+                        runCatching {
+                            documentLauncher.launch(
+                                arrayOf("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/heic", "image/heif")
+                            )
+                        }.onFailure {
+                            uploadError = "Could not open the file picker on this device. Try Gallery or restart the app."
+                        }
                     },
                     enabled = !uploading,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1579,6 +1634,10 @@ fun UnifiedFileUploaderBar(
             sourceUri = cropUri,
             defaultAspectRatio = defaultAspectRatio,
             onDismiss = { pendingCropUriString = null },
+            onUseOriginal = {
+                pendingCropUriString = null
+                handleRawFileUri(cropUri, forceNoCrop = true)
+            },
             onConfirm = { bytes, width, height ->
                 pendingCropUriString = null
                 launchUpload(

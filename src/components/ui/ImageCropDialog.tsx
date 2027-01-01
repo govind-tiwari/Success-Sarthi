@@ -13,6 +13,7 @@ export interface ImageCropDialogProps {
   preset?: CropPreset;
   onCancel: () => void;
   onConfirm: (croppedFile: File) => void;
+  onUseOriginal?: () => void;
 }
 
 interface PresetOption {
@@ -191,6 +192,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
   preset = 'free',
   onCancel,
   onConfirm,
+  onUseOriginal,
 }) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -294,7 +296,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
       );
       onConfirm(croppedFile);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to crop image.');
+      setErrorMsg(err instanceof Error ? `Could not crop this image: ${err.message}` : 'Could not crop this image. Try another ratio or use the original.');
     } finally {
       setIsApplying(false);
     }
@@ -313,9 +315,9 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
           onCancel();
         }
       }}
-      className="m-auto w-[min(94vw,44rem)] max-h-[92vh] overflow-hidden rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/60 backdrop:backdrop-blur-[2px]"
+      className="m-auto w-[min(96vw,44rem)] max-h-[94dvh] overflow-hidden rounded-xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/60 backdrop:backdrop-blur-[2px]"
     >
-      <div className="flex max-h-[92vh] flex-col">
+      <div className="flex max-h-[94dvh] flex-col">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div>
@@ -340,7 +342,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
               onClick={onCancel}
               disabled={isApplying}
               aria-label="Close image crop dialog"
-              className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -348,7 +350,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
         </div>
 
         {/* Crop Canvas */}
-        <div className="relative h-72 w-full bg-slate-950 sm:h-80">
+        <div className="relative h-[min(45dvh,20rem)] min-h-56 w-full bg-slate-950">
           {imageUrl && (
             <Cropper
               image={imageUrl}
@@ -383,7 +385,7 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => setSelectedPreset(option.id)}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[44px] rounded-full border px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
                       isSelected
                         ? 'border-[#0F2942] bg-[#0F2942] text-white'
                         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
@@ -458,7 +460,19 @@ export const ImageCropDialog: React.FC<ImageCropDialogProps> = ({
               role="alert"
               className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800"
             >
-              {errorMsg}
+              <p>{errorMsg}</p>
+              <p className="mt-1 font-normal">
+                Try another ratio, reset the crop, or use the original image if it already meets the 5 MB limit.
+              </p>
+              {onUseOriginal && (
+                <button
+                  type="button"
+                  onClick={onUseOriginal}
+                  className="mt-2 min-h-[44px] rounded-md border border-rose-300 bg-white px-3 py-2 font-semibold text-rose-800 hover:bg-rose-100 cursor-pointer"
+                >
+                  Use original image
+                </button>
+              )}
             </div>
           )}
         </div>

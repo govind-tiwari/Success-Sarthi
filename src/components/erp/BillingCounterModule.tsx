@@ -699,16 +699,16 @@ export const BillingCounterModule: React.FC<Props> = ({
             </select>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
               <tr>
-                <th className="px-4 py-2.5 font-medium">Bill #</th>
-                <th className="px-4 py-2.5 font-medium">Student</th>
-                <th className="px-4 py-2.5 font-medium">Mode</th>
-                <th className="px-4 py-2.5 font-medium text-right">Amount</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
-                <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Bill #</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Student</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Mode</th>
+                <th scope="col" className="px-4 py-2.5 font-medium text-right">Amount</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Status</th>
+                <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">

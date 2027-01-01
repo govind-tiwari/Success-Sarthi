@@ -75,6 +75,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selectableGroup
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -132,10 +134,17 @@ fun GlidingSegmentedTabs(
         label = "tab_glide_w",
     )
 
+    val scrollState = rememberScrollState()
+    LaunchedEffect(scrollable, safeIndex, targetBounds) {
+        if (scrollable && targetBounds.second > 0f) {
+            val target = (targetBounds.first - 24f).toInt().coerceAtLeast(0)
+            scrollState.animateScrollTo(target.coerceAtMost(scrollState.maxValue))
+        }
+    }
     val containerModifier = if (scrollable) {
         modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
     } else {
         modifier.fillMaxWidth()
     }
@@ -158,7 +167,7 @@ fun GlidingSegmentedTabs(
                 )
             }
             Row(
-                modifier = if (scrollable) Modifier else Modifier.fillMaxWidth(),
+                modifier = (if (scrollable) Modifier else Modifier.fillMaxWidth()).selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -181,6 +190,7 @@ fun GlidingSegmentedTabs(
                             }
                             .clip(RoundedCornerShape(9.dp))
                             .heightIn(min = 48.dp)
+                            .semantics { selected = isSelected }
                             .clickable(role = Role.Tab) {
                                 if (!isSelected) haptics.tap()
                                 onSelect(index)
@@ -193,8 +203,8 @@ fun GlidingSegmentedTabs(
                             style = MaterialTheme.typography.labelLarge.tabular(),
                             color = textColor,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
+                            maxLines = if (scrollable) 1 else 2,
+                            softWrap = !scrollable,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }

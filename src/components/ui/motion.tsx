@@ -906,13 +906,28 @@ export function SlidingTabPill<T extends string = string>({
             type="button"
             role="tab"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
+            onKeyDown={(e) => {
+              const enabled = items.filter((i) => !i.disabled);
+              const idx = enabled.findIndex((i) => i.value === item.value);
+              let next: (typeof enabled)[number] | undefined;
+              if (e.key === 'ArrowRight') next = enabled[(idx + 1) % enabled.length];
+              else if (e.key === 'ArrowLeft') next = enabled[(idx - 1 + enabled.length) % enabled.length];
+              else if (e.key === 'Home') next = enabled[0];
+              else if (e.key === 'End') next = enabled[enabled.length - 1];
+              if (next) {
+                e.preventDefault();
+                onChange(next.value);
+                tabRefs.current.get(next.value)?.focus();
+              }
+            }}
             disabled={item.disabled}
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
             className={cx(
               'mk-anim relative z-10 inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45',
-              size === 'sm' ? 'min-h-[36px] px-3 text-xs' : 'min-h-[40px] px-4 text-sm',
+              size === 'sm' ? 'min-h-[44px] px-3 text-xs' : 'min-h-[44px] px-4 text-sm',
               active ? activeTabClassName : inactiveTabClassName,
               tabClassName
             )}

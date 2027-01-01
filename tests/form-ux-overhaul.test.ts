@@ -82,11 +82,11 @@ test('user-facing audit activity is removed while backend audit remains', () => 
   assert.match(read('src/app/api/uat/erp/route.ts'), /audit/i);
 });
 
-test('Android Student Directory actions cannot squeeze Reset PW', () => {
+test('Android Student Directory actions cannot squeeze Reset Password', () => {
   const people = read('android/app/src/main/java/com/successsarthi/app/ui/screens/StaffPeopleModule.kt');
-  assert.match(people, /FlowRow\(/);
+  assert.match(people, /Column\(verticalArrangement = Arrangement\.spacedBy\(8\.dp\)\)/);
   assert.match(people, /Text\("Certificate", maxLines = 1, softWrap = false\)/);
-  assert.match(people, /Text\("Reset PW", maxLines = 1, softWrap = false\)/);
+  assert.match(people, /Text\("Reset Password", maxLines = 1, softWrap = false\)/);
   assert.match(people, /Modifier\.weight\(1f\)\.heightIn\(min = 48\.dp\)/);
 });
 

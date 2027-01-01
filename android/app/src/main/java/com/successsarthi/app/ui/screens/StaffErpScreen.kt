@@ -253,7 +253,7 @@ fun StaffErpScreen(
                 Permissions.canAccessModule(effectiveRole, effectiveApproval, it)
         }
     }
-    var activeModule by remember(allowedModules) {
+    var activeModule by androidx.compose.runtime.saveable.rememberSaveable(allowedModules) {
         mutableStateOf(allowedModules.firstOrNull() ?: PortalModuleKey.OVERVIEW)
     }
     LaunchedEffect(state.pendingDeepLinkRoute, allowedModules) {

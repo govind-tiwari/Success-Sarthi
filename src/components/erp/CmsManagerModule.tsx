@@ -43,6 +43,7 @@ import type {
   WebsiteSectionConfig,
 } from '../../types/erp';
 import { PremiumNumberInput } from '@/components/ui/FormControls';
+import { formatPublishedAt } from '../../lib/dateFormatting';
 
 interface Props {
   items: PublicContentItem[];
@@ -865,7 +866,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                         {entry.note ? ` · ${entry.note}` : ''}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Published {entry.publishedAt.slice(0, 16).replace('T', ' ')} by {entry.publishedBy}
+                        Published {formatPublishedAt(entry.publishedAt)} by {entry.publishedBy}
                       </p>
                     </div>
                     <button
@@ -1270,15 +1271,15 @@ export const CmsManagerModule: React.FC<Props> = ({
                 />
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full min-w-[600px] text-left text-xs">
                   <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">SKU</th>
-                      <th className="px-4 py-2.5 font-medium">Item</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Quantity</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Price</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">SKU</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium">Item</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Quantity</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Price</th>
+                      <th scope="col" className="px-4 py-2.5 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

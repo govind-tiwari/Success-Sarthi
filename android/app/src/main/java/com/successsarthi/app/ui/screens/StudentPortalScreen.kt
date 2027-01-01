@@ -144,8 +144,8 @@ fun StudentPortalScreen(
         }
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var marksSubTab by remember { mutableIntStateOf(0) }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var marksSubTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var openingAttachmentKey by remember { mutableStateOf<String?>(null) }
     var attachmentError by remember { mutableStateOf<String?>(null) }
     var overflowMenuOpen by remember { mutableStateOf(false) }

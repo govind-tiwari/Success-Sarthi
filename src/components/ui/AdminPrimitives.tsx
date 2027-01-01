@@ -86,7 +86,7 @@ export const AdminPageHeader: React.FC<AdminPageHeaderProps> = ({
   const HeadingTag = headingLevel;
   return (
     <div
-      className={`flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/90 pb-4 ${className}`}
+      className={`flex flex-col gap-4 border-b border-slate-200/90 pb-4 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between ${className}`}
     >
       <div className="min-w-0 space-y-1">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -98,17 +98,17 @@ export const AdminPageHeader: React.FC<AdminPageHeaderProps> = ({
               <Icon className="h-4 w-4" />
             </span>
           )}
-          <HeadingTag className="font-display text-2xl font-semibold tracking-tight text-[#0F2942]">
+          <HeadingTag className="portal-safe-text font-display text-[clamp(1.375rem,4vw,1.75rem)] font-semibold tracking-tight text-[#0F2942]">
             {title}
           </HeadingTag>
           {meta}
         </div>
         {subtitle && (
-          <p className="text-sm leading-relaxed text-slate-600">{subtitle}</p>
+          <p className="portal-safe-text max-w-3xl text-sm leading-relaxed text-slate-600">{subtitle}</p>
         )}
       </div>
       {actions && (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>
+        <div className="portal-action-row w-full sm:w-auto">{actions}</div>
       )}
     </div>
   );
@@ -171,10 +171,10 @@ export const AdminSectionCard: React.FC<AdminSectionCardProps> = ({
 }) => (
   <section
     style={style}
-    className={`rounded-xl border border-slate-200/90 bg-white shadow-[var(--admin-shadow-card)] ${className}`}
+    className={`portal-card overflow-hidden ${className}`}
   >
     {(title || action) && (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
+      <div className="flex flex-col gap-3 border-b border-slate-100 px-4 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5">
         <div className="flex items-center gap-2.5 min-w-0">
           {Icon && (
             <span
@@ -186,19 +186,19 @@ export const AdminSectionCard: React.FC<AdminSectionCardProps> = ({
           )}
           <div className="min-w-0">
             {title && (
-              <h3 className="text-sm font-semibold text-[#0F2942] truncate">
+              <h3 className="portal-safe-text text-sm font-semibold text-[#0F2942]">
                 {title}
               </h3>
             )}
             {subtitle && (
-              <p className="text-[11px] text-slate-500 truncate">{subtitle}</p>
+              <p className="portal-safe-text text-xs leading-relaxed text-slate-500">{subtitle}</p>
             )}
           </div>
         </div>
-        {action && <div className="shrink-0">{action}</div>}
+        {action && <div className="portal-action-row sm:shrink-0">{action}</div>}
       </div>
     )}
-    <div className={bodyClassName || 'p-5'}>{children}</div>
+    <div className={bodyClassName || 'p-4 sm:p-5'}>{children}</div>
   </section>
 );
 
@@ -288,9 +288,9 @@ export const AdminKpiCard: React.FC<AdminKpiCardProps> = ({
       </div>
 
       <div className="mt-3.5 min-w-0">
-        <p className="text-xs font-medium text-slate-500">{label}</p>
+        <p className="portal-safe-text text-xs font-medium text-slate-600">{label}</p>
         <p
-          className={`mt-1 font-mono text-2xl font-semibold tracking-tight tabular-nums ${VALUE_TONE_CLASS[tone]}`}
+          className={`mt-1 break-words font-mono text-[clamp(1.375rem,5vw,1.75rem)] font-semibold tracking-tight tabular-nums ${VALUE_TONE_CLASS[tone]}`}
         >
           <RollingNumberText value={value} prefix={prefix} suffix={suffix} />
         </p>
@@ -305,7 +305,7 @@ export const AdminKpiCard: React.FC<AdminKpiCardProps> = ({
             label={progress.label}
           />
           <p className="flex items-center justify-between text-[11px] text-slate-500">
-            <span className="truncate">{sub}</span>
+            <span className="portal-safe-text">{sub}</span>
             <span className="ml-2 shrink-0 font-mono font-medium tabular-nums text-slate-600">
               {progress.max && progress.max > 0
                 ? `${Math.max(0, Math.min(100, Math.round((progress.value / progress.max) * 100)))}%`
@@ -315,11 +315,11 @@ export const AdminKpiCard: React.FC<AdminKpiCardProps> = ({
         </div>
       )}
 
-      {!progress && <p className="mt-2.5 text-xs text-slate-500 truncate">{sub}</p>}
+      {!progress && <p className="portal-safe-text mt-2.5 text-xs leading-relaxed text-slate-600">{sub}</p>}
     </>
   );
 
-  const baseClass = `group w-full rounded-xl border border-slate-200/90 bg-white p-4 sm:p-5 text-left shadow-[var(--admin-shadow-card)] transition-[opacity,translate,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-[var(--admin-shadow-card-hover)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${className}`;
+  const baseClass = `portal-card group w-full p-4 sm:p-5 text-left transition-[opacity,translate,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-[var(--admin-shadow-card-hover)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${className}`;
 
   if (onClick) {
     return (
@@ -392,7 +392,7 @@ export const AdminFeedbackBanner: React.FC<AdminFeedbackBannerProps> = ({
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss notification"
-            className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg p-1 opacity-75 transition-opacity hover:bg-black/5 hover:opacity-100 cursor-pointer"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1 opacity-75 transition-opacity hover:bg-black/5 hover:opacity-100 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -424,7 +424,7 @@ export const AdminModuleSkeleton: React.FC<{ label?: string }> = ({
       <div className="anim-skeleton-shimmer h-9 w-36 rounded-lg" />
     </div>
 
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+    <div className="portal-kpi-grid">
       {[0, 1, 2, 3].map((i) => (
         <div
           key={i}

@@ -985,16 +985,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             ) : schools.length === 0 ? (
               <p className="text-xs text-slate-500">No schools found.</p>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                      <th className="py-2.5 pr-4">School</th>
-                      <th className="py-2.5 pr-4">Session &amp; ID Prefix</th>
-                      <th className="py-2.5 pr-4">Students</th>
-                      <th className="py-2.5 pr-4">Staff</th>
-                      <th className="py-2.5 pr-4">Users</th>
-                      <th className="py-2.5 text-right">Action</th>
+                      <th scope="col" className="py-2.5 pr-4">School</th>
+                      <th scope="col" className="py-2.5 pr-4">Session &amp; ID Prefix</th>
+                      <th scope="col" className="py-2.5 pr-4">Students</th>
+                      <th scope="col" className="py-2.5 pr-4">Staff</th>
+                      <th scope="col" className="py-2.5 pr-4">Users</th>
+                      <th scope="col" className="py-2.5 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1289,16 +1289,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     No matching staff/user profiles found for the selected filters.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                          <th className="py-2 pr-3">Account</th>
-                          <th className="py-2 pr-3">School</th>
-                          <th className="py-2 pr-3">Role</th>
-                          <th className="py-2 pr-3">Status</th>
-                          <th className="py-2 pr-3">Last Login</th>
-                          <th className="py-2 text-right">Actions</th>
+                          <th scope="col" className="py-2 pr-3">Account</th>
+                          <th scope="col" className="py-2 pr-3">School</th>
+                          <th scope="col" className="py-2 pr-3">Role</th>
+                          <th scope="col" className="py-2 pr-3">Status</th>
+                          <th scope="col" className="py-2 pr-3">Last Login</th>
+                          <th scope="col" className="py-2 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1389,16 +1389,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     No matching student accounts found.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                          <th className="py-2 pr-3">Student</th>
-                          <th className="py-2 pr-3">School</th>
-                          <th className="py-2 pr-3">Class</th>
-                          <th className="py-2 pr-3">Guardian</th>
-                          <th className="py-2 pr-3">Status</th>
-                          <th className="py-2 text-right">Actions</th>
+                          <th scope="col" className="py-2 pr-3">Student</th>
+                          <th scope="col" className="py-2 pr-3">School</th>
+                          <th scope="col" className="py-2 pr-3">Class</th>
+                          <th scope="col" className="py-2 pr-3">Guardian</th>
+                          <th scope="col" className="py-2 pr-3">Status</th>
+                          <th scope="col" className="py-2 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1491,16 +1491,16 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             {(impersonationData?.sessions ?? overview?.recentImpersonationSessions ?? []).length === 0 ? (
               <p className="text-xs text-slate-500">No impersonation sessions recorded yet.</p>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                      <th className="py-2 pr-3">Target</th>
-                      <th className="py-2 pr-3">School</th>
-                      <th className="py-2 pr-3">Reason</th>
-                      <th className="py-2 pr-3">Status</th>
-                      <th className="py-2 pr-3">Timing</th>
-                      <th className="py-2 text-right">Action</th>
+                      <th scope="col" className="py-2 pr-3">Target</th>
+                      <th scope="col" className="py-2 pr-3">School</th>
+                      <th scope="col" className="py-2 pr-3">Reason</th>
+                      <th scope="col" className="py-2 pr-3">Status</th>
+                      <th scope="col" className="py-2 pr-3">Timing</th>
+                      <th scope="col" className="py-2 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
