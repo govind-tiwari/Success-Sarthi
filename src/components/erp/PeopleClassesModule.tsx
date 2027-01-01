@@ -55,6 +55,7 @@ import {
   formatStudentId,
   normalizeEnrollmentType,
   normalizeNfcUid, newRecordId } from '../../lib/erpHelpers';
+import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 
 interface Props {
   settings: SchoolSettings;
@@ -262,6 +263,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
   const [editStudentErr, setEditStudentErr] = useState<string | null>(null);
+  const [editNumericDrafts, setEditNumericDrafts] = useState<Record<string, string>>({});
   const [editNewPhoneInput, setEditNewPhoneInput] = useState('');
   const [editPhoneErr, setEditPhoneErr] = useState<string | null>(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
@@ -270,7 +272,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [newMarkSubject, setNewMarkSubject] = useState('');
   const [newMarkExam, setNewMarkExam] = useState('Unit Test 1');
   const [newMarkScore, setNewMarkScore] = useState('');
-  const [newMarkMax, setNewMarkMax] = useState('100');
+  const [newMarkMax, setNewMarkMax] = useState('');
 
   // Admissions state
   const [admSearch, setAdmSearch] = useState('');
@@ -1036,8 +1038,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   const handleAddMarkToEditing = () => {
     if (!editingStudent || !newMarkSubject.trim()) return;
-    const score = Number(newMarkScore) || 0;
-    const maxScore = Number(newMarkMax) || 100;
+    const score = parseOptionalNumber(newMarkScore);
+    const maxScore = parseOptionalNumber(newMarkMax);
+    if (score === null || maxScore === null || score < 0 || maxScore <= 0 || score > maxScore) {
+      setEditStudentErr('Enter both score and maximum score. Score cannot be more than the maximum; enter 0 only for a real zero score.');
+      return;
+    }
+    setEditStudentErr(null);
     const grade = calculateGrade(score, maxScore);
     setEditingStudent({
       ...editingStudent,
@@ -1055,7 +1062,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
     });
     setNewMarkSubject('');
     setNewMarkScore('');
-    setNewMarkMax('100');
+    setNewMarkMax('');
   };
 
   const handleAddAchievementToEditing = () => {
@@ -1137,9 +1144,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label htmlFor="seq-next" className="block text-[11px] font-medium text-slate-600">Next Number</label>
-                <input
+                <PremiumNumberInput
                   id="seq-next"
-                  type="number"
                   min={1}
                   value={seqNext}
                   onChange={(e) => setSeqNext(e.target.value)}
@@ -1148,9 +1154,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label htmlFor="seq-pad" className="block text-[11px] font-medium text-slate-600">Zero Padding</label>
-                <input
+                <PremiumNumberInput
                   id="seq-pad"
-                  type="number"
                   min={0}
                   max={8}
                   value={seqPad}
@@ -1313,8 +1318,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       placeholder="Custom Roll No (optional)"
                       className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
                     />
-                    <input
-                      type="date"
+                    <PremiumDateInput
                       value={stuDob}
                       onChange={(e) => setStuDob(e.target.value)}
                       aria-label="Date of Birth"
@@ -1534,9 +1538,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <label htmlFor="enroll-billing-date" className="block text-[10px] font-medium text-slate-600">
                             Joining Date
                           </label>
-                          <input
+                          <PremiumDateInput
                             id="enroll-billing-date"
-                            type="date"
                             value={enrollDate}
                             onChange={(e) => setEnrollDate(e.target.value)}
                             className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
@@ -1546,9 +1549,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <label htmlFor="enroll-pending-month" className="block text-[10px] font-medium text-slate-600">
                             Pending From Month
                           </label>
-                          <input
+                          <PremiumDateInput mode="month"
                             id="enroll-pending-month"
-                            type="month"
                             value={enrollPendingFromMonth}
                             disabled={enrollAdmissionType === 'new'}
                             onChange={(e) => setEnrollPendingFromMonth(e.target.value)}
@@ -1559,9 +1561,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <label htmlFor="enroll-monthly-fee" className="block text-[10px] font-medium text-slate-600">
                             Monthly Fee (₹)
                           </label>
-                          <input
+                          <PremiumNumberInput
                             id="enroll-monthly-fee"
-                            type="number"
                             min={0}
                             step="1"
                             value={enrollMonthlyFeeRupees}
@@ -1573,9 +1574,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           <label htmlFor="enroll-opening-balance" className="block text-[10px] font-medium text-slate-600">
                             Lump-Sum / Opening Dues (₹)
                           </label>
-                          <input
+                          <PremiumNumberInput
                             id="enroll-opening-balance"
-                            type="number"
                             min={0}
                             step="1"
                             value={enrollOpeningBalanceRupees}
@@ -2289,9 +2289,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               )}
               <div>
                 <label htmlFor="edit-stu-dob" className="block font-medium text-slate-600">Date of Birth</label>
-                <input
+                <PremiumDateInput
                   id="edit-stu-dob"
-                  type="date"
                   value={editingStudent.dateOfBirth || ''}
                   onChange={(e) => setEditingStudent({ ...editingStudent, dateOfBirth: e.target.value })}
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
@@ -2342,26 +2341,36 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label htmlFor="edit-stu-fee" className="block font-medium text-slate-600">Fee Due (₹)</label>
-                <input
+                <PremiumNumberInput
                   id="edit-stu-fee"
-                  type="number"
                   min={0}
-                  value={editingStudent.feeDue}
-                  onChange={(e) => setEditingStudent({ ...editingStudent, feeDue: Number(e.target.value) || 0 })}
+                  required
+                  value={editNumericDrafts.feeDue ?? editingStudent.feeDue}
+                  onChange={(e) => {
+                    const draft = e.target.value;
+                    setEditNumericDrafts((prev) => ({ ...prev, feeDue: draft }));
+                    const parsed = parseOptionalNumber(draft);
+                    if (parsed !== null && parsed >= 0) setEditingStudent({ ...editingStudent, feeDue: parsed });
+                  }}
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
               <div>
                 <label htmlFor="edit-stu-att" className="block font-medium text-slate-600">Attendance (%)</label>
-                <input
+                <PremiumNumberInput
                   id="edit-stu-att"
-                  type="number"
                   min={0}
                   max={100}
-                  value={editingStudent.attendancePct}
-                  onChange={(e) =>
-                    setEditingStudent({ ...editingStudent, attendancePct: Math.min(100, Math.max(0, Number(e.target.value) || 0)) })
-                  }
+                  required
+                  value={editNumericDrafts.attendancePct ?? editingStudent.attendancePct}
+                  onChange={(e) => {
+                    const draft = e.target.value;
+                    setEditNumericDrafts((prev) => ({ ...prev, attendancePct: draft }));
+                    const parsed = parseOptionalNumber(draft);
+                    if (parsed !== null && parsed >= 0 && parsed <= 100) {
+                      setEditingStudent({ ...editingStudent, attendancePct: parsed });
+                    }
+                  }}
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
               </div>
@@ -2421,9 +2430,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <div>
                   <label htmlFor="edit-stu-joining" className="block font-medium text-slate-600">Joining Date</label>
-                  <input
+                  <PremiumDateInput
                     id="edit-stu-joining"
-                    type="date"
                     value={editingStudent.joiningDate || ''}
                     onChange={(e) => {
                       const nextDate = e.target.value;
@@ -2441,9 +2449,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </div>
                 <div>
                   <label htmlFor="edit-stu-pending-month" className="block font-medium text-slate-600">Pending From Month</label>
-                  <input
+                  <PremiumDateInput mode="month"
                     id="edit-stu-pending-month"
-                    type="month"
                     value={editingStudent.pendingFromMonth || ''}
                     onChange={(e) =>
                       setEditingStudent({ ...editingStudent, pendingFromMonth: e.target.value })
@@ -2455,18 +2462,19 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <label htmlFor="edit-stu-opening-balance" className="block font-medium text-slate-600">
                     Opening / Lump-Sum Dues (₹)
                   </label>
-                  <input
+                  <PremiumNumberInput
                     id="edit-stu-opening-balance"
-                    type="number"
                     min={0}
                     step="1"
-                    value={Math.round((editingStudent.openingBalancePaise || 0) / 100)}
+                    required
+                    value={editNumericDrafts.openingBalance ?? Math.round((editingStudent.openingBalancePaise || 0) / 100)}
                     onChange={(e) => {
-                      const val = Math.max(0, Number(e.target.value) || 0);
-                      setEditingStudent({
-                        ...editingStudent,
-                        openingBalancePaise: rupeesToPaise(val),
-                      });
+                      const draft = e.target.value;
+                      setEditNumericDrafts((prev) => ({ ...prev, openingBalance: draft }));
+                      const parsed = parseOptionalNumber(draft);
+                      if (parsed !== null && parsed >= 0) {
+                        setEditingStudent({ ...editingStudent, openingBalancePaise: rupeesToPaise(parsed) });
+                      }
                     }}
                     className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
                   />
@@ -2615,7 +2623,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <p className="font-semibold text-[#0F2942]">Subject Marks & Auto-Grading</p>
               <div className="divide-y divide-slate-100 rounded border border-slate-200">
                 {editingStudent.marks.map((m, idx) => (
-                  <div key={idx} className="flex items-center gap-2 p-2">
+                  <div key={idx} className="flex flex-wrap items-center gap-2 p-2">
                     <input
                       aria-label={`Subject name row ${idx + 1}`}
                       value={m.subject}
@@ -2626,28 +2634,39 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       }}
                       className="flex-1 rounded border border-slate-200 px-2 py-1"
                     />
-                    <input
+                    <PremiumNumberInput
                       aria-label={`Score for ${m.subject}`}
-                      type="number"
-                      value={m.score}
+                      required
+                      min={0}
+                      max={m.maxScore}
+                      value={editNumericDrafts[`mark-${idx}-score`] ?? m.score}
                       onChange={(e) => {
-                        const score = Number(e.target.value) || 0;
-                        const copy = [...editingStudent.marks];
-                        copy[idx] = { ...copy[idx], score, grade: calculateGrade(score, copy[idx].maxScore) };
-                        setEditingStudent({ ...editingStudent, marks: copy });
+                        const draft = e.target.value;
+                        setEditNumericDrafts((prev) => ({ ...prev, [`mark-${idx}-score`]: draft }));
+                        const score = parseOptionalNumber(draft);
+                        if (score !== null && score >= 0 && score <= m.maxScore) {
+                          const copy = [...editingStudent.marks];
+                          copy[idx] = { ...copy[idx], score, grade: calculateGrade(score, copy[idx].maxScore) };
+                          setEditingStudent({ ...editingStudent, marks: copy });
+                        }
                       }}
                       className="w-16 rounded border border-slate-200 px-2 py-1 font-mono"
                     />
                     <span className="text-slate-400">/</span>
-                    <input
+                    <PremiumNumberInput
                       aria-label={`Maximum score for ${m.subject}`}
-                      type="number"
-                      value={m.maxScore}
+                      required
+                      min={1}
+                      value={editNumericDrafts[`mark-${idx}-max`] ?? m.maxScore}
                       onChange={(e) => {
-                        const maxScore = Number(e.target.value) || 100;
-                        const copy = [...editingStudent.marks];
-                        copy[idx] = { ...copy[idx], maxScore, grade: calculateGrade(copy[idx].score, maxScore) };
-                        setEditingStudent({ ...editingStudent, marks: copy });
+                        const draft = e.target.value;
+                        setEditNumericDrafts((prev) => ({ ...prev, [`mark-${idx}-max`]: draft }));
+                        const maxScore = parseOptionalNumber(draft);
+                        if (maxScore !== null && maxScore > 0 && m.score <= maxScore) {
+                          const copy = [...editingStudent.marks];
+                          copy[idx] = { ...copy[idx], maxScore, grade: calculateGrade(copy[idx].score, maxScore) };
+                          setEditingStudent({ ...editingStudent, marks: copy });
+                        }
                       }}
                       className="w-16 rounded border border-slate-200 px-2 py-1 font-mono"
                     />
@@ -2689,17 +2708,19 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     <option key={sub} value={sub} />
                   ))}
                 </datalist>
-                <input
+                <PremiumNumberInput
                   aria-label="New subject score"
-                  type="number"
+                  required
+                  min={0}
                   value={newMarkScore}
                   onChange={(e) => setNewMarkScore(e.target.value)}
                   placeholder="Score"
                   className="w-20 rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                 />
-                <input
+                <PremiumNumberInput
                   aria-label="New subject maximum score"
-                  type="number"
+                  required
+                  min={1}
                   value={newMarkMax}
                   onChange={(e) => setNewMarkMax(e.target.value)}
                   placeholder="Max"
@@ -2732,6 +2753,22 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => {
+                  const numericRules: Record<string, { min: number; max?: number; label: string }> = {
+                    feeDue: { min: 0, label: 'Fee due' },
+                    attendancePct: { min: 0, max: 100, label: 'Attendance' },
+                    openingBalance: { min: 0, label: 'Opening / lump-sum dues' },
+                  };
+                  for (const [key, draft] of Object.entries(editNumericDrafts)) {
+                    const rule = numericRules[key] ?? (key.endsWith('-max') ? { min: 1, label: 'Maximum score' } : { min: 0, label: 'Score' });
+                    if (validateNumericDraft(draft, { required: true, min: rule.min, max: rule.max })) {
+                      setEditStudentErr(`${rule.label} is required. Enter 0 only when zero is the real value.`);
+                      return;
+                    }
+                  }
+                  if (editingStudent.marks.some((mark) => mark.score < 0 || mark.maxScore <= 0 || mark.score > mark.maxScore)) {
+                    setEditStudentErr('Check subject marks: score cannot be more than maximum score.');
+                    return;
+                  }
                   const trimmedLogin = editingStudent.loginId.trim();
                   if (!trimmedLogin) {
                     setEditStudentErr('Student ID / Login ID cannot be empty.');
@@ -3259,8 +3296,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
             {sectionsEnabled && (
               <input aria-label="Section name" value={clsSection} onChange={(e) => setClsSection(e.target.value)} placeholder="Section (e.g., A)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
             )}
-            <input aria-label="Class capacity" type="number" value={clsCap} onChange={(e) => setClsCap(e.target.value)} placeholder="Capacity (blank = Unlimited)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
-            <input aria-label="Monthly Fee" type="number" value={clsFee} onChange={(e) => setClsFee(e.target.value)} placeholder="Monthly Fee (₹)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            <PremiumNumberInput aria-label="Class capacity" value={clsCap} onChange={(e) => setClsCap(e.target.value)} placeholder="Capacity (blank = Unlimited)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
+            <PremiumNumberInput aria-label="Monthly Fee" value={clsFee} onChange={(e) => setClsFee(e.target.value)} placeholder="Monthly Fee (₹)" className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
 
             <div className="text-xs">
               <label className="block font-medium text-slate-700 mb-1">Primary Class Teacher (Manager)</label>
@@ -3519,7 +3556,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <span className="font-medium text-slate-700">
                     New leave for {staff.find((s) => s.id === leaveTargetStaffId)?.name}:
                   </span>
-                  <input type="date" value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
+                  <PremiumDateInput value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)} className="rounded border border-slate-300 px-2 py-1" />
                   <input value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="Reason..." className="flex-1 min-w-[140px] rounded border border-slate-300 px-2 py-1" />
                   <button
                     type="button"
@@ -3614,11 +3651,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-slate-600">Salary (₹)</label>
-                <input type="number" value={stSalary} onChange={(e) => setStSalary(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <PremiumNumberInput value={stSalary} onChange={(e) => setStSalary(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
               </div>
               <div>
                 <label className="block text-[11px] text-slate-600">Leave Balance</label>
-                <input type="number" value={stLeaveBal} onChange={(e) => setStLeaveBal(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <PremiumNumberInput value={stLeaveBal} onChange={(e) => setStLeaveBal(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
               </div>
             </div>
             <div>

@@ -52,6 +52,8 @@ import com.successsarthi.app.data.model.newRecordId
 import com.successsarthi.app.data.model.HolidayEvent
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
+import com.successsarthi.app.ui.components.SarthiDateField
+import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.rememberSarthiViewModel
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
@@ -63,8 +65,6 @@ private val HolidayKindOptions = listOf(
     "exam" to "Exam",
     "event" to "Event",
 )
-
-private val HolidayDateRegex = Regex("""^\d{4}-\d{2}-\d{2}$""")
 
 @Composable
 fun StaffHolidaysModule(
@@ -123,23 +123,9 @@ fun StaffHolidaysModule(
         val cleanTitle = formTitle.trim()
         val cleanDate = formDate.trim()
         titleError = if (cleanTitle.isEmpty()) "Event title is required." else null
-        val dateValid = if (HolidayDateRegex.matches(cleanDate)) {
-            val parts = cleanDate.split("-")
-            val y = parts[0].toIntOrNull() ?: 0
-            val m = parts[1].toIntOrNull() ?: 0
-            val d = parts[2].toIntOrNull() ?: 0
-            val maxDay = when (m) {
-                1, 3, 5, 7, 8, 10, 12 -> 31
-                4, 6, 9, 11 -> 30
-                2 -> if ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) 29 else 28
-                else -> 0
-            }
-            m in 1..12 && d in 1..maxDay
-        } else false
         dateError = when {
-            cleanDate.isEmpty() -> "Date is required (YYYY-MM-DD)."
-            !HolidayDateRegex.matches(cleanDate) -> "Use YYYY-MM-DD format (e.g. 2027-01-26)."
-            !dateValid -> "Enter a valid calendar date."
+            cleanDate.isEmpty() -> "Date is required."
+            !isValidIsoDateOrBlank(cleanDate) -> "Enter a real calendar date (YYYY-MM-DD)."
             else -> null
         }
         if (titleError != null || dateError != null) {
@@ -355,21 +341,18 @@ fun StaffHolidaysModule(
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    SarthiDateField(
                         value = formDate,
                         onValueChange = {
                             formDate = it
                             dateError = null
                             formError = null
                         },
-                        label = { Text("Date (YYYY-MM-DD)") },
-                        placeholder = { Text("2027-01-26") },
-                        isError = dateError != null,
-                        supportingText = dateError?.let { msg -> { Text(msg, color = SarthiColors.DangerText) } },
-                        singleLine = true,
+                        label = "Date *",
+                        required = true,
                         enabled = !isSaving,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        errorText = dateError,
+                        imeAction = ImeAction.Done,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

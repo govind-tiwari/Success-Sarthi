@@ -5,6 +5,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -81,6 +83,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import com.successsarthi.app.ui.components.GlidingSegmentedTabs
 import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.numericTextOrEmpty
+import com.successsarthi.app.ui.components.parseOptionalInt
 import com.successsarthi.app.ui.components.SarthiUndoBanner
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
@@ -188,6 +193,7 @@ fun WebsiteCmsModule(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CmsContentItemsSection(
     snapshot: ErpSnapshot,
@@ -419,14 +425,14 @@ private fun CmsContentItemsSection(
                                 keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Right) }),
                                 modifier = Modifier.weight(1f),
                             )
-                            OutlinedTextField(
+                            SarthiNumericField(
                                 value = sortOrderText,
-                                onValueChange = { sortOrderText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("Sort Order") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                onValueChange = { sortOrderText = it },
+                                label = "Sort Order",
+                                minValue = 0.0,
+                                supportingText = "Blank keeps current position",
                                 keyboardActions = KeyboardActions(onNext = { cmsFocus.moveFocus(FocusDirection.Down) }),
-                                modifier = Modifier.width(104.dp),
+                                modifier = Modifier.width(132.dp),
                             )
                         }
                         }
@@ -522,7 +528,8 @@ private fun CmsContentItemsSection(
                                         category = category.trim(),
                                         mediaUrl = mediaUrl.trim(),
                                         r2Key = r2Key,
-                                        sortOrder = sortOrderText.toIntOrNull() ?: 0,
+                                        // Blank keeps the existing/suggested position, never 0; typed 0 stays 0.
+                                        sortOrder = sortOrderText.parseOptionalInt() ?: (editing?.sortOrder ?: (snapshot.content.size + 1)),
                                         visible = visible,
                                         consentVerified = if (section == "gallery") consentVerified else editing?.consentVerified,
                                     )
@@ -552,6 +559,7 @@ private fun CmsContentItemsSection(
             sortedItems.forEach { item ->
                 val sectionItems = sortedItems.filter { it.section == item.section }
                 val idxInSection = sectionItems.indexOfFirst { it.id == item.id }
+                Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -581,13 +589,20 @@ private fun CmsContentItemsSection(
                             Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 2)
                         }
                     }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (idxInSection > 0) {
-                        IconButton(onClick = { swapOrder(item, -1) }) {
+                        IconButton(onClick = { swapOrder(item, -1) }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
                     if (idxInSection in 0 until sectionItems.lastIndex) {
-                        IconButton(onClick = { swapOrder(item, 1) }) {
+                        IconButton(onClick = { swapOrder(item, 1) }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down", tint = SarthiColors.InkMuted, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -599,11 +614,11 @@ private fun CmsContentItemsSection(
                         category = item.category
                         mediaUrl = item.mediaUrl
                         r2Key = item.r2Key
-                        sortOrderText = item.sortOrder.toString()
+                        sortOrderText = numericTextOrEmpty(item.sortOrder)
                         visible = item.visible
                         consentVerified = item.consentVerified != false
                         formOpen = true
-                    }) {
+                    }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Outlined.Edit, contentDescription = "Edit content item", tint = SarthiColors.Navy)
                     }
                     val isDeleting = "cms_del_${item.id}" in busyKeys
@@ -614,6 +629,7 @@ private fun CmsContentItemsSection(
                             haptics.tap()
                         },
                         enabled = !isDeleting,
+                        modifier = Modifier.size(48.dp),
                     ) {
                         if (isDeleting) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
@@ -621,6 +637,7 @@ private fun CmsContentItemsSection(
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete content item", tint = SarthiColors.DangerText)
                         }
                     }
+                }
                 }
                 HorizontalDivider(color = SarthiColors.Border)
             }

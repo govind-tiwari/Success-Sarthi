@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -106,7 +108,12 @@ import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.GlidingSegmentedTabs
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
+import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.numericTextOrEmpty
+import com.successsarthi.app.ui.components.parseOptionalDouble
+import com.successsarthi.app.ui.components.parseOptionalInt
 import com.successsarthi.app.ui.components.SarthiFilterBottomSheet
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
@@ -303,6 +310,7 @@ private fun NfcRegisterStrip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StudentsSubSection(
     snapshot: ErpSnapshot,
@@ -725,49 +733,41 @@ private fun StudentsSubSection(
                                 ),
                             )
                         }
+                        SarthiDateField(
+                            value = joiningDate,
+                            onValueChange = { joiningDate = it },
+                            label = "Joining Date",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = pendingFromMonth,
+                            onValueChange = { pendingFromMonth = it.trim() },
+                            label = { Text("Pending From (YYYY-MM)") },
+                            placeholder = { Text("YYYY-MM") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = joiningDate,
-                                onValueChange = { joiningDate = it.trim() },
-                                label = { Text("Joining Date") },
-                                placeholder = { Text("YYYY-MM-DD") },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedTextField(
-                                value = pendingFromMonth,
-                                onValueChange = { pendingFromMonth = it.trim() },
-                                label = { Text("Pending From") },
-                                placeholder = { Text("YYYY-MM") },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            SarthiNumericField(
                                 value = monthlyFeeText,
                                 onValueChange = { monthlyFeeText = it },
-                                label = { Text("Monthly Fee (₹)") },
-                                placeholder = { Text("e.g. 2000") },
-                                singleLine = true,
-                                isError = isMonthlyInvalid,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                label = "Monthly Fee (₹)",
+                                decimal = true,
+                                minValue = 0.0,
+                                placeholder = "e.g. 2000",
+                                errorText = if (isMonthlyInvalid) "Enter a valid amount" else null,
                                 modifier = Modifier.weight(1f),
                             )
-                            OutlinedTextField(
+                            SarthiNumericField(
                                 value = openingBalanceText,
                                 onValueChange = { openingBalanceText = it },
-                                label = { Text("Lump-Sum / Opening (₹)") },
-                                placeholder = { Text("0") },
-                                singleLine = true,
-                                isError = isOpeningInvalid,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                label = "Lump-Sum / Opening (₹)",
+                                decimal = true,
+                                minValue = 0.0,
+                                placeholder = "Blank = none",
+                                errorText = if (isOpeningInvalid) "Enter a valid amount" else null,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -813,15 +813,11 @@ private fun StudentsSubSection(
                                 modifier = Modifier.weight(0.75f),
                             )
                         }
-                        OutlinedTextField(
+                        SarthiDateField(
                             value = dateOfBirth,
                             onValueChange = { dateOfBirth = it },
-                            label = { Text("Date of Birth (YYYY-MM-DD)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Next,
-                            ),
+                            label = "Date of Birth",
+                            maxDate = todayIsoDateLocal(),
                             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1149,39 +1145,46 @@ private fun StudentsSubSection(
                             }
                         }
                         if (canWriteStudents || canResetPasswords) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (canWriteStudents) {
-                                    val isDeletingStudent = "students_del_${stu.id}" in busyKeys
-                                    IconButton(onClick = openEdit) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
-                                    }
-                                    IconButton(
-                                        onClick = { pendingDeleteStudent = stu },
-                                        enabled = !isDeletingStudent,
-                                    ) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
-                                    }
-                                }
                                 OutlinedButton(
                                     onClick = { certificateStudent = stu },
-                                    modifier = Modifier.heightIn(min = 40.dp),
-                                ) { Text("Certificate") }
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                ) {
+                                    Text("Certificate", maxLines = 1, softWrap = false)
+                                }
                                 if (canResetPasswords) {
                                     val isResetting = "reset_pw_${stu.id}" in busyKeys
                                     OutlinedButton(
                                         onClick = { pendingResetStudent = stu },
                                         enabled = !isResetting,
-                                        modifier = Modifier.heightIn(min = 40.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     ) {
                                         if (isResetting) {
                                             CircularProgressIndicator(strokeWidth = 2.dp, color = SarthiColors.Navy, modifier = Modifier.size(16.dp))
                                         } else {
-                                            Text("Reset PW")
+                                            Text("Reset PW", maxLines = 1, softWrap = false)
                                         }
+                                    }
+                                }
+                                if (canWriteStudents) {
+                                    val isDeletingStudent = "students_del_${stu.id}" in busyKeys
+                                    IconButton(
+                                        onClick = openEdit,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit student", tint = SarthiColors.Navy)
+                                    }
+                                    IconButton(
+                                        onClick = { pendingDeleteStudent = stu },
+                                        enabled = !isDeletingStudent,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
                                     }
                                 }
                             }
@@ -1802,7 +1805,7 @@ private fun ClassesSubSection(
                             formOpen = !formOpen
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1877,21 +1880,23 @@ private fun ClassesSubSection(
                             options = teacherOptions,
                             onSelect = { teacherId = it },
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = monthlyFee,
                             onValueChange = { monthlyFee = it },
-                            label = { Text("Monthly Fee (₹)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            label = "Monthly Fee (₹)",
+                            decimal = true,
+                            minValue = 0.0,
+                            supportingText = if (editing != null) "Leave blank to keep the current fee; type 0 for a free class." else null,
+                            imeAction = ImeAction.Done,
                             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = capacity,
-                            onValueChange = { capacity = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Capacity (blank = Unlimited)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            onValueChange = { capacity = it },
+                            label = "Capacity (blank = Unlimited)",
+                            minValue = 1.0,
+                            imeAction = ImeAction.Done,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text("Co-teachers / Managers", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
@@ -1921,8 +1926,9 @@ private fun ClassesSubSection(
                                         section = resolvedSection,
                                         classTeacherId = t?.id,
                                         teacherName = t?.name.orEmpty(),
-                                        monthlyFee = monthlyFee.toDoubleOrNull() ?: 0.0,
-                                        capacity = capacity.trim().toIntOrNull()?.takeIf { it > 0 },
+                                        // Blank keeps the existing fee (new class: model default); typed 0 stays 0.
+                                        monthlyFee = monthlyFee.parseOptionalDouble() ?: (editing?.monthlyFee ?: 0.0),
+                                        capacity = capacity.parseOptionalInt()?.takeIf { it > 0 },
                                         coTeachers = coTeachers,
                                     )
                                 ) { ok ->
@@ -1993,7 +1999,7 @@ private fun ClassesSubSection(
                                 name = cls.name
                                 section = cls.section
                                 teacherId = cls.classTeacherId.orEmpty()
-                                monthlyFee = if (cls.monthlyFee > 0) cls.monthlyFee.toInt().toString() else ""
+                                monthlyFee = numericTextOrEmpty(cls.monthlyFee)
                                 capacity = cls.capacity?.toString().orEmpty()
                                 coTeachers = cls.coTeachers.orEmpty()
                                 formOpen = true
@@ -2285,20 +2291,20 @@ private fun StaffSubSection(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            SarthiNumericField(
                                 value = salary,
-                                onValueChange = { salary = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                                label = { Text("Monthly Salary (₹)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                onValueChange = { salary = it },
+                                label = "Monthly Salary (₹)",
+                                decimal = true,
+                                minValue = 0.0,
                                 modifier = Modifier.weight(1f),
                             )
-                            OutlinedTextField(
+                            SarthiNumericField(
                                 value = leaveBalance,
-                                onValueChange = { leaveBalance = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("Leave Balance (days)") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                onValueChange = { leaveBalance = it },
+                                label = "Leave Balance (days)",
+                                minValue = 0.0,
+                                imeAction = ImeAction.Done,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -2339,8 +2345,9 @@ private fun StaffSubSection(
                                         cardCode = cardCode.trim(),
                                         cardUid = normUid.ifBlank { null },
                                         department = department.trim().ifBlank { if (role == "teacher") "Academics" else "Administration" },
-                                        salary = salary.toDoubleOrNull() ?: 0.0,
-                                        leaveBalance = leaveBalance.toIntOrNull() ?: 0,
+                                        // Blank keeps existing values; typed 0 stays 0.
+                                        salary = salary.parseOptionalDouble() ?: (editing?.salary ?: 0.0),
+                                        leaveBalance = leaveBalance.parseOptionalInt() ?: (editing?.leaveBalance ?: 0),
                                         assignedClasses = selectedClasses,
                                         assignedSubjects = selectedSubjects,
                                         modules = selectedModules,
@@ -2469,8 +2476,8 @@ private fun StaffSubSection(
                                 selectedClasses = stf.assignedClasses
                                 selectedSubjects = stf.assignedSubjects
                                 department = stf.department
-                                salary = if (stf.salary > 0) stf.salary.toInt().toString() else ""
-                                leaveBalance = stf.leaveBalance.toString()
+                                salary = numericTextOrEmpty(stf.salary)
+                                leaveBalance = numericTextOrEmpty(stf.leaveBalance)
                                 selectedModules = stf.modules
                                 photoUrl = stf.photoUrl
                                 photoR2Key = stf.photoR2Key
@@ -2508,13 +2515,14 @@ private fun StaffSubSection(
                         if (canWriteStaff && leave.status == "pending") {
                             TextButton(
                                 enabled = !isSaving,
+                                modifier = Modifier.heightIn(min = 48.dp),
                                 onClick = {
                                     onSaveStaff(member.copy(
                                         leaveBalance = maxOf(0, member.leaveBalance - 1),
                                         leaveRequests = member.leaveRequests.map { r -> if (r.id == leave.id) r.copy(status = "approved") else r },
                                     )) {}
                                 },
-                            ) { Text("Approve") }
+                            ) { Text("Approve", maxLines = 1, softWrap = false) }
                             TextButton(
                                 enabled = !isSaving,
                                 onClick = {
@@ -2522,7 +2530,7 @@ private fun StaffSubSection(
                                         leaveRequests = member.leaveRequests.map { r -> if (r.id == leave.id) r.copy(status = "rejected") else r },
                                     )) {}
                                 },
-                            ) { Text("Reject", color = SarthiColors.DangerText) }
+                            ) { Text("Reject", color = SarthiColors.DangerText, maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -2534,25 +2542,21 @@ private fun StaffSubSection(
                     options = listOf("" to "Select staff") + snapshot.staff.map { it.id to it.name },
                     onSelect = { leaveTargetId = it },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = leaveDate,
-                        onValueChange = { leaveDate = it },
-                        label = { Text("Leave Date *") },
-                        placeholder = { Text("2027-01-05") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = leaveReason,
-                        onValueChange = { leaveReason = it },
-                        label = { Text("Reason *") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                SarthiDateField(
+                    value = leaveDate,
+                    onValueChange = { leaveDate = it },
+                    label = "Leave Date *",
+                    required = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = leaveReason,
+                    onValueChange = { leaveReason = it },
+                    label = { Text("Reason *") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Button(
                     onClick = {
                         val target = snapshot.staff.firstOrNull { it.id == leaveTargetId }

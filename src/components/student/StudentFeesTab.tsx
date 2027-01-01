@@ -38,6 +38,7 @@ import type {
   StudentFinancialSummary,
   StudentRecord,
 } from '@/types/erp';
+import { PremiumDateInput, PremiumNumberInput } from '@/components/ui/FormControls';
 
 type BillingSettingsCompat = BillingSettings & {
   qrPublicUrl?: string | null;
@@ -1538,9 +1539,8 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
                     <label htmlFor="fee-payment-date" className="block font-medium text-slate-700">
                       Payment Date
                     </label>
-                    <input
+                    <PremiumDateInput
                       id="fee-payment-date"
-                      type="date"
                       required
                       max={todayIst}
                       value={paymentDate}
@@ -1554,9 +1554,8 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
                   <label htmlFor="fee-claimed-amount" className="block font-medium text-slate-700">
                     Amount Paid (₹) *
                   </label>
-                  <input
+                  <PremiumNumberInput
                     id="fee-claimed-amount"
-                    type="number"
                     min="1"
                     step="0.01"
                     required

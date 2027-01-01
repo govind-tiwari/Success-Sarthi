@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -70,7 +71,11 @@ import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
+import com.successsarthi.app.ui.components.parseOptionalInt
 import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
@@ -684,12 +689,12 @@ private fun VerificationQueueCard(
             }
 
             if (canWrite && sub.status == "pending_verification") {
-                OutlinedTextField(
+                SarthiNumericField(
                     value = verifiedAmountText,
                     onValueChange = { verifiedAmountText = it },
-                    label = { Text("Verified Amount Received (₹)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    label = "Verified Amount Received (₹)",
+                    decimal = true,
+                    minValue = 0.0,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (showRejectField) {
@@ -711,9 +716,9 @@ private fun VerificationQueueCard(
                         },
                         enabled = !state.isBusy("fee_verify_${sub.id}"),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.SuccessText),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
-                        Text("Verify / Receive")
+                        Text("Verify / Receive", maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = {
@@ -726,7 +731,7 @@ private fun VerificationQueueCard(
                         enabled = !state.isBusy("fee_reject_${sub.id}"),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (showRejectField) "Confirm Reject" else "Reject", color = SarthiColors.DangerText)
+                        Text(if (showRejectField) "Confirm Reject" else "Reject", color = SarthiColors.DangerText, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -772,7 +777,6 @@ fun AdminOffersManagerTab(
         vm?.loadAdminBillingData()
     }
 
-    val isoDateRegex = remember { Regex("""^\d{4}-\d{2}-\d{2}$""") }
     val codeRegex = remember { Regex("""^[A-Z0-9_-]{1,40}$""") }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -852,66 +856,59 @@ fun AdminOffersManagerTab(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = amountOrBpsText,
                             onValueChange = { amountOrBpsText = it },
-                            label = {
-                                Text(
-                                    when (offerType) {
-                                        "percentage" -> "Discount (%)"
-                                        "bundle" -> "Bundle Total (₹)"
-                                        else -> "Discount (₹)"
-                                    }
-                                )
+                            label = when (offerType) {
+                                "percentage" -> "Discount (%)"
+                                "bundle" -> "Bundle Total (₹)"
+                                else -> "Discount (₹)"
                             },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            decimal = true,
+                            minValue = 0.0,
+                            maxValue = if (offerType == "percentage") 100.0 else null,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = minMonthsText,
                             onValueChange = { minMonthsText = it },
-                            label = { Text("Min Months") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = "Min Months",
+                            minValue = 1.0,
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    OutlinedTextField(
+                    SarthiDateField(
                         value = expiryDate,
                         onValueChange = {
-                            expiryDate = it.trim()
+                            expiryDate = it
                             formError = null
                         },
-                        label = { Text("Expiry Date * (YYYY-MM-DD)") },
-                        placeholder = { Text("2027-03-31") },
-                        singleLine = true,
+                        label = "Expiry Date *",
+                        required = true,
+                        minDate = startDate.trim().takeIf { isValidIsoDateOrBlank(it) && it.isNotBlank() },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = startDate,
-                            onValueChange = { startDate = it.trim(); formError = null },
-                            label = { Text("Start Date (YYYY-MM-DD, optional)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = maxRedemptionsText,
-                            onValueChange = { maxRedemptionsText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Max Redemptions (optional)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    SarthiDateField(
+                        value = startDate,
+                        onValueChange = { startDate = it; formError = null },
+                        label = "Start Date (optional)",
+                        maxDate = expiryDate.trim().takeIf { isValidIsoDateOrBlank(it) && it.isNotBlank() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SarthiNumericField(
+                        value = maxRedemptionsText,
+                        onValueChange = { maxRedemptionsText = it },
+                        label = "Max Redemptions (optional)",
+                        minValue = 1.0,
+                        supportingText = "Leave blank for unlimited redemptions.",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     if (offerType == "bundle") {
-                        OutlinedTextField(
+                        SarthiNumericField(
                             value = bundleMonthsText,
-                            onValueChange = { bundleMonthsText = it.filter { ch -> ch.isDigit() } },
-                            label = { Text("Bundle Months") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            onValueChange = { bundleMonthsText = it },
+                            label = "Bundle Months",
+                            minValue = 1.0,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -955,12 +952,29 @@ fun AdminOffersManagerTab(
                                     formError = "Offer title is required."
                                     return@Button
                                 }
-                                !isoDateRegex.matches(cleanExpiry) -> {
-                                    formError = "Expiry date must be in YYYY-MM-DD format."
+                                cleanExpiry.isBlank() || !isValidIsoDateOrBlank(cleanExpiry) -> {
+                                    formError = "Expiry date must be a real date in YYYY-MM-DD format."
                                     return@Button
                                 }
-                                startDate.isNotBlank() && !isoDateRegex.matches(startDate.trim()) -> {
-                                    formError = "Start date must be in YYYY-MM-DD format."
+                                !isValidIsoDateOrBlank(startDate.trim()) -> {
+                                    formError = "Start date must be a real date in YYYY-MM-DD format."
+                                    return@Button
+                                }
+                                startDate.isNotBlank() && startDate.trim() > cleanExpiry -> {
+                                    formError = "Start date cannot be after the expiry date."
+                                    return@Button
+                                }
+                                rupeesTextToPaise(amountOrBpsText) == null -> {
+                                    formError = "Enter the discount / bundle amount (blank is not treated as 0)."
+                                    return@Button
+                                }
+                                minMonthsText.parseOptionalInt() == null || minMonthsText.parseOptionalInt()!! < 1 -> {
+                                    formError = "Min Months must be at least 1."
+                                    return@Button
+                                }
+                                offerType == "bundle" &&
+                                    (bundleMonthsText.parseOptionalInt() == null || bundleMonthsText.parseOptionalInt()!! < 1) -> {
+                                    formError = "Bundle Months must be at least 1."
                                     return@Button
                                 }
                                 scope == "class" && classNamesCsv.isBlank() -> {
@@ -973,7 +987,7 @@ fun AdminOffersManagerTab(
                                 }
                             }
                             formError = null
-                            val minM = minMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                            val minM = minMonthsText.parseOptionalInt()!!.coerceAtLeast(1)
                             val discountPaise = if (offerType == "fixed" || offerType == "advance") {
                                 rupeesTextToPaise(amountOrBpsText) ?: 0L
                             } else 0L
@@ -981,7 +995,7 @@ fun AdminOffersManagerTab(
                                 (rupeesTextToPaise(amountOrBpsText) ?: 0L).toInt()
                             } else 0
                             val bundleTotal = if (offerType == "bundle") rupeesTextToPaise(amountOrBpsText) else null
-                            val bundleMonthsVal = if (offerType == "bundle") (bundleMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: minM) else null
+                            val bundleMonthsVal = if (offerType == "bundle") bundleMonthsText.parseOptionalInt()!!.coerceAtLeast(1) else null
                             val targets = classNamesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                             val studentTargets = studentIdsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                             val periods = applicablePeriodsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -1006,7 +1020,7 @@ fun AdminOffersManagerTab(
                                     minMonths = minM,
                                     startDate = startDate.trim().ifBlank { null },
                                     expiryDate = cleanExpiry,
-                                    maxRedemptions = maxRedemptionsText.toIntOrNull()?.takeIf { it >= 1 },
+                                    maxRedemptions = maxRedemptionsText.parseOptionalInt()?.takeIf { it >= 1 },
                                     isActive = true,
                                 ),
                                 isEdit = editingOfferId != null,
@@ -1064,7 +1078,7 @@ fun AdminOffersManagerTab(
                                 TextButton(onClick = {
                                     vm?.saveFeeOffer(offer.copy(isActive = !offer.isActive), isEdit = true)
                                 }) {
-                                    Text(if (offer.isActive) "Disable" else "Enable")
+                                    Text(if (offer.isActive) "Disable" else "Enable", maxLines = 1, softWrap = false)
                                 }
                                 TextButton(onClick = {
                                     editingOfferId = offer.id
@@ -1089,7 +1103,7 @@ fun AdminOffersManagerTab(
                                     maxRedemptionsText = offer.maxRedemptions?.toString().orEmpty()
                                     formError = null
                                 }) {
-                                    Text("Edit")
+                                    Text("Edit", maxLines = 1, softWrap = false)
                                 }
                                 if (confirmDeleteOfferId == offer.id) {
                                     TextButton(
@@ -1098,11 +1112,11 @@ fun AdminOffersManagerTab(
                                             vm?.deleteFeeOffer(offer)
                                         },
                                         enabled = !state.isBusy("fee_offer_delete_${offer.id}"),
-                                    ) { Text("Confirm Delete") }
+                                    ) { Text("Confirm Delete", maxLines = 1, softWrap = false) }
                                     TextButton(onClick = { confirmDeleteOfferId = null }) { Text("Cancel") }
                                 } else {
                                     TextButton(onClick = { confirmDeleteOfferId = offer.id }) {
-                                        Text("Delete")
+                                        Text("Delete", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1187,12 +1201,13 @@ fun AdminQrAndMonthlyRunTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                SarthiNumericField(
                     value = dueDayText,
                     onValueChange = { dueDayText = it },
-                    label = { Text("Monthly Due Day (1–28)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = "Monthly Due Day (1–28)",
+                    required = true,
+                    minValue = 1.0,
+                    maxValue = 28.0,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1211,12 +1226,13 @@ fun AdminQrAndMonthlyRunTab(
                                     payeeName = payeeName,
                                     qrStorageKey = qrKey,
                                     qrImageUrl = qrUrl,
-                                    dueDayOfMonth = dueDayText.toIntOrNull()?.coerceIn(1, 28) ?: 10,
+                                    dueDayOfMonth = dueDayText.parseOptionalInt()?.coerceIn(1, 28) ?: existing.dueDayOfMonth,
                                     paymentInstructions = instructions,
                                 )
                             )
                         },
-                        enabled = !state.isBusy("billing_settings_save"),
+                        enabled = !state.isBusy("billing_settings_save") &&
+                            (dueDayText.parseOptionalInt()?.let { it in 1..28 } == true),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
                         modifier = Modifier.fillMaxWidth(),
                     ) {

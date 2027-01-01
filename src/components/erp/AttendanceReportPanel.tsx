@@ -6,6 +6,7 @@ import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHe
 import { normalizeRole } from '../../lib/auth/permissions';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
 import type { AttendanceEvent, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
+import { PremiumDateInput } from '@/components/ui/FormControls';
 
 interface AttendanceReportPanelProps {
   schoolName: string;
@@ -363,9 +364,8 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
-                <input
+                <PremiumDateInput
                   id={`${idPrefix}-date`}
-                  type="date"
                   value={selectedDateKey}
                   max={todayKey}
                   onChange={(e) => setSelectedDateKey(e.target.value || todayKey)}

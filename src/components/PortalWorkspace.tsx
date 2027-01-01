@@ -22,7 +22,6 @@ import {
   Nfc,
   Receipt,
   ShieldAlert,
-  ShieldCheck,
   TrendingUp,
   UserCheck,
   Users,
@@ -242,7 +241,9 @@ const NAV_ITEMS: {
   { key: 'billing', label: 'Billing Counter', group: 'Finance & Campus', icon: Receipt },
   { key: 'notices', label: 'Notices & WhatsApp', group: 'Finance & Campus', icon: Bell },
   { key: 'studio', label: 'SVG Brand Studio', group: 'Brand & System', icon: Layers },
-  { key: 'audit', label: 'Users, Audit & Alerts', group: 'Brand & System', icon: ShieldCheck },
+  // Internal key stays 'audit' for route/notification compatibility; the
+  // user-facing module is user access management plus notifications.
+  { key: 'audit', label: 'Users & Notifications', group: 'Brand & System', icon: Bell },
   { key: 'settings', label: 'School Settings & Storage', group: 'Brand & System', icon: Cloud },
 ];
 
@@ -259,23 +260,6 @@ function getInitials(label?: string | null): string {
   const parts = clean.split(/[\s.@_-]+/).filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
-}
-
-function getAuditTone(action: string): AdminTone {
-  const upper = (action || '').toUpperCase();
-  if (upper.includes('DELETE') || upper.includes('FAIL') || upper.includes('DENY') || upper.includes('REJECT') || upper.includes('RETURN')) {
-    return 'err';
-  }
-  if (upper.includes('APPROV') || upper.includes('PAID') || upper.includes('ADD') || upper.includes('CREATE') || upper.includes('PUBLISH') || upper.includes('TAP_IN')) {
-    return 'ok';
-  }
-  if (upper.includes('UPDATE') || upper.includes('EDIT') || upper.includes('CONFIG') || upper.includes('SAVE')) {
-    return 'info';
-  }
-  if (upper.includes('RESET') || upper.includes('DUE') || upper.includes('REMIND') || upper.includes('WARN')) {
-    return 'warn';
-  }
-  return 'neutral';
 }
 
 export const PortalWorkspace: React.FC<Props> = (props) => {
@@ -1324,9 +1308,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 </AdminSectionCard>
 
                 <AdminSectionCard
-                  title="Recent Audit Activity"
-                  subtitle="Latest verified changes across school records"
-                  icon={ShieldCheck}
+                  title="Notifications & Access"
+                  subtitle="Important school updates and sign-in requests, in one place"
+                  icon={Bell}
                   action={
                     canAccessModule(effectiveRole, effectiveApproval, 'audit') ? (
                       <button
@@ -1337,51 +1321,55 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                         }}
                         className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[#0F2942] transition-colors hover:bg-slate-100 cursor-pointer"
                       >
-                        View all
+                        Manage users
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     ) : undefined
                   }
                   style={{ transitionDelay: '185ms' }}
-                  bodyClassName="p-0"
                   className={`transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                     moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                   }`}
                 >
-                  {props.auditLogs.length === 0 ? (
-                    <div className="p-5">
-                      <EmptyStateCard
-                        compact
-                        icon={ShieldCheck}
-                        title="No recent activity yet"
-                        subtitle="Changes to students, fees, notices, and settings will appear here as they happen."
-                      />
+                  <div className="space-y-3 text-xs">
+                    <div className="flex items-start gap-3 rounded-xl border border-slate-200/90 bg-slate-50/60 p-3.5">
+                      <span
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#0F2942] ring-1 ring-slate-200"
+                        aria-hidden="true"
+                      >
+                        <Bell className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#0F2942]">Check the bell at the top</p>
+                        <p className="mt-0.5 leading-snug text-slate-600">
+                          New sign-ins waiting for a role, role or access changes, fee payments,
+                          attendance alerts, marks, and notices appear there. Unread items stay
+                          saved in the notification history until you open them.
+                        </p>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="divide-y divide-slate-100 text-xs">
-                      {props.auditLogs.slice(0, 5).map((log) => (
-                        <div
-                          key={log.id}
-                          className="flex items-start justify-between gap-3 px-5 py-3 transition-colors hover:bg-slate-50/70"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <AdminStatusBadge tone={getAuditTone(log.action)}>
-                                {log.action.replace(/_/g, ' ')}
-                              </AdminStatusBadge>
-                              <span className="font-mono text-[11px] text-slate-500 truncate">
-                                {log.entityId}
-                              </span>
-                            </div>
-                            <p className="text-slate-600 leading-snug">{log.reason}</p>
-                          </div>
-                          <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 whitespace-nowrap">
-                            {log.actorName}
-                          </span>
-                        </div>
-                      ))}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="rounded-xl bg-slate-50 px-3.5 py-3">
+                        <p className="text-[11px] text-slate-500">Sign-ins waiting for review</p>
+                        <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#0F2942]">
+                          {props.users.filter((u) => u.approvalStatus === 'pending_review').length}
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                          {canAccessModule(effectiveRole, effectiveApproval, 'audit')
+                            ? 'Assign a role from Users & Notifications so they can start.'
+                            : 'An admin assigns their role before they can start.'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 px-3.5 py-3">
+                        <p className="text-[11px] font-medium text-slate-700">Browser alerts</p>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                          Open the bell and choose Enable to get instant alerts on this device,
+                          where the browser and school setup support them. In-app notifications
+                          work either way.
+                        </p>
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </AdminSectionCard>
               </div>
             </div>

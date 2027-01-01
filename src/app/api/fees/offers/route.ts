@@ -15,7 +15,32 @@ import {
   getStudentRedeemedOfferIds,
 } from '@/lib/server/fees';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
-import type { FeeOfferScope, FeeOfferType } from '@/types/erp';
+import { notifyFeeOfferMutation } from '@/lib/server/notificationTriggers';
+import type { FeeOffer, FeeOfferScope, FeeOfferType } from '@/types/erp';
+
+function offerNotificationInput(offer: FeeOffer) {
+  return {
+    id: offer.id,
+    code: offer.code,
+    title: offer.title,
+    description: offer.description,
+    offerType: offer.offerType,
+    scope: offer.scope,
+    isPublic: offer.isPublic,
+    isActive: offer.isActive,
+    targetClassNames: offer.targetClassNames,
+    targetStudentIds: offer.targetStudentIds,
+    discountPaise: offer.discountPaise,
+    discountBps: offer.discountBps,
+    bundleMonths: offer.bundleMonths,
+    bundleTotalPaise: offer.bundleTotalPaise,
+    applicablePeriods: offer.applicablePeriods,
+    minMonths: offer.minMonths,
+    startDate: offer.startDate,
+    expiryDate: offer.expiryDate,
+    maxRedemptions: offer.maxRedemptions,
+  };
+}
 
 const VALID_OFFER_TYPES = new Set<FeeOfferType>(['fixed', 'percentage', 'bundle', 'advance']);
 const VALID_SCOPES = new Set<FeeOfferScope>(['global', 'class', 'student']);
@@ -236,6 +261,13 @@ export async function POST(req: Request) {
   const offer = mapFeeOffer(data as Record<string, unknown>);
   const user = authCheck.user;
   after(async () => {
+    await notifyFeeOfferMutation(supabase, {
+      schoolId,
+      action: 'created',
+      offer: offerNotificationInput(offer),
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+    }).catch(() => {});
     await recordBillingAuditLog(supabase, {
       schoolId,
       actorId: user.internalUserId,
@@ -422,8 +454,17 @@ export async function PATCH(req: Request) {
   }
 
   const offer = mapFeeOffer(data as Record<string, unknown>);
+  const previousOffer = mapFeeOffer(existing as Record<string, unknown>);
   const user = authCheck.user;
   after(async () => {
+    await notifyFeeOfferMutation(supabase, {
+      schoolId,
+      action: 'updated',
+      offer: offerNotificationInput(offer),
+      previous: offerNotificationInput(previousOffer),
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+    }).catch(() => {});
     await recordBillingAuditLog(supabase, {
       schoolId,
       actorId: user.internalUserId,
@@ -459,7 +500,7 @@ export async function DELETE(req: Request) {
   const effectiveSchoolId = authCheck.user.impersonation?.schoolId || schoolId;
   const { data: existing, error: fetchError } = await supabase
     .from('fee_offers')
-    .select('id, code')
+    .select('*')
     .eq('school_id', effectiveSchoolId)
     .eq('id', offerId)
     .maybeSingle();
@@ -487,8 +528,17 @@ export async function DELETE(req: Request) {
     );
   }
 
+  const deletedOffer = mapFeeOffer(existing as Record<string, unknown>);
   const user = authCheck.user;
   after(async () => {
+    await notifyFeeOfferMutation(supabase, {
+      schoolId: effectiveSchoolId,
+      action: 'deleted',
+      offer: offerNotificationInput(deletedOffer),
+      previous: offerNotificationInput(deletedOffer),
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+    }).catch(() => {});
     await recordBillingAuditLog(supabase, {
       schoolId: effectiveSchoolId,
       actorId: user.internalUserId,
