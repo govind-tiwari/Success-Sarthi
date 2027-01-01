@@ -314,3 +314,103 @@ test('storageClient: presigned PutObjectCommand URL omits x-amz-checksum-* and x
     }
   );
 });
+
+test('R2 storage routes: folder allowlist parity across presign-upload, delete, R2Folder, and UploadFolder', async () => {
+  const fs = await import('node:fs');
+  const nodePath = await import('node:path');
+
+  const requiredFolders = [
+    'banners',
+    'gallery',
+    'catalog',
+    'logo',
+    'admissions',
+    'students',
+    'staff',
+    'receipts',
+    'certificates',
+    'svg-studio',
+    'homework',
+    'payment-qr',
+    'payment-proofs',
+  ];
+
+  const extractSetValues = (source: string, constName: string): Set<string> => {
+    const re = new RegExp(`const\\s+${constName}\\s*=\\s*new Set\\(\\[([\\s\\S]*?)\\]\\)`);
+    const match = source.match(re);
+    assert.ok(match, `Missing set ${constName}`);
+    const values = new Set<string>();
+    for (const m of match[1].matchAll(/'([^']+)'/g)) {
+      values.add(m[1]);
+    }
+    return values;
+  };
+
+  const presignUploadSrc = fs.readFileSync(
+    nodePath.resolve('src/app/api/storage/r2/presign-upload/route.ts'),
+    'utf8'
+  );
+  const deleteSrc = fs.readFileSync(
+    nodePath.resolve('src/app/api/storage/r2/delete/route.ts'),
+    'utf8'
+  );
+  const r2LibSrc = fs.readFileSync(nodePath.resolve('src/lib/storage/r2.ts'), 'utf8');
+  const uploaderSrc = fs.readFileSync(
+    nodePath.resolve('src/components/ui/UnifiedFileUploader.tsx'),
+    'utf8'
+  );
+
+  const uploadAllowed = extractSetValues(presignUploadSrc, 'ALLOWED_FOLDERS');
+  const uploadOwnerOnly = extractSetValues(presignUploadSrc, 'OWNER_ONLY_FOLDERS');
+  const uploadStaff = extractSetValues(presignUploadSrc, 'STAFF_FOLDERS');
+  const deleteOwnerOnly = extractSetValues(deleteSrc, 'OWNER_ONLY_FOLDERS');
+  const deleteStaff = extractSetValues(deleteSrc, 'STAFF_FOLDERS');
+  const deleteHomework = extractSetValues(deleteSrc, 'HOMEWORK_FOLDERS');
+
+  for (const folder of requiredFolders) {
+    assert.ok(uploadAllowed.has(folder), `presign-upload ALLOWED_FOLDERS missing "${folder}"`);
+    const inUploadRbac =
+      uploadOwnerOnly.has(folder) ||
+      uploadStaff.has(folder) ||
+      folder === 'homework' ||
+      folder === 'payment-proofs';
+    assert.ok(inUploadRbac, `presign-upload RBAC sets missing "${folder}"`);
+    const inDeleteRbac =
+      deleteOwnerOnly.has(folder) || deleteStaff.has(folder) || deleteHomework.has(folder);
+    assert.ok(inDeleteRbac, `r2/delete RBAC sets missing "${folder}"`);
+    assert.ok(r2LibSrc.includes(`| '${folder}'`), `R2Folder type missing "${folder}"`);
+    assert.ok(uploaderSrc.includes(`| '${folder}'`), `UploadFolder type missing "${folder}"`);
+  }
+
+  // Runtime check against presign-upload POST handler for "staff" vs unknown folder
+  const { POST: presignUploadPost } = await import('../src/app/api/storage/r2/presign-upload/route');
+  const staffRes = await presignUploadPost(
+    new Request('https://example.test/api/storage/r2/presign-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        schoolId: 'success-sarthi',
+        folder: 'staff',
+        fileName: 'teacher.png',
+        contentType: 'image/png',
+        fileSize: 128,
+      }),
+    })
+  );
+  assert.equal(staffRes.status, 401, 'Expected "staff" folder to pass validation and require auth (401)');
+
+  const badRes = await presignUploadPost(
+    new Request('https://example.test/api/storage/r2/presign-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        schoolId: 'success-sarthi',
+        folder: 'nonexistent-folder',
+        fileName: 'bad.png',
+        contentType: 'image/png',
+        fileSize: 128,
+      }),
+    })
+  );
+  assert.equal(badRes.status, 400);
+});

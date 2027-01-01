@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.LruCache
@@ -470,56 +471,172 @@ private fun exifOrientationMatrix(orientation: Int): Matrix? {
     return matrix
 }
 
-private fun decodeWithImageDecoder(context: Context, uri: Uri, maxDim: Int): Bitmap? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-    return try {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
-        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val w = info.size.width
-            val h = info.size.height
-            val longest = max(w, h)
-            if (longest > maxDim) {
-                val scale = maxDim.toFloat() / longest.toFloat()
-                decoder.setTargetSize(
-                    max(1, (w * scale).roundToInt()),
-                    max(1, (h * scale).roundToInt()),
-                )
-            }
-        }
-    } catch (_: Throwable) {
-        null
+private fun decodeWithImageDecoder(
+    file: File?,
+    context: Context,
+    uri: Uri,
+    maxDim: Int,
+): Pair<Bitmap?, String?> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        return null to "ImageDecoder requires API 28+ (device API ${Build.VERSION.SDK_INT})"
     }
+    var lastError: String? = null
+    val sources = buildList {
+        if (file != null && file.exists()) add("file" to { ImageDecoder.createSource(file) })
+        add("contentResolver" to { ImageDecoder.createSource(context.contentResolver, uri) })
+    }
+    for ((label, sourceFactory) in sources) {
+        try {
+            val source = sourceFactory()
+            val bmp = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { true }
+                val w = info.size.width
+                val h = info.size.height
+                val longest = max(w, h)
+                if (longest > maxDim) {
+                    val scale = maxDim.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        max(1, (w * scale).roundToInt()),
+                        max(1, (h * scale).roundToInt()),
+                    )
+                }
+            }
+            return bmp to null
+        } catch (t: Throwable) {
+            lastError = "$label: ${t.javaClass.simpleName}: ${t.message ?: "decode failed"}"
+        }
+    }
+    return null to (lastError ?: "ImageDecoder returned null")
 }
 
-private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1280): Bitmap? {
+private fun decodeSampledBitmapWithExifDetailed(
+    context: Context,
+    uri: Uri,
+    maxDim: Int = 1280,
+): Result<Bitmap> {
+    val mime = runCatching { context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
+    val displayName = runCatching { queryDisplayNameAndSize(context, uri).first }.getOrDefault("")
+    val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
+    var tempFile: File? = null
+    var copiedBytes = 0L
+    var magicHex = ""
+    var bfReason: String? = null
+
+    fun failWith(reason: String): Result<Bitmap> {
+        val parts = buildList {
+            add("mime=${mime.ifBlank { "unknown" }}")
+            if (ext.isNotBlank()) add("ext=.$ext")
+            if (copiedBytes > 0L) add("size=${copiedBytes}B")
+            if (magicHex.isNotBlank()) add("magic=$magicHex")
+            if (!uri.scheme.isNullOrBlank()) add("scheme=${uri.scheme}")
+            add("api=${Build.VERSION.SDK_INT}")
+            add(reason)
+        }
+        return Result.failure(IllegalArgumentException("Could not decode image (${parts.joinToString(", ")})."))
+    }
+
     return try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        val decoded = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-            var inSampleSize = 1
-            val maxSide = max(bounds.outWidth, bounds.outHeight)
-            while (maxSide / inSampleSize > maxDim) {
-                inSampleSize *= 2
-            }
-            val opts = BitmapFactory.Options().apply {
-                this.inSampleSize = inSampleSize
-                this.inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, opts)
-            }
+        val existingFile = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            File(uri.path!!).takeIf { it.exists() && it.isFile }
         } else {
             null
-        } ?: return decodeWithImageDecoder(context, uri, maxDim)
+        }
+        val localFile = if (existingFile != null) {
+            copiedBytes = existingFile.length()
+            existingFile
+        } else {
+            val tmpDir = File(context.cacheDir, "upload_tmp").apply { mkdirs() }
+            val created = File(tmpDir, "decode_${System.currentTimeMillis()}_${System.nanoTime()}.bin")
+            tempFile = created
+            val stream = try {
+                context.contentResolver.openInputStream(uri)
+                    ?: context.contentResolver.openFileDescriptor(uri, "r")
+                        ?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+            } catch (t: Throwable) {
+                return failWith("open failed: ${t.javaClass.simpleName}: ${t.message ?: "unreadable URI"}")
+            } ?: return failWith("openInputStream returned null")
+
+            stream.use { input ->
+                FileOutputStream(created).use { output ->
+                    val buf = ByteArray(8192)
+                    val header = ByteArray(16)
+                    var headerLen = 0
+                    val maxCopyBytes = 32L * 1024L * 1024L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        if (headerLen < header.size) {
+                            val copyLen = min(read, header.size - headerLen)
+                            System.arraycopy(buf, 0, header, headerLen, copyLen)
+                            headerLen += copyLen
+                        }
+                        copiedBytes += read
+                        if (copiedBytes > maxCopyBytes) {
+                            return failWith("image exceeds 32 MB decode limit")
+                        }
+                        output.write(buf, 0, read)
+                    }
+                    if (headerLen > 0) {
+                        magicHex = bytesToMagicHex(header.copyOf(headerLen))
+                    }
+                }
+            }
+            if (copiedBytes <= 0L) {
+                return failWith("file is empty (0 bytes)")
+            }
+            created
+        }
+
+        if (magicHex.isBlank() && localFile.exists()) {
+            runCatching {
+                localFile.inputStream().use { input ->
+                    val header = ByteArray(16)
+                    val n = input.read(header)
+                    if (n > 0) magicHex = bytesToMagicHex(header.copyOf(n))
+                }
+            }
+        }
+
+        // Primary path: seekable BitmapFactory.decodeFile + file-path ExifInterface
+        val decoded = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(localFile.absolutePath, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                var inSampleSize = 1
+                val maxSide = max(bounds.outWidth, bounds.outHeight)
+                while (maxSide / inSampleSize > maxDim) {
+                    inSampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    this.inSampleSize = inSampleSize
+                    this.inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(localFile.absolutePath, opts)
+                    .also { if (it == null) bfReason = "BitmapFactory.decodeFile returned null (${bounds.outWidth}x${bounds.outHeight})" }
+            } else {
+                bfReason = "BitmapFactory bounds failed (${bounds.outWidth}x${bounds.outHeight}, outMime=${bounds.outMimeType ?: "none"})"
+                null
+            }
+        } catch (t: Throwable) {
+            bfReason = "BitmapFactory: ${t.javaClass.simpleName}: ${t.message ?: "error"}"
+            null
+        }
+
+        if (decoded == null) {
+            val (fallbackBmp, idError) = decodeWithImageDecoder(localFile, context, uri, maxDim)
+            if (fallbackBmp != null) {
+                return Result.success(fallbackBmp)
+            }
+            val combined = listOfNotNull(bfReason, idError).joinToString(" | ").ifBlank { "decoder returned null" }
+            return failWith(combined)
+        }
 
         val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use {
-                ExifInterface(it).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            }
+            ExifInterface(localFile.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
         }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
         val matrix = exifOrientationMatrix(orientation)
@@ -531,7 +648,7 @@ private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int 
             next
         }
         val longest = max(rotated.width, rotated.height)
-        if (longest > maxDim) {
+        val finalBmp = if (longest > maxDim) {
             val scale = maxDim.toFloat() / longest.toFloat()
             val scaled = Bitmap.createScaledBitmap(
                 rotated,
@@ -544,10 +661,26 @@ private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int 
         } else {
             rotated
         }
-    } catch (_: Throwable) {
-        decodeWithImageDecoder(context, uri, maxDim)
+        Result.success(finalBmp)
+    } catch (t: Throwable) {
+        val (fallbackBmp, idError) = decodeWithImageDecoder(tempFile, context, uri, maxDim)
+        if (fallbackBmp != null) {
+            Result.success(fallbackBmp)
+        } else {
+            val reason = listOfNotNull(
+                "${t.javaClass.simpleName}: ${t.message ?: "unexpected error"}",
+                bfReason,
+                idError,
+            ).joinToString(" | ")
+            failWith(reason)
+        }
+    } finally {
+        tempFile?.let { runCatching { it.delete() } }
     }
 }
+
+private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1280): Bitmap? =
+    decodeSampledBitmapWithExifDetailed(context, uri, maxDim).getOrNull()
 
 private fun cropAndScaleBitmap(
     source: Bitmap,
@@ -632,12 +765,14 @@ fun ImageCropPreviewDialog(
     LaunchedEffect(sourceUri) {
         decoding = true
         decodeError = null
-        val decoded = withContext(Dispatchers.IO) {
-            decodeSampledBitmapWithExif(context.applicationContext, sourceUri, maxDim = 1280)
+        val decodedResult = withContext(Dispatchers.IO) {
+            decodeSampledBitmapWithExifDetailed(context.applicationContext, sourceUri, maxDim = 1280)
         }
+        val decoded = decodedResult.getOrNull()
         sourceBitmap = decoded
         if (decoded == null) {
-            decodeError = "Could not decode the selected image. Try another photo."
+            decodeError = decodedResult.exceptionOrNull()?.message
+                ?: "Could not decode the selected image. Try another photo."
         }
         decoding = false
     }
