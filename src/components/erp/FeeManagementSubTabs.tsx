@@ -813,20 +813,27 @@ const StudentBillingOverviewTab: React.FC<{
 
       const emailQueued = Boolean(apiRes.emailQueued);
       const portalStatus = typeof apiRes.portalStatus === 'string' ? apiRes.portalStatus : willSendPortal ? 'sent' : 'skipped';
+      const smsObj = (apiRes.sms && typeof apiRes.sms === 'object' ? apiRes.sms : {}) as Record<string, unknown>;
       const smsStatusRaw =
-        typeof apiRes.smsStatus === 'string'
-          ? apiRes.smsStatus
-          : willSendSms
-            ? 'skipped_unconfigured'
-            : 'not_selected';
+        typeof smsObj.status === 'string'
+          ? smsObj.status
+          : typeof apiRes.smsStatus === 'string'
+            ? apiRes.smsStatus
+            : willSendSms
+              ? 'skipped_unconfigured'
+              : 'not_selected';
       const smsLabel =
-        smsStatusRaw === 'sent'
-          ? `Sent to ${effectivePhones.length} number(s)`
-          : smsStatusRaw === 'skipped_unconfigured'
-            ? `Recorded as skipped_unconfigured (${effectivePhones.length} number(s) — SMS gateway not yet configured)`
-            : smsStatusRaw === 'not_selected'
-              ? 'Not selected'
-              : smsStatusRaw;
+        smsStatusRaw === 'delivered'
+          ? `Delivered to ${effectivePhones.length} number(s)`
+          : smsStatusRaw === 'sent'
+            ? `Sent by gateway phone to ${effectivePhones.length} number(s) (delivery pending)`
+            : ['queued', 'accepted', 'processing', 'pending'].includes(smsStatusRaw)
+              ? `Queued at SMS gateway (${effectivePhones.length} number(s)) — not yet delivered`
+              : smsStatusRaw === 'skipped_unconfigured' || smsStatusRaw === 'disabled'
+                ? `Recorded as ${smsStatusRaw} (${effectivePhones.length} number(s) — SMS is off/not configured on the server)`
+                : smsStatusRaw === 'not_selected'
+                  ? 'Not selected'
+                  : smsStatusRaw;
 
       const summaryObj: ReminderDeliverySummary = {
         portalSent: willSendPortal && portalStatus !== 'failed',
@@ -1662,8 +1669,8 @@ const StudentBillingOverviewTab: React.FC<{
               </div>
               {remindChannelSms && (
                 <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                  Note: SMS gateway is not configured yet (MSG91/Twilio/Fast2SMS/AWS SNS). SMS reminders are honestly queued as{' '}
-                  <span className="font-mono font-semibold">skipped_unconfigured</span> until configured — never faked as sent.
+                  Note: SMS stays off until the server provider and gateway phone are approved and configured. Until then SMS reminders are honestly recorded as{' '}
+                  <span className="font-mono font-semibold">skipped_unconfigured</span> — never faked as sent. Provider acceptance only means queued, not delivered.
                 </p>
               )}
             </div>

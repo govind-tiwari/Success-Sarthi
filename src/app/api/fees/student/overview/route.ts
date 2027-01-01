@@ -99,6 +99,8 @@ export async function GET(req: Request) {
     adjustmentBalancePaise,
     enrollment: snapshot.enrollment,
     summary: snapshot.summary,
+    monthlyLedger: snapshot.monthlyLedger,
+    reconciliation: snapshot.reconciliation,
     invoices: snapshot.invoices,
     submissions: snapshot.submissions,
     ledgerEntries: snapshot.ledgerEntries,
@@ -108,7 +110,8 @@ export async function GET(req: Request) {
     paymentSettings: {
       schoolId: settings.schoolId,
       currency: settings.currency,
-      dueDayOfMonth: settings.dueDayOfMonth,
+      // Confirmed rule: months after joining are due on the 1st.
+      dueDayOfMonth: 1,
       lateFeePaise: settings.lateFeePaise,
       upiId: settings.upiId,
       upiPayeeName: settings.upiPayeeName,

@@ -71,6 +71,7 @@ export type NotificationEventType =
   | 'holidays.deleted'
   | 'billing.bill_deleted'
   | 'billing.offer_updated'
+  | 'billing.fee_changed'
   | 'admin.record_created'
   | 'admin.record_updated'
   | 'admin.record_deleted'
@@ -499,6 +500,11 @@ export const NOTIFICATION_EVENT_MATRIX: Record<NotificationEventType, Notificati
     eventType: 'billing.offer_updated', category: 'billing', androidChannelId: 'sarthi_billing',
     priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
     description: 'Fee offer edited, deactivated, or deleted by an admin (admin copy).',
+  },
+  'billing.fee_changed': {
+    eventType: 'billing.fee_changed', category: 'billing', androidChannelId: 'sarthi_billing',
+    priority: 'normal', deliveryChannel: 'in_app', defaultActionRoute: 'audit',
+    description: 'Student/class fee changed by an admin for specific month(s); other admins are notified.',
   },
   'admin.record_created': {
     eventType: 'admin.record_created', category: 'system', androidChannelId: 'sarthi_admin',

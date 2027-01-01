@@ -15,6 +15,7 @@ import com.successsarthi.app.attendance.AttendanceOutcome
 import com.successsarthi.app.attendance.AttendanceProcessResult
 import com.successsarthi.app.attendance.AttendanceSessionOption
 import com.successsarthi.app.config.AppEnvironmentConfig
+import com.successsarthi.app.data.ImageUploadPolicy
 import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
 import com.successsarthi.app.data.model.AdminConsoleData
@@ -2857,6 +2858,58 @@ class SarthiViewModel(
         magicHex: String? = null,
     ): Result<UploadedMediaResult> {
         if (blockIfRolePreviewing()) throw IllegalStateException(ROLE_PREVIEW_READ_ONLY_MESSAGE)
+        // Last-line enforcement for every caller: sniff the real type, cap
+        // images at 5 MiB with the exact shared message, and always send
+        // dimensions + magic header the presign API now requires.
+        val sniffedMime = ImageUploadPolicy.sniffMime(bytes)
+        val effectiveContentType: String
+        val effectiveFileName: String
+        var effectiveWidth = width
+        var effectiveHeight = height
+        if (contentType.startsWith("image/") || sniffedMime?.startsWith("image/") == true) {
+            if (bytes.size.toLong() > ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                return Result.failure(IllegalArgumentException(ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE))
+            }
+            if (sniffedMime == null || sniffedMime !in ImageUploadPolicy.STORED_IMAGE_MIME_TYPES) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        if (sniffedMime in ImageUploadPolicy.CONVERTIBLE_IMAGE_MIME_TYPES) {
+                            "BMP and HEIC/HEIF images must be converted to JPG, PNG or WebP before upload."
+                        } else {
+                            ImageUploadPolicy.UNSUPPORTED_IMAGE_MESSAGE
+                        }
+                    )
+                )
+            }
+            effectiveContentType = sniffedMime
+            effectiveFileName = ImageUploadPolicy.normalizeFileNameExtension(fileName, sniffedMime)
+            if (effectiveWidth == null || effectiveHeight == null) {
+                val gifDims = if (sniffedMime == "image/gif") ImageUploadPolicy.gifDimensions(bytes) else null
+                if (gifDims != null) {
+                    effectiveWidth = gifDims.first
+                    effectiveHeight = gifDims.second
+                } else {
+                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        effectiveWidth = bounds.outWidth
+                        effectiveHeight = bounds.outHeight
+                    }
+                }
+            }
+            val w = effectiveWidth
+            val h = effectiveHeight
+            if (w == null || h == null) {
+                return Result.failure(IllegalArgumentException("Image file appears corrupted or unreadable."))
+            }
+            if (!ImageUploadPolicy.dimensionsWithinLimits(w, h)) {
+                return Result.failure(IllegalArgumentException(ImageUploadPolicy.IMAGE_DIMENSIONS_MESSAGE))
+            }
+        } else {
+            effectiveContentType = contentType
+            effectiveFileName = fileName
+        }
+        val effectiveMagicHex = ImageUploadPolicy.magicHeaderHex(bytes)
         return try {
             val staff = _uiState.value.staffSession
             val student = _uiState.value.studentSession
@@ -2872,17 +2925,18 @@ class SarthiViewModel(
                 token = token,
                 schoolId = schoolId,
                 folder = folder,
-                fileName = fileName,
-                contentType = contentType,
+                fileName = effectiveFileName,
+                contentType = effectiveContentType,
                 fileSize = bytes.size.toLong(),
-                magicHeaderHex = magicHex,
-                width = width,
-                height = height,
+                magicHeaderHex = effectiveMagicHex,
+                width = effectiveWidth,
+                height = effectiveHeight,
+                contentHash = ImageUploadPolicy.sha256Hex(bytes),
             )
             val presignMs = (System.nanoTime() - tPresignStart) / 1_000_000L
             if (presign.configured && !presign.uploadUrl.isNullOrBlank()) {
                 val tPutStart = System.nanoTime()
-                repo.uploadBytesToPresignedUrl(presign.uploadUrl, bytes, contentType)
+                repo.uploadBytesToPresignedUrl(presign.uploadUrl, bytes, effectiveContentType)
                 val putMs = (System.nanoTime() - tPutStart) / 1_000_000L
                 if (presignMs >= 1_500L || putMs >= 2_500L) {
                     android.util.Log.w(
@@ -2892,7 +2946,7 @@ class SarthiViewModel(
                 }
                 val resolvedUrl = presign.publicUrl?.takeIf { it.isNotBlank() }
                     ?: presign.downloadUrl?.takeIf { it.isNotBlank() }
-                    ?: if (!token.isNullOrBlank() && contentType.startsWith("image/")) {
+                    ?: if (!token.isNullOrBlank() && effectiveContentType.startsWith("image/")) {
                         runCatching { repo.presignDownload(token, presign.key).downloadUrl }.getOrNull().orEmpty()
                     } else {
                         ""
@@ -2901,20 +2955,20 @@ class SarthiViewModel(
                     UploadedMediaResult(
                         url = resolvedUrl,
                         key = presign.key,
-                        fileName = fileName,
-                        contentType = contentType,
+                        fileName = effectiveFileName,
+                        contentType = effectiveContentType,
                         size = bytes.size.toLong(),
                         usedR2 = true,
                     )
                 )
-            } else if (contentType.startsWith("image/")) {
+            } else if (effectiveContentType.startsWith("image/")) {
                 val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                 Result.success(
                     UploadedMediaResult(
-                        url = "data:$contentType;base64,$b64",
+                        url = "data:$effectiveContentType;base64,$b64",
                         key = "",
-                        fileName = fileName,
-                        contentType = contentType,
+                        fileName = effectiveFileName,
+                        contentType = effectiveContentType,
                         size = bytes.size.toLong(),
                         usedR2 = false,
                     )

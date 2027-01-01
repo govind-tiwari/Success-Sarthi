@@ -146,6 +146,7 @@ interface SchoolRepository {
         magicHeaderHex: String? = null,
         width: Int? = null,
         height: Int? = null,
+        contentHash: String? = null,
     ): R2PresignUploadResponse
 
     suspend fun uploadBytesToPresignedUrl(

@@ -6,7 +6,7 @@ import {
   isValidBillingPeriod,
   recordBillingAuditLog,
   requireFeeAdmin,
-  syncLegacyStudentFeeDue,
+  syncLegacyFeeDueForStudents,
 } from '@/lib/server/fees';
 import { notifyMonthlyInvoiceGenerated } from '@/lib/server/notificationTriggers';
 
@@ -94,22 +94,21 @@ export async function POST(req: Request) {
     totalPaise += periodPaise;
   }
 
-  if (!dryRun && totalCreated > 0) {
-    // Best-effort sync of legacy feeDue and notification dispatch after response
+  if (!dryRun) {
+    // Re-sync legacy feeDue from the month-wise ledger for EVERY enrolled
+    // student (including inactive; no silent cap), even when no invoice
+    // was created: a new current month is due whether or not generation
+    // produced a row.
     after(async () => {
       const { data: enrollments } = await supabase
         .from('student_fee_enrollments')
         .select('student_id')
-        .eq('school_id', effectiveSchoolId)
-        .eq('is_active', true)
-        .eq('status', 'active');
+        .eq('school_id', effectiveSchoolId);
 
       const studentIds = (enrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
 
       await Promise.allSettled([
-        ...studentIds.slice(0, 200).map((sid) =>
-          syncLegacyStudentFeeDue(supabase, effectiveSchoolId, sid)
-        ),
+        syncLegacyFeeDueForStudents(supabase, effectiveSchoolId, studentIds),
         recordBillingAuditLog(supabase, {
           schoolId: effectiveSchoolId,
           actorId: user.internalUserId,

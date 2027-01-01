@@ -329,6 +329,7 @@ class ProductionAwsRepository(
         magicHeaderHex: String?,
         width: Int?,
         height: Int?,
+        contentHash: String?,
     ): R2PresignUploadResponse {
         val payload = buildJsonObject {
             put("schoolId", schoolId.ifBlank { this@ProductionAwsRepository.schoolId })
@@ -339,6 +340,7 @@ class ProductionAwsRepository(
             if (!magicHeaderHex.isNullOrBlank()) put("magicHeaderHex", magicHeaderHex)
             if (width != null && width > 0) put("width", width)
             if (height != null && height > 0) put("height", height)
+            if (!contentHash.isNullOrBlank()) put("contentHash", contentHash)
         }.toString()
         val raw = api.post("/api/storage/r2/presign-upload", payload, bearerToken = token?.takeIf { it.isNotBlank() })
         return api.json.decodeFromString(R2PresignUploadResponse.serializer(), raw)

@@ -955,7 +955,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               multiple={section === 'gallery'}
               allowCamera
               deleteRemoteOnRemove
-              accept={section === 'gallery' ? 'image/jpeg,image/png,image/webp' : 'image/jpeg,image/png,image/webp,image/svg+xml'}
+              accept={section === 'gallery' ? 'image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif' : 'image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,image/svg+xml,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.svg'}
               schoolLogoUrl={settings?.schoolLogoUrl}
               schoolName={settings?.schoolName}
               label={section === 'gallery' ? 'Upload gallery photos' : `Upload ${section} image (Optional)`}
@@ -1528,7 +1528,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                 cropPreset={editing.section === 'banner' ? 'banner' : 'gallery'}
                 allowCamera
                 deleteRemoteOnRemove
-                accept="image/jpeg,image/png,image/webp,image/svg+xml"
+                accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,image/svg+xml,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.svg"
                 schoolLogoUrl={settings?.schoolLogoUrl}
                 schoolName={settings?.schoolName}
                 label="Replace / Upload Media"

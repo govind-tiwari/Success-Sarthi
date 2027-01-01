@@ -1070,7 +1070,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                       schoolId={settings.schoolId}
                       allowUnauthenticated
                       enableCrop={false}
-                      accept=".pdf,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp,application/pdf"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,application/pdf"
                       maxSizeMb={5}
                       allowCamera
                       schoolLogoUrl={settings.schoolLogoUrl}

@@ -1,3 +1,14 @@
+import {
+  IMAGE_TOO_LARGE_MESSAGE,
+  MAGIC_HEADER_BYTES,
+  MAX_IMAGE_BYTES,
+  bytesToHex,
+  normalizeClaimedMime,
+  sha256Hex,
+  sniffMime,
+  validateUploadHeader,
+} from './imageUpload';
+
 export type R2Folder =
   | 'banners'
   | 'gallery'
@@ -27,87 +38,25 @@ export interface FileValidationResult {
   width?: number;
   height?: number;
   magicHeaderHex?: string;
+  contentHash?: string;
+  needsConversion?: boolean;
 }
 
-const DEFAULT_MAX_BYTES = 15 * 1024 * 1024;
+const DEFAULT_MAX_PDF_BYTES = 15 * 1024 * 1024;
 const DEFAULT_ALLOWED_TYPES = [
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/gif',
+  'image/bmp',
+  'image/heic',
+  'image/heif',
   'image/svg+xml',
   'application/pdf',
 ];
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-function matchesMagicSignature(bytes: Uint8Array, mimeType: string): boolean {
-  if (mimeType === 'image/jpeg') {
-    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  }
-  if (mimeType === 'image/png') {
-    return (
-      bytes.length >= 8 &&
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47 &&
-      bytes[4] === 0x0d &&
-      bytes[5] === 0x0a &&
-      bytes[6] === 0x1a &&
-      bytes[7] === 0x0a
-    );
-  }
-  if (mimeType === 'image/webp') {
-    return (
-      bytes.length >= 12 &&
-      bytes[0] === 0x52 && // R
-      bytes[1] === 0x49 && // I
-      bytes[2] === 0x46 && // F
-      bytes[3] === 0x46 && // F
-      bytes[8] === 0x57 && // W
-      bytes[9] === 0x45 && // E
-      bytes[10] === 0x42 && // B
-      bytes[11] === 0x50 // P
-    );
-  }
-  if (mimeType === 'application/pdf') {
-    return (
-      bytes.length >= 4 &&
-      bytes[0] === 0x25 && // %
-      bytes[1] === 0x50 && // P
-      bytes[2] === 0x44 && // D
-      bytes[3] === 0x46 // F
-    );
-  }
-  if (mimeType === 'image/svg+xml') {
-    try {
-      const text = new TextDecoder('utf-8', { fatal: false })
-        .decode(bytes)
-        .replace(/^\uFEFF/, '')
-        .trimStart()
-        .toLowerCase();
-      return text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg')) || text.startsWith('<!--');
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function detectMimeFromMagicBytes(bytes: Uint8Array): string | null {
-  for (const candidate of DEFAULT_ALLOWED_TYPES) {
-    if (matchesMagicSignature(bytes, candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
+/** Leading bytes read for sniffing/dimensions (HEIC ispe can sit deeper). */
+const HEADER_SLICE_BYTES = 256 * 1024;
 
 function readImageDimensions(file: File): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
@@ -144,61 +93,58 @@ export async function validateUploadFile(
     return { ok: false, error: 'Selected file is empty (0 bytes).' };
   }
 
-  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BYTES;
-  if (file.size > maxBytes) {
-    const maxMb = (maxBytes / (1024 * 1024)).toFixed(maxBytes % (1024 * 1024) === 0 ? 0 : 1);
-    return { ok: false, error: `File exceeds the maximum allowed size of ${maxMb} MB.` };
+  const headerBytes = new Uint8Array(
+    await file.slice(0, Math.min(file.size, HEADER_SLICE_BYTES)).arrayBuffer()
+  );
+  const sniffed = sniffMime(headerBytes);
+  const isImage = sniffed?.startsWith('image/') ?? normalizeClaimedMime(file.type).startsWith('image/');
+
+  // Images are always capped at 5 MiB; maxBytes can only tighten it or
+  // govern PDFs. The message is identical on every surface.
+  if (isImage && file.size > Math.min(options?.maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES)) {
+    return { ok: false, error: IMAGE_TOO_LARGE_MESSAGE };
+  }
+
+  const svgText = sniffed === 'image/svg+xml' ? await file.text() : null;
+  const validation = validateUploadHeader({
+    fileSize: file.size,
+    headerBytes,
+    // A claimed type that contradicts the bytes is rejected; an absent or
+    // generic claim is resolved by sniffing.
+    declaredMime: file.type || null,
+    maxNonImageBytes: options?.maxBytes ?? DEFAULT_MAX_PDF_BYTES,
+    svgText,
+  });
+  if (validation.ok === false) {
+    return { ok: false, error: validation.error };
   }
 
   const allowedTypes = options?.allowedTypes ?? DEFAULT_ALLOWED_TYPES;
-  let contentType = (file.type || '').trim().toLowerCase();
-  const initialSliceLen =
-    !contentType || contentType === 'image/svg+xml'
-      ? Math.min(file.size, 512)
-      : Math.min(file.size, 12);
-  const headerBuffer = await file.slice(0, initialSliceLen).arrayBuffer();
-  const headerBytes = new Uint8Array(headerBuffer);
-
-  if (!contentType) {
-    const detectedMime = detectMimeFromMagicBytes(headerBytes);
-    if (detectedMime) {
-      contentType = detectedMime;
-    }
+  if (!allowedTypes.includes(validation.contentType)) {
+    return { ok: false, error: `Unsupported file type "${validation.contentType}".` };
   }
 
-  if (!contentType || !allowedTypes.includes(contentType)) {
-    return {
-      ok: false,
-      error: `Unsupported file type "${file.type || 'unknown'}".`,
-    };
-  }
-
-  if (!matchesMagicSignature(headerBytes, contentType)) {
-    return {
-      ok: false,
-      error: 'File content signature does not match the declared file type.',
-    };
-  }
-
-  const magicHeaderHex = bytesToHex(headerBytes.slice(0, 12));
-
-  if (contentType.startsWith('image/')) {
+  let width = validation.dimensions?.width;
+  let height = validation.dimensions?.height;
+  if (validation.contentType.startsWith('image/') && validation.contentType !== 'image/svg+xml' && (!width || !height)) {
     const dims = await readImageDimensions(file);
-    if (dims.loadFailed) {
+    if (dims.loadFailed && !validation.needsConversion) {
       return { ok: false, error: 'Image file appears corrupted or unreadable.' };
     }
-    if (
-      contentType !== 'image/svg+xml' &&
-      typeof dims.width === 'number' &&
-      typeof dims.height === 'number' &&
-      (dims.width <= 0 || dims.height <= 0 || dims.width > 16000 || dims.height > 16000)
-    ) {
-      return { ok: false, error: 'Image dimensions are outside supported bounds (1x1 to 16000x16000).' };
-    }
-    return { ok: true, contentType, width: dims.width, height: dims.height, magicHeaderHex };
+    width = width ?? dims.width;
+    height = height ?? dims.height;
   }
 
-  return { ok: true, contentType, magicHeaderHex };
+  const contentHash = (await sha256Hex(await file.arrayBuffer())) ?? undefined;
+  return {
+    ok: true,
+    contentType: validation.contentType,
+    width,
+    height,
+    magicHeaderHex: bytesToHex(headerBytes.subarray(0, MAGIC_HEADER_BYTES)),
+    contentHash,
+    needsConversion: validation.needsConversion,
+  };
 }
 
 function createAbortError(): Error {
@@ -223,22 +169,35 @@ export async function uploadAssetToR2WithProgress(
   const { getFirebaseAuthHeaders } = await import('@/lib/backend/providers/firebase/auth');
   const headers = await getFirebaseAuthHeaders();
   const hasAuth = Boolean(headers.Authorization);
-  const validation = await validateUploadFile(file, {
-    maxBytes: !hasAuth && folder === 'admissions' ? 5 * 1024 * 1024 : DEFAULT_MAX_BYTES,
-    allowedTypes:
-      !hasAuth && folder === 'admissions'
-        ? ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
-        : DEFAULT_ALLOWED_TYPES,
+  const publicAdmission = !hasAuth && folder === 'admissions';
+  let validation = await validateUploadFile(file, {
+    maxBytes: publicAdmission ? 5 * 1024 * 1024 : DEFAULT_MAX_PDF_BYTES,
+    allowedTypes: publicAdmission
+      ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/heic', 'image/heif', 'application/pdf']
+      : DEFAULT_ALLOWED_TYPES,
   });
   if (!validation.ok) {
     throw new Error(validation.error || 'Invalid upload file.');
+  }
+
+  // BMP/HEIC/HEIF are converted to WebP/JPEG here; never stored as-is.
+  let uploadFile = file;
+  if (validation.needsConversion && validation.contentType) {
+    const { convertImageFileToStoredFormat } = await import('./convertImage');
+    uploadFile = await convertImageFileToStoredFormat(file, validation.contentType);
+    validation = await validateUploadFile(uploadFile, {
+      maxBytes: publicAdmission ? 5 * 1024 * 1024 : DEFAULT_MAX_PDF_BYTES,
+    });
+    if (!validation.ok) {
+      throw new Error(validation.error || 'Invalid upload file.');
+    }
   }
 
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
 
-  const resolvedContentType = validation.contentType || file.type || 'application/octet-stream';
+  const resolvedContentType = validation.contentType || uploadFile.type || 'application/octet-stream';
 
   const res = await fetch('/api/storage/r2/presign-upload', {
     method: 'POST',
@@ -247,12 +206,13 @@ export async function uploadAssetToR2WithProgress(
     body: JSON.stringify({
       schoolId,
       folder,
-      fileName: file.name,
+      fileName: uploadFile.name,
       contentType: resolvedContentType,
-      fileSize: file.size,
+      fileSize: uploadFile.size,
       magicHeaderHex: validation.magicHeaderHex,
       width: validation.width,
       height: validation.height,
+      contentHash: validation.contentHash,
     }),
   });
 
@@ -268,7 +228,7 @@ export async function uploadAssetToR2WithProgress(
     throw new Error(data.error || 'Failed to prepare Cloudflare R2 upload.');
   }
 
-  const key = data.key || `${schoolId}/${folder}/${file.name}`;
+  const key = data.key || `${schoolId}/${folder}/${uploadFile.name}`;
 
   if (data.configured && data.uploadUrl) {
     const uploadUrl = data.uploadUrl;
@@ -318,7 +278,7 @@ export async function uploadAssetToR2WithProgress(
 
       xhr.open('PUT', uploadUrl, true);
       xhr.setRequestHeader('Content-Type', resolvedContentType);
-      xhr.send(file);
+      xhr.send(uploadFile);
     });
 
     return {

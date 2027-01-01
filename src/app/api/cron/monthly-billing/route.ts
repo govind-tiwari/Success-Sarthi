@@ -6,7 +6,7 @@ import {
   currentBillingPeriodIso,
   getBillingSettings,
   listAllSchoolIds,
-  syncLegacyStudentFeeDue,
+  syncLegacyFeeDueForStudents,
 } from '@/lib/server/fees';
 import { notifyMonthlyInvoiceGenerated } from '@/lib/server/notificationTriggers';
 
@@ -111,18 +111,17 @@ async function runMonthlyBillingCron(req: Request) {
       }
     }
 
-    if (totalCreated > 0) {
-      const { data: activeEnrollments } = await supabase
+    // Month rollover makes the new current month due for every active
+    // student and keeps inactive balances visible: re-sync legacy feeDue
+    // from the ledger for all enrolled students, with no silent cap,
+    // whether or not invoice generation created rows.
+    {
+      const { data: enrollments } = await supabase
         .from('student_fee_enrollments')
         .select('student_id')
-        .eq('school_id', schoolId)
-        .eq('is_active', true)
-        .eq('status', 'active');
-
-      const studentIds = (activeEnrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
-      await Promise.allSettled(
-        studentIds.slice(0, 200).map((sid) => syncLegacyStudentFeeDue(supabase, schoolId, sid))
-      );
+        .eq('school_id', schoolId);
+      const studentIds = (enrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
+      await syncLegacyFeeDueForStudents(supabase, schoolId, studentIds);
     }
 
     summary.push({

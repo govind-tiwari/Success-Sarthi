@@ -1,4 +1,6 @@
 import type {
+  ClassFeeHistoryEntry,
+  FeeAmountSource,
   FeeInvoice,
   FeeInvoiceStatus,
   FeeLedgerEntry,
@@ -6,8 +8,13 @@ import type {
   FeePaymentSubmission,
   FeeQuote,
   FeeQuoteLineItem,
+  FeeReconciliationIssue,
+  MonthlyFeeLedger,
+  MonthlyFeeLedgerRow,
   StudentFeeEnrollment,
   StudentFinancialSummary,
+  StudentMonthFeeOverride,
+  StudentSpecialFeeHistoryEntry,
 } from '../../types/erp';
 
 const PERIOD_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -260,6 +267,12 @@ export function isOfferEligible(
 export interface CalculateFeeQuoteInput {
   monthlyFeePaise: number;
   selectedPeriods: string[];
+  /**
+   * Authoritative month outstanding from computeMonthlyFeeLedger, keyed by
+   * period. `null` means the historical fee is unknown: quoting must fail
+   * rather than price that month at today's fee.
+   */
+  outstandingByPeriod?: Record<string, number | null>;
   existingDueByPeriod?: Record<string, number>;
   offer?: FeeOffer | null;
   todayIso: string;
@@ -282,14 +295,26 @@ export function calculateFeeQuote(input: CalculateFeeQuoteInput): FeeQuote {
   let basePaise = 0;
 
   for (const period of uniqueSortedPeriods) {
+    const hasLedgerDue =
+      input.outstandingByPeriod !== undefined &&
+      Object.prototype.hasOwnProperty.call(input.outstandingByPeriod, period);
+    if (hasLedgerDue && input.outstandingByPeriod![period] === null) {
+      throw new Error(
+        `Historical fee for ${period} is unknown; admin reconciliation is required before quoting that month.`
+      );
+    }
     const hasExistingDue =
       input.existingDueByPeriod !== undefined &&
       Object.prototype.hasOwnProperty.call(input.existingDueByPeriod, period);
-    const rawAmount = hasExistingDue ? input.existingDueByPeriod![period] : monthlyFeePaise;
+    const rawAmount = hasLedgerDue
+      ? input.outstandingByPeriod![period]!
+      : hasExistingDue
+        ? input.existingDueByPeriod![period]
+        : monthlyFeePaise;
     const amountPaise = assertIntegerPaise(rawAmount, `due[${period}]`);
     lineItems.push({
       period,
-      label: hasExistingDue ? `Due for ${period}` : `Monthly Fee (${period})`,
+      label: hasLedgerDue || hasExistingDue ? `Due for ${period}` : `Monthly Fee (${period})`,
       amountPaise,
     });
     basePaise += amountPaise;
@@ -395,8 +420,12 @@ export interface AllocateVerifiedPaymentResult {
 }
 
 /**
- * Allocates a verified integer-paise payment chronologically across selected invoices.
- * Any leftover paise after settling all invoices is returned as `advanceCreditPaise`.
+ * Allocates a verified integer-paise payment chronologically across the
+ * invoices the caller explicitly selected. Callers must pass only the
+ * month(s) the payment was allocated to; this must never be used to clear
+ * an unselected month. How one payment is split across several selected
+ * months (and any leftover advance) is undecided — see
+ * planExactMonthAllocations for the exact-month contract.
  */
 export function allocateVerifiedPayment(input: {
   verifiedAmountPaise: number;
@@ -451,13 +480,18 @@ export function allocateVerifiedPayment(input: {
 }
 
 /**
- * Computes a student's authoritative integer-paise financial summary from invoices,
- * payment submissions, and immutable ledger entries.
+ * Computes a student's financial summary. When `monthlyLedger` is given
+ * (the authoritative month-wise calculation) outstanding comes from it —
+ * including months with no invoice — never from invoices alone. The
+ * invoice-only path remains only for legacy callers without a ledger.
  */
 export function computeStudentFinancialSummary(input: {
   invoices: Pick<FeeInvoice, 'amountDuePaise' | 'amountPaidPaise' | 'status'>[];
   submissions: Pick<FeePaymentSubmission, 'status' | 'submittedAmountPaise' | 'verifiedAmountPaise'>[];
   ledgerEntries: Pick<FeeLedgerEntry, 'entryType' | 'amountPaise'>[];
+  monthlyLedger?: MonthlyFeeLedger | null;
+  monthlyFeePaise?: number;
+  openingBalancePaise?: number;
 }): StudentFinancialSummary {
   let totalGeneratedPaise = 0;
   let outstandingPaise = 0;
@@ -499,12 +533,21 @@ export function computeStudentFinancialSummary(input: {
     }
   }
 
+  const ledger = input.monthlyLedger || null;
   return {
-    totalGeneratedPaise,
+    totalGeneratedPaise: ledger
+      ? Math.max(totalGeneratedPaise, ledger.totalFeePaise)
+      : totalGeneratedPaise,
     totalVerifiedPaise,
-    outstandingPaise,
+    outstandingPaise: ledger ? ledger.totalOutstandingPaise : outstandingPaise,
     pendingVerificationPaise,
     advanceBalancePaise: Math.max(0, advanceCreditTotal - advanceAppliedTotal),
+    monthlyDuePaise: ledger ? ledger.monthlyOutstandingPaise : outstandingPaise,
+    lumpSumDuePaise: ledger ? ledger.nonMonthOutstandingPaise : 0,
+    monthlyFeePaise: input.monthlyFeePaise,
+    openingBalancePaise: input.openingBalancePaise,
+    unknownFeePeriods: ledger ? ledger.unknownFeePeriods : [],
+    overAllocatedPaise: ledger ? ledger.overAllocatedPaise : 0,
   };
 }
 
@@ -525,6 +568,15 @@ export function planMonthlyBillingCatchup(input: {
   enrollments: StudentFeeEnrollment[];
   existingInvoiceKeys: Set<string> | string[];
   targetPeriod: string;
+  /**
+   * When any fee history is supplied, each period is priced at the fee
+   * applicable then and historical periods with unknown fee are skipped
+   * (flagged via the ledger) instead of priced at today's enrollment fee.
+   */
+  currentPeriod?: string;
+  classFeeHistory?: ClassFeeHistoryEntry[];
+  specialFeeHistory?: StudentSpecialFeeHistoryEntry[];
+  monthOverrides?: StudentMonthFeeOverride[];
 }): PlannedMonthlyInvoice[] {
   const target = assertValidPeriod(input.targetPeriod, 'targetPeriod');
   const existingSet =
@@ -534,10 +586,18 @@ export function planMonthlyBillingCatchup(input: {
 
   const planned: PlannedMonthlyInvoice[] = [];
 
+  const strictHistory =
+    input.classFeeHistory !== undefined ||
+    input.specialFeeHistory !== undefined ||
+    input.monthOverrides !== undefined;
+  const currentPeriod = input.currentPeriod
+    ? assertValidPeriod(input.currentPeriod, 'currentPeriod')
+    : target;
+
   for (const enrollment of input.enrollments || []) {
     if (!enrollment.isActive || enrollment.status !== 'active') continue;
-    const feePaise = Math.max(0, Math.trunc(enrollment.monthlyFeePaise || 0));
-    if (feePaise <= 0) continue;
+    const enrollmentFeePaise = Math.max(0, Math.trunc(enrollment.monthlyFeePaise || 0));
+    if (!strictHistory && enrollmentFeePaise <= 0) continue;
 
     const startPeriod = enrollment.startPeriod
       ? assertValidPeriod(enrollment.startPeriod, 'enrollment.startPeriod')
@@ -554,6 +614,20 @@ export function planMonthlyBillingCatchup(input: {
     for (const billingPeriod of periods) {
       const key = `${enrollment.schoolId}:${enrollment.studentId}:${billingPeriod}`;
       if (existingSet.has(key)) continue;
+      const feePaise = strictHistory
+        ? resolveApplicableFeePaise({
+            studentId: enrollment.studentId,
+            className: enrollment.className,
+            section: enrollment.section,
+            classFeeHistory: input.classFeeHistory,
+            specialFeeHistory: input.specialFeeHistory,
+            monthOverrides: input.monthOverrides,
+            currentFeePaise: enrollmentFeePaise,
+            period: billingPeriod,
+            currentPeriod,
+          }).feePaise
+        : enrollmentFeePaise;
+      if (feePaise === null || feePaise <= 0) continue;
       planned.push({
         schoolId: enrollment.schoolId,
         studentId: enrollment.studentId,
@@ -566,6 +640,539 @@ export function planMonthlyBillingCatchup(input: {
   }
 
   return planned;
+}
+
+// =============================================================================
+// Month-wise fee ledger (Part C) — the ONE authoritative due calculation.
+//
+// Confirmed rules encoded here (and nowhere else):
+// - Every month from the joining/start month through the current month
+//   (inclusive) is charged; the joining month is charged in full even when
+//   the student joins on the last day. No proration.
+// - Later months are due on the 1st; the joining month is due on the
+//   joining date.
+// - A month with no payment is due in full; a partial payment leaves
+//   exactly fee - allocated for that month; multiple partials in the same
+//   month sum (deduped by allocation id, never double counted).
+// - A payment clears only its allocated month. Over-allocation to one
+//   month never reduces another month; it is reported separately.
+// - A special student fee overrides the class fee; an explicit month
+//   override overrides both (admin historical/current/future change for
+//   exactly the intended month(s)).
+// - Historical months use the fee applicable then (effective-dated history
+//   or that month's invoice base amount), never today's fee. A historical
+//   month with neither history nor an invoice is flagged `unknown_fee`
+//   for reconciliation instead of being silently priced at today's fee.
+// - Opening/adjustment/legacy lump sums are kept as a separate non-month
+//   balance: included in the total owed, never allocated to a month.
+// All money is integer paise. Web, APK, student portal, dashboard and
+// reports must render this result (via the server snapshot / legacy
+// feeDue sync), never recompute dues themselves.
+// =============================================================================
+
+export interface FeeHistoryInput {
+  studentId?: string;
+  className?: string;
+  section?: string;
+  classFeeHistory?: ClassFeeHistoryEntry[];
+  specialFeeHistory?: StudentSpecialFeeHistoryEntry[];
+  monthOverrides?: StudentMonthFeeOverride[];
+  /** Fee applicable to the current/future month only (enrollment or class). */
+  currentFeePaise?: number | null;
+  currentFeeSource?: 'enrollment_current' | 'class_current';
+}
+
+function normalizeKey(value: string | undefined | null): string {
+  return (value || '').trim().toLowerCase();
+}
+
+function pickEffectiveHistory<T extends {
+  monthlyFeePaise: number;
+  effectiveFromPeriod: string;
+  effectiveToPeriod?: string | null;
+  createdAt: string;
+  id: string;
+}>(entries: T[], period: string): T | null {
+  const covering = entries.filter(
+    (e) =>
+      PERIOD_REGEX.test(e.effectiveFromPeriod || '') &&
+      e.effectiveFromPeriod <= period &&
+      (!e.effectiveToPeriod || e.effectiveToPeriod >= period)
+  );
+  if (covering.length === 0) return null;
+  // Latest effective-from wins (a Feb correction does not override an
+  // already-scheduled Jun change for Jun onward); ties go to the newest row.
+  covering.sort((a, b) => {
+    if (a.effectiveFromPeriod !== b.effectiveFromPeriod) {
+      return b.effectiveFromPeriod.localeCompare(a.effectiveFromPeriod);
+    }
+    if (a.createdAt !== b.createdAt) return b.createdAt.localeCompare(a.createdAt);
+    return b.id.localeCompare(a.id);
+  });
+  return covering[0];
+}
+
+export interface ResolvedApplicableFee {
+  feePaise: number | null;
+  source: FeeAmountSource;
+}
+
+/**
+ * Resolves the fee applicable to exactly one period.
+ * Priority: month override > special fee history > class fee history >
+ * that month's invoice base amount > current fee (current/future only).
+ */
+export function resolveApplicableFeePaise(
+  input: FeeHistoryInput & {
+    period: string;
+    currentPeriod: string;
+    invoiceBasePaise?: number | null;
+  }
+): ResolvedApplicableFee {
+  const period = assertValidPeriod(input.period, 'period');
+  const currentPeriod = assertValidPeriod(input.currentPeriod, 'currentPeriod');
+
+  const overrides = (input.monthOverrides || []).filter(
+    (o) =>
+      o.billingPeriod === period &&
+      (!input.studentId || !o.studentId || o.studentId === input.studentId)
+  );
+  if (overrides.length > 0) {
+    overrides.sort((a, b) =>
+      a.createdAt !== b.createdAt
+        ? b.createdAt.localeCompare(a.createdAt)
+        : b.id.localeCompare(a.id)
+    );
+    return {
+      feePaise: assertIntegerPaise(overrides[0].monthlyFeePaise, 'monthOverride.monthlyFeePaise'),
+      source: 'month_override',
+    };
+  }
+
+  const special = pickEffectiveHistory(
+    (input.specialFeeHistory || []).filter(
+      (e) => !input.studentId || !e.studentId || e.studentId === input.studentId
+    ),
+    period
+  );
+  if (special) {
+    return {
+      feePaise: assertIntegerPaise(special.monthlyFeePaise, 'specialFee.monthlyFeePaise'),
+      source: 'special_fee',
+    };
+  }
+
+  const className = normalizeKey(input.className);
+  const section = normalizeKey(input.section);
+  const classEntry = pickEffectiveHistory(
+    (input.classFeeHistory || []).filter((e) => {
+      if (className && normalizeKey(e.className) !== className) return false;
+      const entrySection = normalizeKey(e.section);
+      return entrySection === '' || entrySection === section;
+    }),
+    period
+  );
+  if (classEntry) {
+    return {
+      feePaise: assertIntegerPaise(classEntry.monthlyFeePaise, 'classFee.monthlyFeePaise'),
+      source: 'class_fee',
+    };
+  }
+
+  if (input.invoiceBasePaise !== null && input.invoiceBasePaise !== undefined) {
+    return {
+      feePaise: assertIntegerPaise(input.invoiceBasePaise, 'invoice.baseAmountPaise'),
+      source: 'invoice_base',
+    };
+  }
+
+  if (
+    period >= currentPeriod &&
+    input.currentFeePaise !== null &&
+    input.currentFeePaise !== undefined
+  ) {
+    return {
+      feePaise: assertIntegerPaise(input.currentFeePaise, 'currentFeePaise'),
+      source: input.currentFeeSource || 'enrollment_current',
+    };
+  }
+
+  return { feePaise: null, source: 'unknown' };
+}
+
+export interface MonthlyFeeLedgerInput extends FeeHistoryInput {
+  joiningDate?: string;
+  /** Explicit start (pending-from) month; defaults to the joining month. */
+  startPeriod?: string;
+  currentPeriod: string;
+  /** Accrual stop month for paused/withdrawn/inactive enrollments. */
+  endPeriod?: string | null;
+  invoices?: Array<
+    Pick<
+      FeeInvoice,
+      | 'id'
+      | 'billingPeriod'
+      | 'baseAmountPaise'
+      | 'discountPaise'
+      | 'lateFeePaise'
+      | 'amountDuePaise'
+      | 'amountPaidPaise'
+      | 'status'
+      | 'notes'
+      | 'createdAt'
+    >
+  >;
+  /** Verified allocations only; each clears exactly its billingPeriod. */
+  allocations?: Array<{
+    id: string;
+    submissionId?: string;
+    billingPeriod: string;
+    allocatedPaise: number;
+  }>;
+  submissions?: Array<
+    Pick<
+      FeePaymentSubmission,
+      'id' | 'status' | 'selectedPeriods' | 'referenceUtr' | 'verifiedAmountPaise' | 'submittedAmountPaise'
+    >
+  >;
+  /**
+   * Legacy lump-sum due (paise) to carry as non-month balance. Callers must
+   * pass this only when it is not already represented by invoices (e.g. a
+   * student with a hand-entered feeDue and no enrollment/invoices), or it
+   * would double count.
+   */
+  legacyNonMonthPaise?: number;
+  openingBalancePaise?: number;
+}
+
+function isNonMonthInvoice(notes: string | undefined): boolean {
+  const text = notes || '';
+  return text.includes('[ADJUSTMENT]') || text.includes('[OPENING_BALANCE]');
+}
+
+export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFeeLedger {
+  const currentPeriod = assertValidPeriod(input.currentPeriod, 'currentPeriod');
+  const joiningDate = input.joiningDate ? extractDateOnly(input.joiningDate) : undefined;
+  const startPeriod = input.startPeriod
+    ? assertValidPeriod(input.startPeriod, 'startPeriod')
+    : joiningDate
+      ? joiningDate.slice(0, 7)
+      : currentPeriod;
+  const endPeriod = input.endPeriod ? assertValidPeriod(input.endPeriod, 'endPeriod') : null;
+  const lastPeriod = endPeriod && endPeriod < currentPeriod ? endPeriod : currentPeriod;
+  const periods = listPeriodsBetween(startPeriod, lastPeriod);
+  const periodSet = new Set(periods);
+  const reconciliation: FeeReconciliationIssue[] = [];
+
+  if (joiningDate && startPeriod !== joiningDate.slice(0, 7)) {
+    reconciliation.push({
+      code: 'start_period_differs_from_joining_month',
+      period: startPeriod,
+      detail:
+        'Start/pending-from month differs from the joining month; the recorded start month was used. Confirm which month governs for old students.',
+    });
+  }
+
+  // Invoices grouped by period; adjustment/opening invoices are non-month.
+  const invoicesByPeriod = new Map<string, NonNullable<MonthlyFeeLedgerInput['invoices']>>();
+  let nonMonthOutstandingPaise = Math.max(0, Math.trunc(input.legacyNonMonthPaise || 0));
+  if (nonMonthOutstandingPaise > 0) {
+    reconciliation.push({
+      code: 'legacy_lump_sum_without_month',
+      detail:
+        'Legacy lump-sum feeDue has no month allocation; carried as non-month balance pending admin mapping.',
+      amountPaise: nonMonthOutstandingPaise,
+    });
+  }
+  let hasOpeningInvoice = false;
+  for (const inv of input.invoices || []) {
+    if (inv.status === 'void') continue;
+    if (!PERIOD_REGEX.test(inv.billingPeriod || '')) {
+      reconciliation.push({
+        code: 'invoice_invalid_period',
+        detail: `Invoice ${inv.id} has invalid billing period "${inv.billingPeriod}"; excluded from month rows.`,
+      });
+      continue;
+    }
+    const nonMonth = isNonMonthInvoice(inv.notes);
+    if ((inv.notes || '').includes('[OPENING_BALANCE]')) hasOpeningInvoice = true;
+    if (nonMonth || !periodSet.has(inv.billingPeriod)) {
+      const outstanding = Math.max(
+        0,
+        Math.trunc(inv.amountDuePaise || 0) - Math.trunc(inv.amountPaidPaise || 0)
+      );
+      if (!nonMonth && inv.billingPeriod > currentPeriod) {
+        reconciliation.push({
+          code: 'future_invoice_not_yet_due',
+          period: inv.billingPeriod,
+          detail: 'Invoice exists for a future month; not counted as due yet.',
+          amountPaise: outstanding,
+        });
+        continue;
+      }
+      nonMonthOutstandingPaise += outstanding;
+      reconciliation.push({
+        code: nonMonth ? 'non_month_invoice' : 'invoice_outside_ledger_range',
+        period: inv.billingPeriod,
+        detail: nonMonth
+          ? 'Opening/adjustment invoice has no month allocation; carried as non-month balance.'
+          : 'Invoice period is outside joining..current (or after the accrual end); carried as non-month balance pending review.',
+        amountPaise: outstanding,
+      });
+      continue;
+    }
+    const list = invoicesByPeriod.get(inv.billingPeriod) || [];
+    list.push(inv);
+    invoicesByPeriod.set(inv.billingPeriod, list);
+  }
+  if ((input.openingBalancePaise || 0) > 0 && !hasOpeningInvoice) {
+    reconciliation.push({
+      code: 'opening_balance_without_month_allocation',
+      detail:
+        'Opening balance is recorded without a month allocation or opening invoice; not added to month dues (undecided).',
+      amountPaise: Math.trunc(input.openingBalancePaise || 0),
+    });
+  }
+
+  // Verified allocations, deduped by id, exact month only.
+  const allocatedByPeriod = new Map<string, number>();
+  const seenAllocationIds = new Set<string>();
+  for (const alloc of input.allocations || []) {
+    const amount = assertIntegerPaise(alloc.allocatedPaise, 'allocation.allocatedPaise');
+    const dedupeKey = alloc.id
+      ? `id:${alloc.id}`
+      : `composite:${alloc.submissionId || ''}:${alloc.billingPeriod}:${amount}`;
+    if (seenAllocationIds.has(dedupeKey)) {
+      reconciliation.push({
+        code: 'duplicate_allocation_ignored',
+        period: alloc.billingPeriod,
+        detail: `Duplicate allocation ${alloc.id || dedupeKey} counted once only.`,
+        amountPaise: amount,
+      });
+      continue;
+    }
+    seenAllocationIds.add(dedupeKey);
+    if (!periodSet.has(alloc.billingPeriod)) {
+      reconciliation.push({
+        code: 'allocation_outside_ledger_range',
+        period: alloc.billingPeriod,
+        detail:
+          'Verified allocation targets a month outside joining..current; it does not clear any month in range.',
+        amountPaise: amount,
+      });
+      continue;
+    }
+    allocatedByPeriod.set(
+      alloc.billingPeriod,
+      (allocatedByPeriod.get(alloc.billingPeriod) || 0) + amount
+    );
+  }
+
+  // Submission-level ambiguity flags (never invent a month for these).
+  const allocationSubmissionIds = new Set(
+    (input.allocations || []).map((a) => a.submissionId).filter(Boolean)
+  );
+  const utrCounts = new Map<string, number>();
+  for (const sub of input.submissions || []) {
+    if (sub.status !== 'verified') continue;
+    const utr = (sub.referenceUtr || '').trim().toUpperCase();
+    if (utr) utrCounts.set(utr, (utrCounts.get(utr) || 0) + 1);
+    if (!sub.selectedPeriods || sub.selectedPeriods.length === 0) {
+      reconciliation.push({
+        code: 'verified_payment_without_month',
+        detail: `Verified submission ${sub.id} has no selected month; not allocated to any month.`,
+        amountPaise: Math.trunc(sub.verifiedAmountPaise ?? sub.submittedAmountPaise ?? 0),
+      });
+    } else if (!allocationSubmissionIds.has(sub.id)) {
+      reconciliation.push({
+        code: 'verified_payment_without_allocation',
+        detail: `Verified submission ${sub.id} has selected month(s) but no allocation rows; month dues were not reduced by it.`,
+        amountPaise: Math.trunc(sub.verifiedAmountPaise ?? sub.submittedAmountPaise ?? 0),
+      });
+    }
+  }
+  for (const [utr, count] of utrCounts) {
+    if (count > 1) {
+      reconciliation.push({
+        code: 'duplicate_verified_utr',
+        detail: `UTR ${utr} appears on ${count} verified submissions; possible duplicate payment, review before relying on totals.`,
+      });
+    }
+  }
+
+  const rows: MonthlyFeeLedgerRow[] = [];
+  let monthlyOutstandingPaise = 0;
+  let totalFeePaise = 0;
+  let totalAllocatedPaise = 0;
+  let overAllocatedPaise = 0;
+  const unknownFeePeriods: string[] = [];
+
+  for (const period of periods) {
+    const flags: string[] = [];
+    const periodInvoices = (invoicesByPeriod.get(period) || []).sort((a, b) =>
+      (a.createdAt || '').localeCompare(b.createdAt || '')
+    );
+    if (periodInvoices.length > 1) {
+      flags.push('duplicate_invoice_for_period');
+      reconciliation.push({
+        code: 'duplicate_invoice_for_period',
+        period,
+        detail: `${periodInvoices.length} invoices exist for this month; the earliest base amount was used.`,
+      });
+    }
+    const invoice = periodInvoices[0] || null;
+    const discountPaise = invoice ? Math.max(0, Math.trunc(invoice.discountPaise || 0)) : 0;
+    const lateFeePaise = invoice ? Math.max(0, Math.trunc(invoice.lateFeePaise || 0)) : 0;
+    const invoicePaidPaise = invoice ? Math.max(0, Math.trunc(invoice.amountPaidPaise || 0)) : 0;
+    const allocationPaise = allocatedByPeriod.get(period) || 0;
+    const allocatedPaise = Math.max(allocationPaise, invoicePaidPaise);
+    if (invoicePaidPaise > allocationPaise) {
+      flags.push('invoice_paid_without_allocation');
+      reconciliation.push({
+        code: 'invoice_paid_without_allocation',
+        period,
+        detail:
+          'Invoice paid cache exceeds verified allocations for this month; the larger month-associated amount was used and the difference needs review.',
+        amountPaise: invoicePaidPaise - allocationPaise,
+      });
+    } else if (allocationPaise > invoicePaidPaise && invoice) {
+      flags.push('allocation_exceeds_invoice_paid_cache');
+      reconciliation.push({
+        code: 'allocation_exceeds_invoice_paid_cache',
+        period,
+        detail: 'Verified allocations exceed the invoice paid cache for this month.',
+        amountPaise: allocationPaise - invoicePaidPaise,
+      });
+    }
+
+    const resolved = resolveApplicableFeePaise({
+      ...input,
+      period,
+      currentPeriod,
+      invoiceBasePaise: invoice ? Math.max(0, Math.trunc(invoice.baseAmountPaise || 0)) : null,
+    });
+    if (
+      invoice &&
+      resolved.feePaise !== null &&
+      resolved.source !== 'invoice_base' &&
+      resolved.feePaise !== Math.trunc(invoice.baseAmountPaise || 0)
+    ) {
+      flags.push('invoice_base_differs_from_applicable_fee');
+    }
+    if (discountPaise > 0) flags.push('discount_present_undecided');
+    if (lateFeePaise > 0) flags.push('late_fee_present_undecided');
+
+    const dueDate =
+      joiningDate && period === joiningDate.slice(0, 7) && period === startPeriod
+        ? joiningDate
+        : `${period}-01`;
+
+    if (resolved.feePaise === null) {
+      unknownFeePeriods.push(period);
+      flags.push('unknown_historical_fee');
+      reconciliation.push({
+        code: 'unknown_historical_fee',
+        period,
+        detail:
+          'No fee history and no invoice for this month; historical fee is unknown and was not priced at the current fee.',
+        amountPaise: allocatedPaise,
+      });
+      rows.push({
+        period,
+        dueDate,
+        feePaise: null,
+        feeSource: 'unknown',
+        discountPaise,
+        lateFeePaise,
+        payablePaise: null,
+        allocatedPaise,
+        allocationPaise,
+        invoicePaidPaise,
+        outstandingPaise: null,
+        overAllocatedPaise: 0,
+        status: 'unknown_fee',
+        invoiceId: invoice?.id || null,
+        flags,
+      });
+      totalAllocatedPaise += allocatedPaise;
+      continue;
+    }
+
+    const payablePaise = Math.max(0, resolved.feePaise - discountPaise + lateFeePaise);
+    const outstandingPaise = Math.max(0, payablePaise - allocatedPaise);
+    const rowOverAllocated = Math.max(0, allocatedPaise - payablePaise);
+    if (rowOverAllocated > 0) flags.push('over_allocated_for_month');
+    monthlyOutstandingPaise += outstandingPaise;
+    totalFeePaise += resolved.feePaise;
+    totalAllocatedPaise += allocatedPaise;
+    overAllocatedPaise += rowOverAllocated;
+    rows.push({
+      period,
+      dueDate,
+      feePaise: resolved.feePaise,
+      feeSource: resolved.source,
+      discountPaise,
+      lateFeePaise,
+      payablePaise,
+      allocatedPaise,
+      allocationPaise,
+      invoicePaidPaise,
+      outstandingPaise,
+      overAllocatedPaise: rowOverAllocated,
+      status:
+        allocatedPaise >= payablePaise ? 'paid' : allocatedPaise > 0 ? 'partial' : 'unpaid',
+      invoiceId: invoice?.id || null,
+      flags,
+    });
+  }
+
+  return {
+    startPeriod,
+    currentPeriod,
+    endPeriod,
+    rows,
+    monthlyOutstandingPaise,
+    nonMonthOutstandingPaise,
+    totalOutstandingPaise: monthlyOutstandingPaise + nonMonthOutstandingPaise,
+    totalFeePaise,
+    totalAllocatedPaise,
+    overAllocatedPaise,
+    unknownFeePeriods,
+    reconciliation,
+  };
+}
+
+/**
+ * Plans an exact-month allocation of one payment. Amounts must be stated
+ * per month by the caller; any remainder stays unallocated (advance /
+ * multi-month split is undecided) and is never auto-applied to another
+ * month.
+ */
+export function planExactMonthAllocations(input: {
+  paymentPaise: number;
+  allocations: Array<{ period: string; amountPaise: number }>;
+}): {
+  allocations: Array<{ period: string; amountPaise: number }>;
+  unallocatedPaise: number;
+} {
+  const paymentPaise = assertIntegerPaise(input.paymentPaise, 'paymentPaise');
+  const byPeriod = new Map<string, number>();
+  let total = 0;
+  for (const alloc of input.allocations || []) {
+    const period = assertValidPeriod(alloc.period, 'allocation.period');
+    const amount = assertIntegerPaise(alloc.amountPaise, 'allocation.amountPaise');
+    byPeriod.set(period, (byPeriod.get(period) || 0) + amount);
+    total += amount;
+  }
+  if (total > paymentPaise) {
+    throw new Error('Exact-month allocations exceed the payment amount.');
+  }
+  return {
+    allocations: Array.from(byPeriod.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([period, amountPaise]) => ({ period, amountPaise })),
+    unallocatedPaise: paymentPaise - total,
+  };
 }
 
 // =============================================================================

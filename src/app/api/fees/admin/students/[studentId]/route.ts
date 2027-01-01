@@ -4,10 +4,13 @@ import {
   computeEnrollmentInitialPeriod,
   computeOpeningAndAdjustmentBalancePaise,
   normalizeAndDedupePhones,
+  paiseToRupees,
   previousPeriod,
 } from '@/lib/fees/engine';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
+  applyFeeChange,
+  currentBillingPeriodIso,
   getStudentFinancialSnapshot,
   getStudentRecordFromErp,
   isValidBillingPeriod,
@@ -23,6 +26,7 @@ import {
   syncLegacyStudentFeeDue,
   todayDateIso,
 } from '@/lib/server/fees';
+import { notifyStudentFeeChanged } from '@/lib/server/notificationTriggers';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -140,7 +144,7 @@ export async function GET(
           pendingFromMonth: snapshot.student.pendingFromMonth || snapshot.enrollment?.startPeriod || '',
           openingBalancePaise,
           status: snapshot.student.status,
-          feeDue: snapshot.student.feeDue,
+          feeDue: paiseToRupees(snapshot.summary.outstandingPaise),
         }
       : {
           id: studentId,
@@ -156,12 +160,15 @@ export async function GET(
           pendingFromMonth: snapshot.enrollment?.startPeriod || '',
           openingBalancePaise,
           status: 'active',
-          feeDue: 0,
+          feeDue: paiseToRupees(snapshot.summary.outstandingPaise),
         },
     openingBalancePaise,
     adjustmentBalancePaise,
     enrollment: snapshot.enrollment,
     summary: snapshot.summary,
+    monthlyLedger: snapshot.monthlyLedger,
+    reconciliation: snapshot.reconciliation,
+    feeHistoryMigrationPending: snapshot.feeHistory.migrationPending,
     invoices: snapshot.invoices,
     submissions: snapshot.submissions,
     ledgerEntries: snapshot.ledgerEntries,
@@ -265,6 +272,96 @@ export async function PATCH(
     );
   }
 
+  // Explicit fee change for intended month(s): historical/current/future.
+  // scope=month needs periods[]; scope=special|class needs
+  // effectiveFromPeriod. A reason is always required (audit + other-admin
+  // notification). Payment transactions are never rewritten.
+  let feeChange: {
+    scope: 'month' | 'special' | 'class';
+    monthlyFeePaise: number;
+    periods?: string[];
+    effectiveFromPeriod?: string;
+    effectiveToPeriod?: string | null;
+    className?: string;
+    section?: string;
+    reason: string;
+  } | undefined;
+  if (body.feeChange !== undefined && body.feeChange !== null) {
+    if (typeof body.feeChange !== 'object' || Array.isArray(body.feeChange)) {
+      return NextResponse.json({ error: 'feeChange must be an object.' }, { status: 400 });
+    }
+    const raw = body.feeChange as Record<string, unknown>;
+    const scope = String(raw.scope || '').trim().toLowerCase();
+    if (scope !== 'month' && scope !== 'special' && scope !== 'class') {
+      return NextResponse.json(
+        { error: 'feeChange.scope must be "month", "special", or "class".' },
+        { status: 400 }
+      );
+    }
+    const feePaise = parseNonNegativeIntPaise(raw.monthlyFeePaise ?? body.monthlyFeePaise);
+    if (feePaise === null) {
+      return NextResponse.json(
+        { error: 'feeChange.monthlyFeePaise must be a non-negative integer in paise.' },
+        { status: 400 }
+      );
+    }
+    const feeReason =
+      typeof raw.reason === 'string' && raw.reason.trim()
+        ? raw.reason.trim().slice(0, 500)
+        : reason;
+    if (!feeReason) {
+      return NextResponse.json(
+        { error: 'A non-empty reason is required for a fee change.' },
+        { status: 400 }
+      );
+    }
+    let periods: string[] | undefined;
+    let effectiveFromPeriod: string | undefined;
+    let effectiveToPeriod: string | null | undefined;
+    if (scope === 'month') {
+      const rawPeriods = Array.isArray(raw.periods) ? raw.periods : [];
+      periods = Array.from(
+        new Set(rawPeriods.map((p) => String(p || '').trim()).filter(Boolean))
+      ).sort();
+      if (periods.length === 0 || periods.some((p) => !isValidBillingPeriod(p))) {
+        return NextResponse.json(
+          { error: 'feeChange.periods must list the intended month(s) in YYYY-MM format.' },
+          { status: 400 }
+        );
+      }
+    } else {
+      effectiveFromPeriod = String(raw.effectiveFromPeriod || '').trim();
+      if (!isValidBillingPeriod(effectiveFromPeriod)) {
+        return NextResponse.json(
+          { error: 'feeChange.effectiveFromPeriod must be in YYYY-MM format.' },
+          { status: 400 }
+        );
+      }
+      if (raw.effectiveToPeriod !== undefined && raw.effectiveToPeriod !== null && raw.effectiveToPeriod !== '') {
+        const to = String(raw.effectiveToPeriod).trim();
+        if (!isValidBillingPeriod(to) || to < effectiveFromPeriod) {
+          return NextResponse.json(
+            { error: 'feeChange.effectiveToPeriod must be YYYY-MM on or after effectiveFromPeriod.' },
+            { status: 400 }
+          );
+        }
+        effectiveToPeriod = to;
+      } else {
+        effectiveToPeriod = null;
+      }
+    }
+    feeChange = {
+      scope,
+      monthlyFeePaise: feePaise,
+      periods,
+      effectiveFromPeriod,
+      effectiveToPeriod,
+      className: typeof raw.className === 'string' ? raw.className.trim().slice(0, 80) : undefined,
+      section: typeof raw.section === 'string' ? raw.section.trim().slice(0, 40) : undefined,
+      reason: feeReason,
+    };
+  }
+
   let guardianPhones: string[] | undefined;
   if (Array.isArray(body.guardianPhones)) {
     guardianPhones = normalizeAndDedupePhones(body.guardianPhones.map((p) => String(p ?? '')));
@@ -306,6 +403,36 @@ export async function PATCH(
     openingBalancePaise: erpStudent?.openingBalancePaise ?? 0,
   };
 
+  // Apply an explicit fee change first: if fee-history migration 0017 has
+  // not been run, fail cleanly with no partial writes instead of silently
+  // overwriting the single current fee (which would reprice history).
+  let feeChangeResult: Awaited<ReturnType<typeof applyFeeChange>> | null = null;
+  if (feeChange) {
+    feeChangeResult = await applyFeeChange(supabase, {
+      schoolId,
+      studentId,
+      studentName: erpStudent?.name || existingEnrollment?.studentName || studentId,
+      className: erpStudent?.className || existingEnrollment?.className || '',
+      section: erpStudent?.section || existingEnrollment?.section || '',
+      change: feeChange,
+      actorId: user.internalUserId,
+      actorName,
+      actorRole: user.role,
+    });
+    if (!feeChangeResult.applied) {
+      return NextResponse.json(
+        {
+          error: feeChangeResult.migrationPending
+            ? 'Fee history migration (0017) has not been run yet; historical/special/class fee changes cannot be recorded safely.'
+            : 'Failed to record the fee change.',
+          feeHistoryMigrationPending: feeChangeResult.migrationPending,
+          previousFees: feeChangeResult.previousFees,
+        },
+        { status: feeChangeResult.migrationPending ? 409 : 500 }
+      );
+    }
+  }
+
   let updatedEnrollment = existingEnrollment;
   const effectiveJoiningDate = joiningDate || existingEnrollment?.enrollmentDate || todayDateIso();
   const effectiveStartPeriod =
@@ -313,10 +440,17 @@ export async function PATCH(
     existingEnrollment?.startPeriod ||
     computeEnrollmentInitialPeriod(effectiveJoiningDate);
   const effectiveMonthlyFeePaise =
-    monthlyFeePaise !== undefined ? monthlyFeePaise : existingEnrollment?.monthlyFeePaise ?? 0;
+    feeChange?.scope === 'special' &&
+    (feeChange.effectiveFromPeriod || '') <= currentBillingPeriodIso()
+      ? feeChange.monthlyFeePaise
+      : !feeChange && monthlyFeePaise !== undefined
+        ? monthlyFeePaise
+        : existingEnrollment?.monthlyFeePaise ?? 0;
 
   if (
-    monthlyFeePaise !== undefined ||
+    (!feeChange && monthlyFeePaise !== undefined) ||
+    (feeChange?.scope === 'special' &&
+      (feeChange.effectiveFromPeriod || '') <= currentBillingPeriodIso()) ||
     joiningDate !== undefined ||
     pendingFromMonth !== undefined
   ) {
@@ -351,6 +485,73 @@ export async function PATCH(
       );
     }
     updatedEnrollment = mapStudentFeeEnrollment(savedEnroll as Record<string, unknown>);
+  }
+
+  // Legacy student monthly-fee edit = a student-specific (special) fee
+  // from the current month onward. Historical months keep the fee
+  // applicable then; they are never repriced at the new amount.
+  let feeHistoryMigrationPending = false;
+  if (
+    !feeChange &&
+    monthlyFeePaise !== undefined &&
+    monthlyFeePaise !== previousValues.monthlyFeePaise
+  ) {
+    const legacyChange = await applyFeeChange(supabase, {
+      schoolId,
+      studentId,
+      studentName: erpStudent?.name || existingEnrollment?.studentName || studentId,
+      className: erpStudent?.className || existingEnrollment?.className || '',
+      section: erpStudent?.section || existingEnrollment?.section || '',
+      change: {
+        scope: 'special',
+        monthlyFeePaise,
+        effectiveFromPeriod: currentBillingPeriodIso(),
+        reason: reason || 'Student monthly fee updated by admin (from current month).',
+        source: 'admin_student_fee',
+      },
+      actorId: user.internalUserId,
+      actorName,
+      actorRole: user.role,
+    });
+    if (legacyChange.applied) {
+      feeChangeResult = legacyChange;
+    } else {
+      // Pre-migration fallback: refresh only the current month's invoice
+      // cache (paid/discount/late preserved) so current dues recalculate
+      // identically; historical invoices are untouched.
+      feeHistoryMigrationPending = legacyChange.migrationPending;
+      const currentPeriod = currentBillingPeriodIso();
+      const currentInvoice = (invoicesRes.data || []).find(
+        (inv) => String(inv.billing_period) === currentPeriod && inv.status !== 'void'
+      );
+      if (currentInvoice) {
+        const discount = Math.max(0, Math.trunc(Number(currentInvoice.discount_paise || 0)));
+        const late = Math.max(0, Math.trunc(Number(currentInvoice.late_fee_paise || 0)));
+        const paid = Math.max(0, Math.trunc(Number(currentInvoice.amount_paid_paise || 0)));
+        const amountDuePaise = Math.max(0, monthlyFeePaise - discount + late);
+        await supabase
+          .from('fee_invoices')
+          .update({
+            base_amount_paise: monthlyFeePaise,
+            amount_due_paise: amountDuePaise,
+            status: paid >= amountDuePaise ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
+            due_date: `${currentPeriod}-01`,
+          })
+          .eq('school_id', schoolId)
+          .eq('id', String(currentInvoice.id));
+      }
+      await notifyStudentFeeChanged(supabase, {
+        schoolId,
+        studentId,
+        studentName: erpStudent?.name || existingEnrollment?.studentName || studentId,
+        scope: 'special',
+        periods: [currentPeriod],
+        effectiveFromPeriod: currentPeriod,
+        monthlyFeePaise,
+        actorId: user.internalUserId,
+        actorName,
+      }).catch(() => {});
+    }
   }
 
   let adjustmentInvoice = null;
@@ -521,13 +722,22 @@ export async function PATCH(
         adjustmentBalancePaise,
         adjustedInvoiceIds,
         unappliedCreditPaise,
+        feeChange: feeChange || null,
+        feeChangeHistoryIds: feeChangeResult?.historyIds || [],
+        feeHistoryMigrationPending,
       },
     },
   });
 
+  const finalSnapshot = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
   return NextResponse.json({
     ok: true,
     studentId,
+    summary: finalSnapshot.summary,
+    monthlyLedger: finalSnapshot.monthlyLedger,
+    reconciliation: finalSnapshot.reconciliation,
+    feeChange: feeChangeResult,
+    feeHistoryMigrationPending,
     enrollment: updatedEnrollment,
     admissionType: admissionType ?? erpStudent?.admissionType ?? 'new',
     joiningDate: joiningDate ?? erpStudent?.joiningDate ?? effectiveJoiningDate,
