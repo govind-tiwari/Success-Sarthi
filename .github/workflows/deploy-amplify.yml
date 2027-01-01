@@ -1,0 +1,51 @@
+name: Deploy to Amplify Gen 3
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # Required for GitHub OIDC token (zero long-lived AWS keys)
+  contents: read
+
+concurrency:
+  group: amplify-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and run test suite
+        run: |
+          npm run lint
+          npm test
+
+      - name: Install latest AWS CLI v2 (with amplifygen3)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfo awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+          unzip -q awscliv2.zip
+          sudo ./aws/install --update
+          aws --version
+          aws amplifygen3 help > /dev/null
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::934240165471:role/SuccessSarthiGitHubDeployRole
+          aws-region: ap-south-1
+
+      - name: Deploy to Amplify Gen 3 production
+        run: aws amplifygen3 deploy -e production --region ap-south-1
