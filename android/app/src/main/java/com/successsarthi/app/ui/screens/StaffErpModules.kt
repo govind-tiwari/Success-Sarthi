@@ -2273,7 +2273,13 @@ fun InventoryModule(
                     onClick = {
                         val deleteId = target.id.ifBlank { target.sku }
                         pendingDelete = null
-                        vm?.deleteCollectionRecord("inventory", deleteId, target.title)
+                        vm?.deleteCollectionRecord("inventory", deleteId, target.title) { ok, err ->
+                            feedback = if (ok) {
+                                "Deleted \"${target.title}\"." to false
+                            } else {
+                                (err ?: "Failed to delete \"${target.title}\".") to true
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SarthiColors.DangerText,

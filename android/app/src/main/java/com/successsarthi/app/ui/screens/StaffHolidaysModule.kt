@@ -447,7 +447,13 @@ fun StaffHolidaysModule(
                 Button(
                     onClick = {
                         pendingDelete = null
-                        vm?.deleteCollectionRecord("holidays", target.id, target.title)
+                        vm?.deleteCollectionRecord("holidays", target.id, target.title) { ok, err ->
+                            feedback = if (ok) {
+                                "Deleted \"${target.title}\"." to false
+                            } else {
+                                (err ?: "Failed to delete \"${target.title}\".") to true
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = SarthiColors.DangerText,

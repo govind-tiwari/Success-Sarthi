@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, Bell, BookOpen, Camera, Check, CheckCircle2, Crown, Mail, MapPin, Menu, Phone, Tag, User, X } from 'lucide-react';
+import { ArrowRight, Award, Bell, BookOpen, Camera, CheckCircle2, Crown, Mail, MapPin, Menu, MessageCircle, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { LiquidHeartButton, MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -174,14 +174,6 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [notes, setNotes] = useState('');
   const [uploadedDoc, setUploadedDoc] = useState<UploadedAsset | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [copiedContact, setCopiedContact] = useState<'phone' | 'email' | null>(null);
-  const copyContact = (kind: 'phone' | 'email', value: string) => {
-    if (!value || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(value).then(() => {
-      setCopiedContact(kind);
-      window.setTimeout(() => setCopiedContact((cur) => (cur === kind ? null : cur)), 1800);
-    }).catch(() => {});
-  };
   const [likedPhotos, setLikedPhotos] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try {
@@ -868,34 +860,61 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <MapPin className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
                     <span>{settings.schoolAddress || 'Campus address updating shortly'}</span>
                   </p>
-                  <button
-                    type="button"
-                    disabled={!settings.schoolPhone}
-                    onClick={() => settings.schoolPhone && copyContact('phone', settings.schoolPhone)}
-                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 motion-reduce:transition-none hover:border-slate-300 hover:bg-white disabled:cursor-default disabled:hover:border-slate-100 disabled:hover:bg-slate-50 cursor-pointer"
-                    title={settings.schoolPhone ? 'Click to copy phone number' : undefined}
-                  >
-                    {copiedContact === 'phone' ? (
-                      <Check className="mt-0.5 h-4 w-4 text-emerald-600 shrink-0 anim-origin-pop" />
-                    ) : (
-                      <Phone className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
-                    )}
-                    <span>{settings.schoolPhone || 'Contact school office'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!settings.schoolEmail}
-                    onClick={() => settings.schoolEmail && copyContact('email', settings.schoolEmail)}
-                    className="flex min-h-[44px] items-start gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left transition-colors duration-150 motion-reduce:transition-none hover:border-slate-300 hover:bg-white disabled:cursor-default disabled:hover:border-slate-100 disabled:hover:bg-slate-50 cursor-pointer"
-                    title={settings.schoolEmail ? 'Click to copy email address' : undefined}
-                  >
-                    {copiedContact === 'email' ? (
-                      <Check className="mt-0.5 h-4 w-4 text-emerald-600 shrink-0 anim-origin-pop" />
-                    ) : (
-                      <Mail className="mt-0.5 h-4 w-4 text-[#0F2942] shrink-0" />
-                    )}
-                    <span>{settings.schoolEmail || 'Email updating shortly'}</span>
-                  </button>
+                  {(() => {
+                    const phoneText = settings.schoolPhone || '';
+                    const telDigits = phoneText.replace(/[^+\d]/g, '');
+                    const onlyDigits = phoneText.replace(/\D/g, '');
+                    const waDigits =
+                      onlyDigits.length === 10
+                        ? `91${onlyDigits}`
+                        : onlyDigits.length === 11 && onlyDigits.startsWith('0')
+                          ? `91${onlyDigits.slice(1)}`
+                          : onlyDigits;
+                    return (
+                      <div className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 pl-3.5">
+                        {telDigits ? (
+                          <a
+                            href={`tel:${telDigits}`}
+                            className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2.5 text-left text-slate-700 hover:text-[#0F2942]"
+                          >
+                            <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
+                            <span className="truncate">{phoneText}</span>
+                          </a>
+                        ) : (
+                          <span className="flex items-center gap-2.5 text-slate-700">
+                            <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
+                            <span>Contact school office</span>
+                          </span>
+                        )}
+                        {waDigits && (
+                          <a
+                            href={`https://wa.me/${waDigits}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="Chat on WhatsApp"
+                            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  {settings.schoolEmail ? (
+                    <a
+                      href={`mailto:${settings.schoolEmail.trim()}`}
+                      className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-left text-slate-700 transition-colors duration-150 motion-reduce:transition-none hover:border-slate-300 hover:bg-white"
+                    >
+                      <Mail className="h-4 w-4 text-[#0F2942] shrink-0" />
+                      <span className="truncate">{settings.schoolEmail}</span>
+                    </a>
+                  ) : (
+                    <p className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-slate-700">
+                      <Mail className="h-4 w-4 text-[#0F2942] shrink-0" />
+                      <span>Email updating shortly</span>
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

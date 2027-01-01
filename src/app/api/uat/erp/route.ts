@@ -440,35 +440,35 @@ export async function GET(request: Request) {
     );
   }
 
-  const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
-    supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
-    supabase
-      .from('erp_records')
-      .select('data')
-      .eq('school_id', schoolId)
-      .eq('collection', 'settings')
-      .eq('id', 'branding')
-      .maybeSingle(),
-  ]);
+  if (collection === 'settings' || collection === 'public_overview') {
+    const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
+      supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
+      supabase
+        .from('erp_records')
+        .select('data')
+        .eq('school_id', schoolId)
+        .eq('collection', 'settings')
+        .eq('id', 'branding')
+        .maybeSingle(),
+    ]);
 
-  const settings = mapSettingsRow(
-    schoolId,
-    settingsRow as Record<string, unknown> | null,
-    brandingRow?.data as Partial<SchoolSettings> | null
-  );
+    const settings = mapSettingsRow(
+      schoolId,
+      settingsRow as Record<string, unknown> | null,
+      brandingRow?.data as Partial<SchoolSettings> | null
+    );
 
-  if (collection === 'settings') {
-    const verified = await verifyFirebaseBearerToken(request);
-    const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
-    const isApprovedStaff =
-      Boolean(authorized) &&
-      authorized?.approvalStatus === 'approved' &&
-      normalizeRole(authorized?.role) !== null &&
-      normalizeRole(authorized?.role) !== 'parent';
-    return NextResponse.json({ settings: isApprovedStaff ? settings : stripPrivateSettings(settings) });
-  }
+    if (collection === 'settings') {
+      const verified = await verifyFirebaseBearerToken(request);
+      const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
+      const isApprovedStaff =
+        Boolean(authorized) &&
+        authorized?.approvalStatus === 'approved' &&
+        normalizeRole(authorized?.role) !== null &&
+        normalizeRole(authorized?.role) !== 'parent';
+      return NextResponse.json({ settings: isApprovedStaff ? settings : stripPrivateSettings(settings) });
+    }
 
-  if (collection === 'public_overview') {
     const [{ data: contentRows }, { data: studentRows }, { data: classRows }, { data: noticeRows }] = await Promise.all([
       supabase
         .from('school_content')
@@ -578,8 +578,24 @@ export async function GET(request: Request) {
     );
   }
 
-  const authCheck = await requireStaffOrAdmin(supabase, request, schoolId);
+  // Run settings fetches in parallel with auth verification for authenticated ERP loads
+  const [authCheck, { data: settingsRow }, { data: brandingRow }] = await Promise.all([
+    requireStaffOrAdmin(supabase, request, schoolId),
+    supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
+    supabase
+      .from('erp_records')
+      .select('data')
+      .eq('school_id', schoolId)
+      .eq('collection', 'settings')
+      .eq('id', 'branding')
+      .maybeSingle(),
+  ]);
   if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+  const settings = mapSettingsRow(
+    schoolId,
+    settingsRow as Record<string, unknown> | null,
+    brandingRow?.data as Partial<SchoolSettings> | null
+  );
   const authorized = authCheck.user;
   const userRole = authorized.role;
   const userStatus = authorized.approvalStatus;

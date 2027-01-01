@@ -73,6 +73,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -201,6 +204,7 @@ class SarthiViewModel(
     private var lastObservedOffline: Boolean? = null
     private var offlineBannerDismissJob: Job? = null
     private var lastSilentRefreshAtMs: Long = 0L
+    private val tokenRefreshMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -351,11 +355,45 @@ class SarthiViewModel(
         return false
     }
 
+    private fun isJwtExpiredOrExpiringSoon(idToken: String, skewMs: Long = 5 * 60 * 1000L): Boolean {
+        val parts = idToken.split('.')
+        if (parts.size < 2) return true
+        return try {
+            val decoded = Base64.decode(
+                parts[1],
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+            )
+            val expSec = JSONObject(String(decoded, Charsets.UTF_8)).optLong("exp", 0L)
+            if (expSec <= 0L) true
+            else (expSec * 1000L) <= (System.currentTimeMillis() + skewMs)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private suspend fun maybeRefreshStaffToken(session: StoredStaffSession): StoredStaffSession {
-        val refreshed = googleAuth.refreshIdToken(session.refreshToken) ?: return session
-        val updated = session.copy(idToken = refreshed.first, refreshToken = refreshed.second)
-        sessionStore.saveStaffSession(updated)
-        return updated
+        // Fast path: reuse valid ID token so we avoid an extra securetoken network round-trip
+        // and let the server hit its verifiedTokenCache instead of re-calling Firebase lookup.
+        if (session.idToken.isNotBlank() && !isJwtExpiredOrExpiringSoon(session.idToken)) {
+            return session
+        }
+        return tokenRefreshMutex.withLock {
+            val latest = _uiState.value.staffSession?.takeIf { it.userId == session.userId } ?: session
+            if (latest.idToken.isNotBlank() && !isJwtExpiredOrExpiringSoon(latest.idToken)) {
+                return@withLock latest
+            }
+            val refreshed = googleAuth.refreshIdToken(latest.refreshToken) ?: return@withLock latest
+            val updated = latest.copy(idToken = refreshed.first, refreshToken = refreshed.second)
+            sessionStore.saveStaffSession(updated)
+            _uiState.update { state ->
+                if (state.staffSession?.userId == updated.userId) {
+                    state.copy(staffSession = updated)
+                } else {
+                    state
+                }
+            }
+            updated
+        }
     }
 
     fun clearBanner() {
@@ -375,6 +413,7 @@ class SarthiViewModel(
             it.copy(
                 route = AppRoute.PUBLIC_HOME,
                 voluntaryPasswordChangeOpen = false,
+                errorMessage = null,
             )
         }
         loadPublicHome()
@@ -1863,7 +1902,9 @@ class SarthiViewModel(
                 "admissions" -> previousSnapshot.copy(admissions = previousSnapshot.admissions.filterNot { it.id == id })
                 "classes" -> previousSnapshot.copy(classes = previousSnapshot.classes.filterNot { it.id == id })
                 "staff" -> previousSnapshot.copy(staff = previousSnapshot.staff.filterNot { it.id == id })
-                "inventory" -> previousSnapshot.copy(inventory = previousSnapshot.inventory.filterNot { it.id == id })
+                "inventory" -> previousSnapshot.copy(
+                    inventory = previousSnapshot.inventory.filterNot { it.id == id || it.sku == id },
+                )
                 "holidays" -> previousSnapshot.copy(holidays = previousSnapshot.holidays.filterNot { it.id == id })
                 "bills" -> previousSnapshot.copy(bills = previousSnapshot.bills.filterNot { it.id == id })
                 "notices" -> previousSnapshot.copy(notices = previousSnapshot.notices.filterNot { it.id == id })
@@ -1884,8 +1925,9 @@ class SarthiViewModel(
             try {
                 val token = maybeRefreshStaffToken(session).idToken
                 repo.deleteRecord(token, collection, id)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    if (current.staffSession?.userId != session.userId) current
+                    else current.copy(
                         statusMessage = "Deleted $label.",
                         errorMessage = null,
                     )
@@ -1893,9 +1935,10 @@ class SarthiViewModel(
                 onComplete?.invoke(true, null)
             } catch (e: Exception) {
                 val msg = e.message ?: "Failed to delete $label."
-                _uiState.update {
-                    it.copy(
-                        erpSnapshot = previousSnapshot ?: it.erpSnapshot,
+                _uiState.update { current ->
+                    if (current.staffSession?.userId != session.userId) current
+                    else current.copy(
+                        erpSnapshot = previousSnapshot ?: current.erpSnapshot,
                         errorMessage = msg,
                     )
                 }

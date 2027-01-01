@@ -1,8 +1,5 @@
 package com.successsarthi.app.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -39,10 +36,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Campaign
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MailOutline
@@ -156,19 +152,6 @@ fun PublicHomeScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val haptics = rememberSarthiHaptics()
-    var copiedContact by remember { mutableStateOf<String?>(null) }
-    val copyContact: (String, String) -> Unit = { kind, value ->
-        if (value.isNotBlank()) {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText(kind, value))
-            haptics.tap()
-            copiedContact = kind
-            scope.launch {
-                delay(1800)
-                if (copiedContact == kind) copiedContact = null
-            }
-        }
-    }
     LaunchedEffect(Unit) {
         vm?.ensureConnectivityObserver(context.applicationContext)
     }
@@ -358,6 +341,15 @@ fun PublicHomeScreen(
                             InlineNoticeBanner(
                                 message = state.errorMessage,
                                 isError = true,
+                                actionLabel = "Retry",
+                                onAction = {
+                                    onClearBanner()
+                                    vm?.loadPublicHome()
+                                    when {
+                                        state.staffSession != null -> vm?.refreshStaffWorkspace()
+                                        state.studentSession != null -> vm?.refreshStudentPortal()
+                                    }
+                                },
                             )
                         }
                     }
@@ -878,12 +870,9 @@ fun PublicHomeScreen(
                                             val campusPhone = branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone)
                                             val campusEmail = branding.schoolEmail?.ifBlank { null } ?: stringResource(R.string.school_contact_email)
                                             ContactLine(Icons.Outlined.LocationOn, campusAddress)
-                                            CopyableContactCard(
-                                                icon = Icons.Outlined.Phone,
-                                                label = "Tap to call",
-                                                value = campusPhone,
-                                                copied = false,
-                                                onCopy = {
+                                            ContactCallWhatsAppCard(
+                                                phone = campusPhone,
+                                                onCall = {
                                                     val digits = campusPhone.filter { it.isDigit() || it == '+' }
                                                     if (digits.isNotBlank()) {
                                                         haptics.tap()
@@ -892,13 +881,23 @@ fun PublicHomeScreen(
                                                         }
                                                     }
                                                 },
+                                                onWhatsApp = {
+                                                    val waDigits = normalizeWhatsAppDigits(campusPhone)
+                                                    if (waDigits.isNotBlank()) {
+                                                        haptics.tap()
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waDigits"))
+                                                            )
+                                                        }
+                                                    }
+                                                },
                                             )
-                                            CopyableContactCard(
+                                            ContactActionCard(
                                                 icon = Icons.Outlined.MailOutline,
-                                                label = "Tap to email",
+                                                label = "Email",
                                                 value = campusEmail,
-                                                copied = false,
-                                                onCopy = {
+                                                onClick = {
                                                     val cleanEmail = campusEmail.trim()
                                                     if (cleanEmail.contains("@")) {
                                                         haptics.tap()
@@ -1159,26 +1158,122 @@ private fun ContactLine(icon: androidx.compose.ui.graphics.vector.ImageVector, t
     }
 }
 
+private fun normalizeWhatsAppDigits(rawPhone: String): String {
+    val digitsOnly = rawPhone.filter { it.isDigit() }
+    if (digitsOnly.isEmpty()) return ""
+    return when {
+        digitsOnly.length == 10 -> "91$digitsOnly"
+        digitsOnly.length == 11 && digitsOnly.startsWith("0") -> "91${digitsOnly.drop(1)}"
+        else -> digitsOnly
+    }
+}
+
 @Composable
-private fun CopyableContactCard(
+private fun ContactCallWhatsAppCard(
+    phone: String,
+    onCall: () -> Unit,
+    onWhatsApp: () -> Unit,
+) {
+    val hasPhone = phone.any { it.isDigit() }
+    Surface(
+        color = SarthiColors.SurfaceSubtle,
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, SarthiColors.Border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = SarthiSpacing.md, end = SarthiSpacing.xs, top = SarthiSpacing.xs, bottom = SarthiSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.xs),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(enabled = hasPhone, onClick = onCall)
+                    .padding(vertical = SarthiSpacing.xs)
+                    .testTag("campus_contact_call"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Phone,
+                    contentDescription = "Call campus",
+                    tint = SarthiColors.Navy,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Call",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SarthiColors.InkSubtle,
+                    )
+                    Text(
+                        text = phone,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasPhone) {
+                Surface(
+                    color = SarthiColors.SuccessBg,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SarthiColors.SuccessText.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onWhatsApp)
+                        .testTag("campus_contact_whatsapp"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Chat,
+                            contentDescription = "Chat on WhatsApp",
+                            tint = SarthiColors.SuccessText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "WhatsApp",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = SarthiColors.SuccessText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactActionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     value: String,
-    copied: Boolean,
-    onCopy: () -> Unit,
+    onClick: () -> Unit,
 ) {
     Surface(
-        color = if (copied) SarthiColors.SuccessBg else SarthiColors.SurfaceSubtle,
+        color = SarthiColors.SurfaceSubtle,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(
-            1.dp,
-            if (copied) SarthiColors.SuccessText.copy(alpha = 0.35f) else SarthiColors.Border,
-        ),
+        border = BorderStroke(1.dp, SarthiColors.Border),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(MaterialTheme.shapes.small)
-            .clickable(onClick = onCopy),
+            .clickable(onClick = onClick)
+            .testTag("campus_contact_email"),
     ) {
         Row(
             modifier = Modifier
@@ -1188,16 +1283,16 @@ private fun CopyableContactCard(
             horizontalArrangement = Arrangement.spacedBy(SarthiSpacing.sm),
         ) {
             Icon(
-                imageVector = if (copied) Icons.Outlined.Check else icon,
-                contentDescription = if (copied) "$label copied" else label,
-                tint = if (copied) SarthiColors.SuccessText else SarthiColors.Navy,
+                imageVector = icon,
+                contentDescription = label,
+                tint = SarthiColors.Navy,
                 modifier = Modifier.size(18.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (copied) "$label copied" else label,
+                    text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (copied) SarthiColors.SuccessText else SarthiColors.InkSubtle,
+                    color = SarthiColors.InkSubtle,
                 )
                 Text(
                     text = value,
@@ -1207,12 +1302,6 @@ private fun CopyableContactCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                contentDescription = "Copy $label",
-                tint = if (copied) SarthiColors.SuccessText else SarthiColors.InkSubtle,
-                modifier = Modifier.size(16.dp),
-            )
         }
     }
 }
