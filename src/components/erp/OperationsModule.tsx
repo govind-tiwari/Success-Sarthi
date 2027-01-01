@@ -425,7 +425,7 @@ export const OperationsModule: React.FC<Props> = ({
       setMkSubmitting(true);
       setFeedback(null);
       try {
-        if (backendKind === 'supabase') {
+        if (backendKind !== 'local') {
           const headers = await getFirebaseAuthHeaders();
           const res = await fetch('/api/erp/marks/submit', {
             method: 'POST',

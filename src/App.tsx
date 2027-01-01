@@ -207,6 +207,8 @@ interface StudentAuthSession {
 export default function App({ initialPublicData = null }: AppProps = {}) {
   const envConfig = useMemo(() => getPublicEnvironment(), []);
   const adapter = useMemo(() => getBackendAdapter(), []);
+  // True for both Supabase UAT and AWS Amplify Gen 3 PostgreSQL production mode
+  const isServerApiBackend = adapter.kind === 'supabase' || Boolean(envConfig.usePostgresApi);
   const activeSchoolIdRef = useRef<string>(envConfig.schoolId);
 
   const [view, setView] = useState<'website' | 'portal' | 'student_portal'>('website');
@@ -419,7 +421,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       }
     };
 
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       import('./lib/db/sync')
         .then(({ syncUserProfileWithMeta }) =>
           syncUserProfileWithMeta(settings.schoolId, currentUser, isSignIn)
@@ -484,7 +486,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       const promise = (async () => {
         try {
           let snap: ErpSnapshot;
-          if (adapter.kind === 'supabase' && targetSchoolId !== envConfig.schoolId) {
+          if (isServerApiBackend && targetSchoolId !== envConfig.schoolId) {
             const headers = await getLazyFirebaseAuthHeaders();
             const res = await fetch(
               `/api/uat/erp?schoolId=${encodeURIComponent(targetSchoolId)}`,
@@ -557,7 +559,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const refreshPublicOverview = useCallback(async () => {
-    if (adapter.kind !== 'supabase') return;
+    if (!isServerApiBackend) return;
     try {
       const res = await fetch(
         `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`
@@ -607,7 +609,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   const hydrateTargetSchoolSettings = useCallback(
     async (targetSchoolId: string) => {
       if (!targetSchoolId || targetSchoolId === envConfig.schoolId) return;
-      if (adapter.kind !== 'supabase') return;
+      if (!isServerApiBackend) return;
       try {
         const headers = await getLazyFirebaseAuthHeaders();
         const res = await fetch(
@@ -655,7 +657,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           void hydrateSnapshot();
 
           const storedImpToken = readStoredImpersonationToken();
-          if (storedImpToken && adapter.kind === 'supabase') {
+          if (storedImpToken && isServerApiBackend) {
             void getLazyFirebaseAuthHeaders()
               .then((headers) =>
                 fetch('/api/super-admin/impersonate', { headers, cache: 'no-store' })
@@ -932,7 +934,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     setAuthError(null);
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       const res = await fetch('/api/auth/student/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1110,7 +1112,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     if (target.targetUserType === 'student') {
       setImpersonatedStudentMode(true);
       setShowStudentPasswordChange(false);
-      if (adapter.kind === 'supabase') {
+      if (isServerApiBackend) {
         const [, loaded] = await Promise.all([
           hydrateTargetSchoolSettings(target.schoolId),
           loadRemoteStudentPortalData(target.targetUserId, target.targetUserId),
@@ -1189,7 +1191,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
     flashStatus('Exited impersonation session');
 
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       void getLazyFirebaseAuthHeaders({ includeImpersonation: false })
         .then((headers) =>
           fetch('/api/super-admin/impersonate', {
@@ -1220,7 +1222,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const handleResetStudentPassword = async (stu: StudentRecord) => {
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       const headers = await getLazyFirebaseAuthHeaders();
       const res = await fetch('/api/admin/students/reset-password', {
         method: 'POST',
@@ -1346,7 +1348,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const handlePublishWebsite = async (config: WebsiteConfig, note?: string) => {
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       const headers = await getLazyFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'POST',
@@ -1410,7 +1412,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const handleRollbackWebsite = async (version: number) => {
-    if (adapter.kind === 'supabase') {
+    if (isServerApiBackend) {
       const headers = await getLazyFirebaseAuthHeaders();
       const res = await fetch('/api/uat/erp', {
         method: 'POST',
@@ -1684,7 +1686,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     setAdmissions((prev) => prev.map((a) => (a.id === adm.id ? updatedAdm : a)));
     persistOne('students', newStu, newStu.loginId);
     persistOne('admissions', updatedAdm, adm.applicantName);
-    if (adapter.kind !== 'supabase') {
+    if (!isServerApiBackend) {
       void ensureLocalStudentCredential(newStu.id, newStu.loginId);
     }
     addAudit('CONVERT_ADMISSION', 'admission', adm.id, `Created student ${newStu.loginId} (default password: password)`);
@@ -1965,7 +1967,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           onAddStudents={(recs) => {
             setStudents((prev) => [...recs, ...prev]);
             persistMany('students', recs, `${recs.length} student(s)`);
-            if (adapter.kind !== 'supabase') {
+            if (!isServerApiBackend) {
               for (const stu of recs) {
                 void ensureLocalStudentCredential(stu.id, stu.loginId);
               }

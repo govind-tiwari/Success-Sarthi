@@ -490,8 +490,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       return;
     }
 
-    // Backend source-of-truth path (Supabase UAT)
-    if (backendKind === 'supabase') {
+    // Backend source-of-truth path (Supabase UAT & AWS Amplify Gen 3 PostgreSQL)
+    if (backendKind !== 'local') {
       setIsProcessingTap(true);
       const reqStart = performance.now();
       try {
@@ -871,7 +871,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     if (queueSnapshot.length === 0 || isSyncing) return;
     setIsSyncing(true);
     try {
-      if (backendKind === 'supabase') {
+      if (backendKind !== 'local') {
         const headers = await getFirebaseAuthHeaders();
         const res = await fetch('/api/attendance/nfc/sync', {
           method: 'POST',
