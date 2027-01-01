@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import crypto from 'node:crypto';
+import { after, NextResponse } from 'next/server';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   isValidBillingPeriod,
@@ -142,12 +143,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'discountBps must be an integer between 0 and 10000.' }, { status: 400 });
   }
 
-  const bundleMonths = body.bundleMonths !== undefined ? Number(body.bundleMonths) : 0;
+  const bundleMonths =
+    body.bundleMonths !== undefined && body.bundleMonths !== null && body.bundleMonths !== ''
+      ? Number(body.bundleMonths)
+      : 0;
   if (!Number.isInteger(bundleMonths) || bundleMonths < 0) {
     return NextResponse.json({ error: 'bundleMonths must be a non-negative integer.' }, { status: 400 });
   }
 
-  const bundleTotalPaise = body.bundleTotalPaise !== undefined ? parseNonNegativeIntPaise(body.bundleTotalPaise) : 0;
+  const bundleTotalPaise =
+    body.bundleTotalPaise !== undefined && body.bundleTotalPaise !== null && body.bundleTotalPaise !== ''
+      ? parseNonNegativeIntPaise(body.bundleTotalPaise)
+      : 0;
   if (bundleTotalPaise === null) {
     return NextResponse.json({ error: 'bundleTotalPaise must be a non-negative integer.' }, { status: 400 });
   }
@@ -190,6 +197,7 @@ export async function POST(req: Request) {
   const isPublic = scope === 'student' ? false : Boolean(body.isPublic);
 
   const insertPayload = {
+    id: `ofr_${crypto.randomBytes(8).toString('hex')}`,
     school_id: schoolId,
     code,
     title,
@@ -227,15 +235,17 @@ export async function POST(req: Request) {
 
   const offer = mapFeeOffer(data as Record<string, unknown>);
   const user = authCheck.user;
-  await recordBillingAuditLog(supabase, {
-    schoolId,
-    actorId: user.internalUserId,
-    actorName: user.displayName || user.email || user.role,
-    actorRole: user.role,
-    action: 'offer.created',
-    entityType: 'fee_offer',
-    entityId: offer.id,
-    metadata: { code: offer.code, offerType: offer.offerType, scope: offer.scope, isPublic: offer.isPublic },
+  after(async () => {
+    await recordBillingAuditLog(supabase, {
+      schoolId,
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+      actorRole: user.role,
+      action: 'offer.created',
+      entityType: 'fee_offer',
+      entityId: offer.id,
+      metadata: { code: offer.code, offerType: offer.offerType, scope: offer.scope, isPublic: offer.isPublic },
+    });
   });
 
   return NextResponse.json({ offer }, { status: 201 });
@@ -274,13 +284,27 @@ export async function PATCH(req: Request) {
 
   const updates: Record<string, unknown> = {};
 
+  if (body.code !== undefined) {
+    const c = String(body.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!c || c.length > 40) {
+      return NextResponse.json({ error: 'Valid offer code (1-40 alphanumeric chars) is required.' }, { status: 400 });
+    }
+    updates.code = c;
+  }
+  if (body.offerType !== undefined) {
+    const ot = String(body.offerType || '') as FeeOfferType;
+    if (!VALID_OFFER_TYPES.has(ot)) {
+      return NextResponse.json({ error: 'offerType must be one of: fixed, percentage, bundle, advance.' }, { status: 400 });
+    }
+    updates.offer_type = ot;
+  }
   if (body.title !== undefined) {
     const t = String(body.title || '').trim();
     if (!t || t.length > 160) return NextResponse.json({ error: 'Invalid title.' }, { status: 400 });
     updates.title = t;
   }
   if (body.description !== undefined) {
-    updates.description = String(body.description || '').trim().slice(0, 600);
+    updates.description = String(body.description ?? '').trim().slice(0, 600);
   }
   if (body.isActive !== undefined) {
     updates.is_active = Boolean(body.isActive);
@@ -314,16 +338,24 @@ export async function PATCH(req: Request) {
     updates.discount_bps = bps;
   }
   if (body.bundleMonths !== undefined) {
-    const bm = Number(body.bundleMonths);
-    if (!Number.isInteger(bm) || bm < 0) {
-      return NextResponse.json({ error: 'bundleMonths must be a non-negative integer.' }, { status: 400 });
+    if (body.bundleMonths === null || body.bundleMonths === '') {
+      updates.bundle_months = 0;
+    } else {
+      const bm = Number(body.bundleMonths);
+      if (!Number.isInteger(bm) || bm < 0) {
+        return NextResponse.json({ error: 'bundleMonths must be a non-negative integer.' }, { status: 400 });
+      }
+      updates.bundle_months = bm;
     }
-    updates.bundle_months = bm;
   }
   if (body.bundleTotalPaise !== undefined) {
-    const bt = parseNonNegativeIntPaise(body.bundleTotalPaise);
-    if (bt === null) return NextResponse.json({ error: 'bundleTotalPaise must be a non-negative integer.' }, { status: 400 });
-    updates.bundle_total_paise = bt;
+    if (body.bundleTotalPaise === null || body.bundleTotalPaise === '') {
+      updates.bundle_total_paise = 0;
+    } else {
+      const bt = parseNonNegativeIntPaise(body.bundleTotalPaise);
+      if (bt === null) return NextResponse.json({ error: 'bundleTotalPaise must be a non-negative integer.' }, { status: 400 });
+      updates.bundle_total_paise = bt;
+    }
   }
   if (body.applicablePeriods !== undefined) {
     const ap = normalizeStringArray(body.applicablePeriods);
@@ -363,6 +395,12 @@ export async function PATCH(req: Request) {
     }
   }
 
+  const effectiveStartDate = String(updates.start_date ?? existing.start_date ?? '').trim();
+  const effectiveExpiryDate = String(updates.expiry_date ?? existing.expiry_date ?? '').trim();
+  if (effectiveStartDate && effectiveExpiryDate && effectiveExpiryDate < effectiveStartDate) {
+    return NextResponse.json({ error: 'expiryDate must be on or after startDate.' }, { status: 400 });
+  }
+
   if (Object.keys(updates).length === 0) {
     return NextResponse.json({ offer: mapFeeOffer(existing as Record<string, unknown>) });
   }
@@ -376,21 +414,92 @@ export async function PATCH(req: Request) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message || 'Failed to update offer.' }, { status: 500 });
+    const status = error.code === '23505' ? 409 : 500;
+    return NextResponse.json(
+      { error: error.code === '23505' ? `Offer code "${updates.code}" already exists.` : (error.message || 'Failed to update offer.') },
+      { status }
+    );
   }
 
   const offer = mapFeeOffer(data as Record<string, unknown>);
   const user = authCheck.user;
-  await recordBillingAuditLog(supabase, {
-    schoolId,
-    actorId: user.internalUserId,
-    actorName: user.displayName || user.email || user.role,
-    actorRole: user.role,
-    action: 'offer.updated',
-    entityType: 'fee_offer',
-    entityId: offer.id,
-    metadata: { updatedKeys: Object.keys(updates) },
+  after(async () => {
+    await recordBillingAuditLog(supabase, {
+      schoolId,
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+      actorRole: user.role,
+      action: 'offer.updated',
+      entityType: 'fee_offer',
+      entityId: offer.id,
+      metadata: { updatedKeys: Object.keys(updates) },
+    });
   });
 
   return NextResponse.json({ offer });
+}
+
+export async function DELETE(req: Request) {
+  const { supabase, errorResponse } = getServerSupabaseForUat();
+  if (errorResponse || !supabase) return errorResponse!;
+
+  const url = new URL(req.url);
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  const schoolId = getAuthorizedSchoolId(
+    url.searchParams.get('schoolId') ?? (typeof body?.schoolId === 'string' ? body.schoolId : undefined)
+  );
+  const authCheck = await requireFeeAdmin(supabase, req, schoolId);
+  if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+
+  const offerId = String(url.searchParams.get('id') || body?.id || '').trim();
+  if (!offerId) {
+    return NextResponse.json({ error: 'Offer id is required.' }, { status: 400 });
+  }
+
+  const effectiveSchoolId = authCheck.user.impersonation?.schoolId || schoolId;
+  const { data: existing, error: fetchError } = await supabase
+    .from('fee_offers')
+    .select('id, code')
+    .eq('school_id', effectiveSchoolId)
+    .eq('id', offerId)
+    .maybeSingle();
+
+  if (fetchError || !existing) {
+    return NextResponse.json({ error: 'Offer not found.' }, { status: 404 });
+  }
+
+  const { error: deleteError } = await supabase
+    .from('fee_offers')
+    .delete()
+    .eq('school_id', effectiveSchoolId)
+    .eq('id', offerId);
+
+  if (deleteError) {
+    const status = deleteError.code === '23503' ? 409 : 500;
+    return NextResponse.json(
+      {
+        error:
+          deleteError.code === '23503'
+            ? 'This offer has already been redeemed and cannot be deleted. Deactivate it instead.'
+            : deleteError.message || 'Failed to delete offer.',
+      },
+      { status }
+    );
+  }
+
+  const user = authCheck.user;
+  after(async () => {
+    await recordBillingAuditLog(supabase, {
+      schoolId: effectiveSchoolId,
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+      actorRole: user.role,
+      action: 'offer.deleted',
+      entityType: 'fee_offer',
+      entityId: offerId,
+      metadata: { code: existing.code },
+    });
+  });
+
+  return NextResponse.json({ ok: true, id: offerId });
 }

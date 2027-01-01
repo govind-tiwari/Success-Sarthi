@@ -1,5 +1,6 @@
 package com.successsarthi.app.data.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -104,14 +105,17 @@ fun formatBpsPercent(bps: Int): String {
 data class BillingSettingsDto(
     val schoolId: String = "success-sarthi",
     val upiId: String = "",
+    @SerialName("upiPayeeName")
     val payeeName: String = "",
     val qrStorageKey: String = "",
+    @SerialName("qrCodeUrl")
     val qrImageUrl: String = "",
     val dueDayOfMonth: Int = 10,
     val graceDays: Int = 5,
     val lateFeePaise: Long = 0L,
     val receiptPrefix: String = "RCP",
     val receiptNextSeq: Int = 1,
+    @SerialName("autoGenerateMonthly")
     val autoMonthlyBillingEnabled: Boolean = true,
     val paymentInstructions: String = "",
     val updatedAt: String? = null,
@@ -136,6 +140,7 @@ data class StudentFeeEnrollmentDto(
 data class FeeOfferDto(
     val id: String = "",
     val schoolId: String = "success-sarthi",
+    val code: String = "",
     val title: String = "",
     val description: String = "",
     val offerType: String = "fixed", // fixed | percentage | bundle | advance
@@ -346,6 +351,7 @@ data class GenerateMonthlyBillingResponse(
     val dryRun: Boolean = false,
     val createdCount: Int = 0,
     val skippedCount: Int = 0,
+    @SerialName("totalPaise")
     val totalAmountPaise: Long = 0L,
     val message: String? = null,
     val details: JsonElement? = null,

@@ -1,6 +1,10 @@
 package com.successsarthi.app
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.successsarthi.app.attendance.AttendanceProcessor
 import com.successsarthi.app.attendance.AttendanceVoiceAnnouncer
 import com.successsarthi.app.config.AppEnvironment
@@ -38,7 +42,7 @@ class AppContainer(application: Application) {
     val voiceAnnouncer: AttendanceVoiceAnnouncer = AttendanceVoiceAnnouncer(application.applicationContext)
 }
 
-class SarthiApplication : Application() {
+class SarthiApplication : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
 
@@ -47,5 +51,23 @@ class SarthiApplication : Application() {
         container = AppContainer(this)
         SarthiNotificationHelper.createNotificationChannels(this)
         SarthiNotificationHelper.ensureFirebaseInitialized(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient(container.apiClient.httpClient)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
     }
 }

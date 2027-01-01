@@ -19,6 +19,7 @@ interface Props {
   inventory: InventoryItem[];
   bills: FeeBill[];
   sectionsEnabled?: boolean;
+  currentUserRole?: string;
   onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
   onMarkBillPaid: (billId: string) => void;
   onReturnBill: (billId: string, reason: string) => void;
@@ -33,6 +34,7 @@ export const BillingCounterModule: React.FC<Props> = ({
   inventory,
   bills,
   sectionsEnabled = true,
+  currentUserRole,
   onCreateBill,
   onMarkBillPaid,
   onReturnBill,
@@ -273,6 +275,7 @@ export const BillingCounterModule: React.FC<Props> = ({
           students={students}
           classes={classes}
           sectionsEnabled={sectionsEnabled}
+          currentUserRole={currentUserRole}
           activeTab={activeSubTab}
           onPendingCountChange={setPendingVerificationsCount}
           onAddAudit={onAddAudit}

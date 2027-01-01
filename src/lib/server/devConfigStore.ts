@@ -1011,6 +1011,8 @@ export async function testIntegrationConnection(
           region: 'auto',
           endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
           credentials: { accessKeyId, secretAccessKey },
+          requestChecksumCalculation: 'WHEN_REQUIRED',
+          responseChecksumValidation: 'WHEN_REQUIRED',
         });
         await client.send(new HeadBucketCommand({ Bucket: bucketName }), {
           abortSignal: AbortSignal.timeout(8_000),

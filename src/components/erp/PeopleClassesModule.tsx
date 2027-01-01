@@ -511,7 +511,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         cardCode: resolvedCard,
         cardUid: normalizedUid || undefined,
         cardStatus: normalizedUid || stuCard.trim() ? stuCardStatus : 'unassigned',
-        photoUrl: stuPhotoUrl || undefined,
+        photoUrl: stuPhotoUrl && !stuPhotoUrl.startsWith('blob:') ? stuPhotoUrl : undefined,
         photoR2Key: stuPhotoR2Key || undefined,
         guardianName: stuGuardian.trim(),
         guardianPhone: stuPhone.trim() || '+91 98000 00000',
@@ -858,7 +858,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       assignedSubjects: stSubjects,
       modules: stModules,
       leaveRequests: existing?.leaveRequests || [],
-      photoUrl: stPhotoUrl.trim() || undefined,
+      photoUrl: stPhotoUrl.trim() && !stPhotoUrl.trim().startsWith('blob:') ? stPhotoUrl.trim() : undefined,
       photoR2Key: stPhotoR2Key.trim() || undefined,
     };
     if (editingStaffId) {
@@ -2249,6 +2249,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     enrollmentType: normalizeEnrollmentType(editingStudent.enrollmentType),
                     dateOfBirth: editingStudent.dateOfBirth?.trim() || undefined,
                     address: editingStudent.address?.trim() || undefined,
+                    photoUrl:
+                      editingStudent.photoUrl && !editingStudent.photoUrl.startsWith('blob:')
+                        ? editingStudent.photoUrl
+                        : undefined,
+                    photoR2Key: editingStudent.photoR2Key?.trim() || undefined,
                     cardUid: normalizeNfcUid(editingStudent.cardUid) || undefined,
                     cardCode: editingStudent.cardCode?.trim().toUpperCase() || editingStudent.cardCode,
                   };
@@ -2810,9 +2815,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         >
                           <td className="px-4 py-2.5">
                             <div className="flex items-center gap-2.5">
-                              {st.photoUrl ? (
+                              {st.photoUrl || st.photoR2Key ? (
                                 <SafeImage
-                                  src={st.photoUrl}
+                                  src={st.photoUrl && !st.photoUrl.startsWith('blob:') ? st.photoUrl : undefined}
+                                  r2Key={st.photoR2Key}
                                   alt={`${st.name} photo`}
                                   className="h-10 w-8 shrink-0 rounded border border-slate-200 object-cover"
                                 />

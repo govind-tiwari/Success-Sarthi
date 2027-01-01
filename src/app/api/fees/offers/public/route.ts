@@ -10,24 +10,28 @@ export async function GET(req: Request) {
   const schoolId = getAuthorizedSchoolId(url.searchParams.get('schoolId'));
   const today = todayDateIso();
 
-  const settings = await getBillingSettings(supabase, schoolId);
+  // STRICTLY public, active, non-expired, global or class-scoped offers only.
+  // NEVER return scope === 'student' or target_student_ids!
+  const [settings, offersRes] = await Promise.all([
+    getBillingSettings(supabase, schoolId),
+    supabase
+      .from('fee_offers')
+      .select(
+        'id, school_id, code, title, description, offer_type, scope, is_public, target_class_names, discount_paise, discount_bps, bundle_months, bundle_total_paise, applicable_periods, min_months, start_date, expiry_date, max_redemptions, redemptions_count, is_active, created_at, updated_at'
+      )
+      .eq('school_id', schoolId)
+      .eq('is_active', true)
+      .eq('is_public', true)
+      .in('scope', ['global', 'class'])
+      .gte('expiry_date', today)
+      .order('expiry_date', { ascending: true }),
+  ]);
+
   if (!settings.publicOfferBannerEnabled) {
     return NextResponse.json({ offers: [], bannerEnabled: false });
   }
 
-  // STRICTLY public, active, non-expired, global or class-scoped offers only.
-  // NEVER return scope === 'student' or target_student_ids!
-  const { data, error } = await supabase
-    .from('fee_offers')
-    .select(
-      'id, school_id, code, title, description, offer_type, scope, is_public, target_class_names, discount_paise, discount_bps, bundle_months, bundle_total_paise, applicable_periods, min_months, start_date, expiry_date, max_redemptions, redemptions_count, is_active, created_at, updated_at'
-    )
-    .eq('school_id', schoolId)
-    .eq('is_active', true)
-    .eq('is_public', true)
-    .in('scope', ['global', 'class'])
-    .gte('expiry_date', today)
-    .order('expiry_date', { ascending: true });
+  const { data, error } = offersRes;
 
   if (error) {
     return NextResponse.json(

@@ -359,8 +359,6 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     if (typeof window === 'undefined') return;
     const mod = new URLSearchParams(window.location.search).get('module');
     if (mod) navigateFromNotification(mod);
-    // Silent background warmup to eliminate cold-start delay on first user action
-    fetch('/api/health?probe=db', { cache: 'no-store' }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1476,6 +1474,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               inventory={props.inventory}
               bills={props.bills}
               sectionsEnabled={areSectionsEnabled(props.settings)}
+              currentUserRole={effectiveRole}
               onCreateBill={props.onCreateBill}
               onMarkBillPaid={props.onMarkBillPaid}
               onReturnBill={props.onReturnBill}

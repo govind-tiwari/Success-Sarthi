@@ -29,6 +29,8 @@ export function getR2StorageClient(): {
       region: 'auto',
       endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
       credentials: { accessKeyId, secretAccessKey },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
     cachedR2ClientKey = clientKey;
   }
@@ -49,7 +51,11 @@ export function getAwsS3StorageClient(): {
 
   const region = process.env.AWS_REGION || 'ap-south-1';
   if (!cachedS3Client || cachedS3Region !== region) {
-    cachedS3Client = new S3Client({ region });
+    cachedS3Client = new S3Client({
+      region,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
     cachedS3Region = region;
   }
 

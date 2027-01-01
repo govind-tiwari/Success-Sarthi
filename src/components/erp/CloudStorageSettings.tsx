@@ -355,7 +355,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
               </div>
             </div>
             <UnifiedFileUploader
-              folder="banners"
+              folder="logo"
               schoolId={settings.schoolId}
               cropPreset="logo"
               allowCamera

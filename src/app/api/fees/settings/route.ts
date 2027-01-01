@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { getAuthorizedSchoolId, getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
 import {
   getBillingSettings,
@@ -32,7 +32,7 @@ export async function GET(req: Request) {
         bankAccountNumber: settings.bankAccountNumber,
         bankIfsc: settings.bankIfsc,
         bankName: settings.bankName,
-        qrCodeUrl: settings.qrCodeUrl,
+        qrCodeUrl: /^blob:/i.test(settings.qrCodeUrl) ? '' : settings.qrCodeUrl,
         paymentInstructions: settings.paymentInstructions,
         publicOfferBannerEnabled: settings.publicOfferBannerEnabled,
       },
@@ -45,7 +45,9 @@ export async function GET(req: Request) {
 
   const schoolId = authCheck.user.impersonation?.schoolId || requestedSchool;
   const settings = await getBillingSettings(supabase, schoolId);
-  return NextResponse.json({ settings });
+  return NextResponse.json({
+    settings: /^blob:/i.test(settings.qrCodeUrl) ? { ...settings, qrCodeUrl: '' } : settings,
+  });
 }
 
 export async function PUT(req: Request) {
@@ -128,7 +130,14 @@ export async function PUT(req: Request) {
 
   for (const [camel, snake, maxLen] of textFields) {
     if (body[camel] !== undefined) {
-      updates[snake] = String(body[camel] ?? '').trim().slice(0, maxLen);
+      const value = String(body[camel] ?? '').trim().slice(0, maxLen);
+      if (camel === 'qrCodeUrl' && /^blob:/i.test(value)) {
+        return NextResponse.json(
+          { error: 'Temporary blob: URLs cannot be saved as QR code URL. Please upload the QR image first.' },
+          { status: 400 }
+        );
+      }
+      updates[snake] = value;
     }
   }
 
@@ -146,15 +155,17 @@ export async function PUT(req: Request) {
   }
 
   const user = authCheck.user;
-  await recordBillingAuditLog(supabase, {
-    schoolId,
-    actorId: user.internalUserId,
-    actorName: user.displayName || user.email || user.role,
-    actorRole: user.role,
-    action: 'billing.settings_updated',
-    entityType: 'billing_settings',
-    entityId: schoolId,
-    metadata: { updatedKeys: Object.keys(updates).filter((k) => k !== 'school_id') },
+  after(async () => {
+    await recordBillingAuditLog(supabase, {
+      schoolId,
+      actorId: user.internalUserId,
+      actorName: user.displayName || user.email || user.role,
+      actorRole: user.role,
+      action: 'billing.settings_updated',
+      entityType: 'billing_settings',
+      entityId: schoolId,
+      metadata: { updatedKeys: Object.keys(updates).filter((k) => k !== 'school_id') },
+    });
   });
 
   return NextResponse.json({

@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   Globe,
+  History,
   Loader2,
   Lock,
   Plus,
@@ -22,11 +23,13 @@ import {
   ShieldAlert,
   Sparkles,
   Tag,
+  Trash2,
   Users,
   X,
   XCircle,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
+import { isOwnerRole, isSuperAdminRole } from '../../lib/auth/permissions';
 import {
   formatPaiseInr,
   paiseToRupees,
@@ -34,10 +37,12 @@ import {
 } from '../../lib/fees/engine';
 import { formatClassLabel } from '../../lib/erpHelpers';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
+import { SafeImage } from '../SafeImage';
 import { ModalDialog } from '../ui/ModalDialog';
 import { SlidingTabPill } from '../ui/motion';
 import { UnifiedFileUploader, type UploadedAsset, type UploadFolder } from '../ui/UnifiedFileUploader';
 import type {
+  BillingAuditLog,
   BillingSettings,
   FeeInvoice,
   FeeLedgerEntry,
@@ -333,9 +338,12 @@ interface StudentOverviewResponse {
   summary?: StudentFinancialSummary;
   invoices?: FeeInvoice[];
   submissions?: Record<string, unknown>[];
+  ledgerEntries?: FeeLedgerEntry[];
   ledger?: FeeLedgerEntry[];
   receipts?: FeeReceipt[];
+  activeOffers?: FeeOffer[];
   offers?: FeeOffer[];
+  auditLogs?: BillingAuditLog[];
 }
 
 type HistoryFilter = 'all' | 'paid' | 'unpaid' | 'pending_verification' | 'rejected' | 'partial' | 'advance';
@@ -409,9 +417,10 @@ const StudentBillingOverviewTab: React.FC<{
     [data?.submissions]
   );
   const invoices = data?.invoices || [];
-  const ledger = data?.ledger || [];
+  const ledger = data?.ledgerEntries || data?.ledger || [];
   const receipts = data?.receipts || [];
-  const offers = data?.offers || [];
+  const offers = data?.activeOffers || data?.offers || [];
+  const auditLogs = data?.auditLogs || [];
   const summary: StudentFinancialSummary = data?.summary || {
     totalGeneratedPaise: 0,
     totalVerifiedPaise: 0,
@@ -857,6 +866,66 @@ const StudentBillingOverviewTab: React.FC<{
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Billing Audit Logs */}
+          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+              <div className="flex items-center gap-1.5">
+                <History className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+                <h4 className="text-sm font-semibold text-[#0F2942]">
+                  Billing Audit Logs ({auditLogs.length})
+                </h4>
+              </div>
+              <span className="text-[11px] text-slate-500">Immutable activity trail</span>
+            </div>
+            {auditLogs.length === 0 ? (
+              <p className="px-4 py-6 text-center text-xs text-slate-500">
+                No billing audit entries recorded for this student yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[600px] text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2 font-medium">Timestamp</th>
+                      <th className="px-4 py-2 font-medium">Action</th>
+                      <th className="px-4 py-2 font-medium">Actor</th>
+                      <th className="px-4 py-2 font-medium">Entity</th>
+                      <th className="px-4 py-2 font-medium">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {auditLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          {formatDateTime(log.createdAt)}
+                        </td>
+                        <td className="px-4 py-2 font-mono text-[11px] font-medium text-[#0F2942]">
+                          {log.action}
+                        </td>
+                        <td className="px-4 py-2 text-slate-700">
+                          {log.actorName || 'System'}{' '}
+                          <span className="text-[10px] text-slate-500">({log.actorRole})</span>
+                        </td>
+                        <td className="px-4 py-2 font-mono text-[11px] text-slate-600">
+                          {log.entityType}:{log.entityId}
+                        </td>
+                        <td className="px-4 py-2 text-[11px] text-slate-600">
+                          {log.reason ||
+                            (log.metadata && Object.keys(log.metadata).length > 0
+                              ? Object.entries(log.metadata)
+                                  .slice(0, 3)
+                                  .map(([k, v]) => `${k}: ${String(v)}`)
+                                  .join(' · ')
+                              : '—')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </>
       )}
@@ -1603,16 +1672,21 @@ const OffersAndBundlesTab: React.FC<{
   schoolId: string;
   students: StudentRecord[];
   classes: SchoolClass[];
+  currentUserRole?: string;
   onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
-}> = ({ schoolId, students, classes, onAddAudit }) => {
+}> = ({ schoolId, students, classes, currentUserRole, onAddAudit }) => {
+  const canManageOffers = isSuperAdminRole(currentUserRole) || isOwnerRole(currentUserRole);
   const [offers, setOffers] = useState<FeeOffer[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+  const [modalFeedback, setModalFeedback] = useState<FeedbackBanner | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<OfferFormState>(emptyOfferForm());
   const [studentSearch, setStudentSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDeleteOfferId, setConfirmDeleteOfferId] = useState<string | null>(null);
+  const [deletingOfferId, setDeletingOfferId] = useState<string | null>(null);
 
   const classOptions = useMemo(() => {
     const names = new Set<string>();
@@ -1657,22 +1731,27 @@ const OffersAndBundlesTab: React.FC<{
   }, [loadOffers]);
 
   const openCreate = () => {
+    if (!canManageOffers) return;
     setForm(emptyOfferForm());
     setStudentSearch('');
+    setModalFeedback(null);
     setModalOpen(true);
   };
 
   const openEdit = (offer: FeeOffer) => {
+    if (!canManageOffers) return;
     setForm(offerToForm(offer));
     setStudentSearch('');
+    setModalFeedback(null);
     setModalOpen(true);
   };
 
   const handleSaveOffer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.code.trim() || !form.title.trim() || saving) return;
+    if (!canManageOffers || !form.code.trim() || !form.title.trim() || saving) return;
     setSaving(true);
     setFeedback(null);
+    setModalFeedback(null);
     try {
       const discountPaise =
         form.offerType === 'fixed' || form.offerType === 'advance'
@@ -1702,7 +1781,7 @@ const OffersAndBundlesTab: React.FC<{
         schoolId,
         code: form.code.trim().toUpperCase(),
         title: form.title.trim(),
-        description: form.description.trim() || undefined,
+        description: form.description.trim(),
         offerType: form.offerType,
         scope: form.scope,
         isPublic: form.scope === 'student' ? false : form.isPublic,
@@ -1735,10 +1814,11 @@ const OffersAndBundlesTab: React.FC<{
         tone: 'ok',
         text: `Offer ${payload.code} ${form.id ? 'updated' : 'created'}.`,
       });
+      setModalFeedback(null);
       setModalOpen(false);
       await loadOffers();
     } catch (err) {
-      setFeedback({
+      setModalFeedback({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Unable to save offer.',
       });
@@ -1748,6 +1828,7 @@ const OffersAndBundlesTab: React.FC<{
   };
 
   const handleToggleActive = async (offer: FeeOffer) => {
+    if (!canManageOffers) return;
     setFeedback(null);
     try {
       await feeApiFetch('/api/fees/offers', {
@@ -1775,6 +1856,40 @@ const OffersAndBundlesTab: React.FC<{
     }
   };
 
+  const handleDeleteOffer = async (offer: FeeOffer) => {
+    if (!canManageOffers || deletingOfferId) return;
+    setDeletingOfferId(offer.id);
+    setFeedback(null);
+    try {
+      await feeApiFetch(
+        `/api/fees/offers?id=${encodeURIComponent(offer.id)}&schoolId=${encodeURIComponent(schoolId)}`,
+        {
+          method: 'DELETE',
+          body: JSON.stringify({ id: offer.id, schoolId }),
+        }
+      );
+      setOffers((prev) => prev.filter((o) => o.id !== offer.id));
+      setConfirmDeleteOfferId(null);
+      onAddAudit?.(
+        'DELETE_FEE_OFFER',
+        'fee_offer',
+        offer.code,
+        `Deleted ${offer.offerType} offer (${offer.scope})`
+      );
+      setFeedback({
+        tone: 'ok',
+        text: `Offer ${offer.code} deleted.`,
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete offer.',
+      });
+    } finally {
+      setDeletingOfferId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
@@ -1794,16 +1909,30 @@ const OffersAndBundlesTab: React.FC<{
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Refresh
           </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            Create Offer
-          </button>
+          {canManageOffers && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Create Offer
+            </button>
+          )}
         </div>
       </div>
+
+      {!canManageOffers && (
+        <div
+          role="note"
+          className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+        >
+          <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+          <span>
+            Read-only view: only a <strong>School Owner</strong> or <strong>Super Admin</strong> can create, edit, toggle, or delete offers.
+          </span>
+        </div>
+      )}
 
       <FeedbackAlert feedback={feedback} onDismiss={() => setFeedback(null)} />
 
@@ -1837,17 +1966,29 @@ const OffersAndBundlesTab: React.FC<{
                   </div>
                   {offer.description && <p className="text-xs text-slate-600">{offer.description}</p>}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleActive(offer)}
-                  className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
-                    offer.isActive
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-300 bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {offer.isActive ? 'Active' : 'Inactive'}
-                </button>
+                {canManageOffers ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleActive(offer)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                      offer.isActive
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-300 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {offer.isActive ? 'Active' : 'Inactive'}
+                  </button>
+                ) : (
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                      offer.isActive
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                        : 'border-slate-300 bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {offer.isActive ? 'Active' : 'Inactive'}
+                  </span>
+                )}
               </div>
 
               <div className="rounded-md bg-slate-50 border border-slate-100 px-3 py-2 text-xs font-medium text-[#0F2942]">
@@ -1900,14 +2041,46 @@ const OffersAndBundlesTab: React.FC<{
                   Used: <strong className="font-mono text-slate-700">{offer.redemptionsCount}</strong>
                   {offer.maxRedemptions !== null && ` / ${offer.maxRedemptions}`}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => openEdit(offer)}
-                  className="inline-flex items-center gap-1 font-medium text-[#0F2942] hover:underline cursor-pointer"
-                >
-                  <Edit3 className="h-3 w-3" aria-hidden="true" />
-                  Edit
-                </button>
+                {canManageOffers && (
+                  <div className="inline-flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(offer)}
+                      className="inline-flex items-center gap-1 font-medium text-[#0F2942] hover:underline cursor-pointer"
+                    >
+                      <Edit3 className="h-3 w-3" aria-hidden="true" />
+                      Edit
+                    </button>
+                    {confirmDeleteOfferId === offer.id ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={deletingOfferId === offer.id}
+                          onClick={() => void handleDeleteOffer(offer)}
+                          className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-rose-800 disabled:opacity-50 cursor-pointer"
+                        >
+                          {deletingOfferId === offer.id ? 'Deleting…' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteOfferId(null)}
+                          className="text-[10px] text-slate-500 hover:underline cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteOfferId(offer.id)}
+                        className="inline-flex items-center gap-1 font-medium text-rose-700 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ))}
@@ -1917,12 +2090,16 @@ const OffersAndBundlesTab: React.FC<{
       {/* Create / Edit Offer Modal */}
       <ModalDialog
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          setModalFeedback(null);
+          setModalOpen(false);
+        }}
         title={form.id ? 'Edit Offer / Bundle' : 'Create Offer / Bundle'}
         showCloseButton
         maxWidthClass="max-w-xl"
       >
         <form onSubmit={(e) => void handleSaveOffer(e)} className="space-y-4 text-xs">
+          <FeedbackAlert feedback={modalFeedback} onDismiss={() => setModalFeedback(null)} />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label htmlFor="offer-code" className="block font-medium text-slate-700">Offer Code *</label>
@@ -2193,6 +2370,19 @@ const OffersAndBundlesTab: React.FC<{
             </div>
           </div>
 
+          <div>
+            <label htmlFor="offer-applicable-periods" className="block font-medium text-slate-700">
+              Applicable Billing Periods (Optional)
+            </label>
+            <input
+              id="offer-applicable-periods"
+              value={form.applicablePeriodsText}
+              onChange={(e) => setForm({ ...form, applicablePeriodsText: e.target.value })}
+              placeholder="e.g. 2026-04, 2026-05, 2026-06 (leave blank for all months)"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+            />
+          </div>
+
           <div className="flex flex-wrap items-center gap-4 pt-1">
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
@@ -2250,6 +2440,8 @@ const QrAndBillingSettingsTab: React.FC<{
 }> = ({ schoolId, onAddAudit }) => {
   const [settings, setSettings] = useState<BillingSettings | null>(null);
   const [lateFeeRupees, setLateFeeRupees] = useState('0');
+  const [qrPreviewUrl, setQrPreviewUrl] = useState<string | null>(null);
+  const [resolvedQrUrl, setResolvedQrUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -2296,15 +2488,49 @@ const QrAndBillingSettingsTab: React.FC<{
     void loadSettings();
   }, [loadSettings]);
 
+  // Resolve persisted QR R2 key to presigned download URL (never pass blob: URLs)
+  useEffect(() => {
+    let active = true;
+    const raw = (settings?.qrCodeUrl || '').trim();
+    if (!raw || raw.startsWith('blob:')) {
+      setResolvedQrUrl(null);
+      return;
+    }
+    if (
+      raw.startsWith('http://') ||
+      raw.startsWith('https://') ||
+      raw.startsWith('data:') ||
+      raw.startsWith('/')
+    ) {
+      setResolvedQrUrl(raw);
+      return;
+    }
+    void getPresignedDownloadUrl(raw)
+      .then((res) => {
+        if (active) setResolvedQrUrl(res.downloadUrl);
+      })
+      .catch(() => {
+        if (active) setResolvedQrUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [settings?.qrCodeUrl]);
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settings || saving) return;
     setSaving(true);
     setFeedback(null);
     try {
+      const sanitizedQrCodeUrl =
+        settings.qrCodeUrl && !settings.qrCodeUrl.startsWith('blob:')
+          ? settings.qrCodeUrl.trim()
+          : '';
       const payload: BillingSettings = {
         ...settings,
         schoolId,
+        qrCodeUrl: sanitizedQrCodeUrl,
         dueDayOfMonth: Math.min(28, Math.max(1, Math.trunc(Number(settings.dueDayOfMonth) || 10))),
         lateFeePaise: rupeesToPaise(Math.max(0, Number(lateFeeRupees) || 0)),
         updatedAt: new Date().toISOString(),
@@ -2373,15 +2599,28 @@ const QrAndBillingSettingsTab: React.FC<{
     }
   };
 
-  const qrAssetValue: UploadedAsset | null = settings?.qrCodeUrl
-    ? {
-        key: 'payment-qr-current',
-        url: settings.qrCodeUrl,
-        name: 'School Payment QR',
-        contentType: 'image/png',
-        size: 1,
-      }
-    : null;
+  const qrSafeDisplayUrl =
+    qrPreviewUrl && !qrPreviewUrl.startsWith('blob:')
+      ? qrPreviewUrl
+      : resolvedQrUrl || '';
+  const qrAssetValue: UploadedAsset | null =
+    qrPreviewUrl || resolvedQrUrl || (settings?.qrCodeUrl && !settings.qrCodeUrl.startsWith('blob:'))
+      ? {
+          key:
+            settings?.qrCodeUrl &&
+            !settings.qrCodeUrl.startsWith('http://') &&
+            !settings.qrCodeUrl.startsWith('https://') &&
+            !settings.qrCodeUrl.startsWith('data:') &&
+            !settings.qrCodeUrl.startsWith('/') &&
+            !settings.qrCodeUrl.startsWith('blob:')
+              ? settings.qrCodeUrl
+              : 'payment-qr-current',
+          url: qrSafeDisplayUrl || qrPreviewUrl || settings?.qrCodeUrl || '',
+          name: 'School Payment QR',
+          contentType: 'image/png',
+          size: 1,
+        }
+      : null;
 
   return (
     <div className="space-y-5">
@@ -2525,23 +2764,34 @@ const QrAndBillingSettingsTab: React.FC<{
               value={qrAssetValue}
               onUploaded={(asset) => {
                 const single = Array.isArray(asset) ? asset[0] : asset;
-                if (single?.url) {
-                  setSettings((prev) => (prev ? { ...prev, qrCodeUrl: single.url } : prev));
+                if (!single) return;
+                const hasRealUrl = Boolean(single.url && !single.url.startsWith('blob:'));
+                const hasRealKey = Boolean(single.key && !single.key.startsWith('local-'));
+                const persistedValue = hasRealUrl ? single.url : hasRealKey ? single.key : '';
+                setQrPreviewUrl(single.url || null);
+                setSettings((prev) => (prev ? { ...prev, qrCodeUrl: persistedValue } : prev));
+                if (persistedValue) {
                   setFeedback({
                     tone: 'info',
                     text: 'QR image uploaded. Click "Save QR & Billing Settings" to publish it.',
                   });
+                } else {
+                  setFeedback({
+                    tone: 'err',
+                    text: 'QR image could not be stored in R2. Please verify cloud storage configuration and retry.',
+                  });
                 }
               }}
               onRemove={() => {
+                setQrPreviewUrl(null);
+                setResolvedQrUrl(null);
                 setSettings((prev) => (prev ? { ...prev, qrCodeUrl: '' } : prev));
               }}
             />
-            {settings.qrCodeUrl && (
+            {qrSafeDisplayUrl && (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-center">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={settings.qrCodeUrl}
+                <SafeImage
+                  src={qrSafeDisplayUrl}
                   alt="Configured school payment QR code"
                   className="mx-auto max-h-48 w-auto rounded border border-white bg-white p-1 object-contain"
                 />
@@ -2618,6 +2868,7 @@ export interface FeeManagementSubTabsProps {
   students: StudentRecord[];
   classes: SchoolClass[];
   sectionsEnabled?: boolean;
+  currentUserRole?: string;
   activeTab: FeeSubTabKey;
   onPendingCountChange?: (count: number) => void;
   onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
@@ -2628,6 +2879,7 @@ export const FeeManagementSubTabs: React.FC<FeeManagementSubTabsProps> = ({
   students,
   classes,
   sectionsEnabled = true,
+  currentUserRole,
   activeTab,
   onPendingCountChange,
   onAddAudit,
@@ -2658,6 +2910,7 @@ export const FeeManagementSubTabs: React.FC<FeeManagementSubTabsProps> = ({
         schoolId={schoolId}
         students={students}
         classes={classes}
+        currentUserRole={currentUserRole}
         onAddAudit={onAddAudit}
       />
     );

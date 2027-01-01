@@ -13,11 +13,13 @@ import {
 } from 'lucide-react';
 import { ImageCropDialog, type CropPreset } from './ImageCropDialog';
 import { SchoolLogoLoader } from './SchoolLogoLoader';
+import { SafeImage } from '../SafeImage';
 
 export type UploadFolder =
   | 'banners'
   | 'gallery'
   | 'catalog'
+  | 'logo'
   | 'admissions'
   | 'students'
   | 'staff'
@@ -282,6 +284,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState<string>('');
   const [removingKey, setRemovingKey] = useState<string | null>(null);
+  const [localPreviews, setLocalPreviews] = useState<Record<string, string>>({});
 
   const resolvedPreset = cropPreset ?? inferPresetFromFolder(folder);
   const resolvedCameraFacing =
@@ -402,10 +405,15 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           xhr.send(file);
         });
 
-        const finalUrl = data.publicUrl || createTrackedObjectUrl(file);
+        const resolvedKey = data.key || `${schoolId}/${folder}/${file.name}`;
+        const persistedUrl = data.publicUrl && !data.publicUrl.startsWith('blob:') ? data.publicUrl : '';
+        if (!persistedUrl) {
+          const previewUrl = createTrackedObjectUrl(file);
+          setLocalPreviews((prev) => ({ ...prev, [resolvedKey]: previewUrl }));
+        }
         return {
-          key: data.key || `${schoolId}/${folder}/${file.name}`,
-          url: finalUrl,
+          key: resolvedKey,
+          url: persistedUrl,
           name: file.name,
           contentType,
           size: file.size,
@@ -414,9 +422,12 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       }
 
       onProgress(100);
+      const localKey = data.key || `local-${Date.now()}-${file.name}`;
+      const previewUrl = createTrackedObjectUrl(file);
+      setLocalPreviews((prev) => ({ ...prev, [localKey]: previewUrl }));
       return {
-        key: data.key || `local-${Date.now()}-${file.name}`,
-        url: createTrackedObjectUrl(file),
+        key: localKey,
+        url: '',
         name: file.name,
         contentType,
         size: file.size,
@@ -459,6 +470,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
 
         if (replaceAsset) {
           revokeTrackedUrlIfOwned(replaceAsset.url);
+          setLocalPreviews((prev) => {
+            const oldPreview = prev[replaceAsset.key];
+            if (!oldPreview) return prev;
+            revokeTrackedUrlIfOwned(oldPreview);
+            const next = { ...prev };
+            delete next[replaceAsset.key];
+            return next;
+          });
         }
 
         if (multiple) {
@@ -574,7 +593,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
     try {
       let sourceFile = fileCacheRef.current.get(asset.key);
       if (!sourceFile) {
-        const res = await fetch(asset.url);
+        const usableUrl =
+          asset.url && !asset.url.startsWith('blob:')
+            ? asset.url
+            : localPreviews[asset.key] || '';
+        if (!usableUrl) {
+          throw new Error('Unable to load image for editing.');
+        }
+        const res = await fetch(usableUrl);
         if (!res.ok) {
           throw new Error('Unable to load image for editing.');
         }
@@ -599,7 +625,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         err instanceof Error ? err.message : 'Unable to open crop editor for this image.'
       );
     }
-  }, []);
+  }, [localPreviews]);
 
   const handleCancelTask = useCallback((taskId: string) => {
     const controller = controllersRef.current.get(taskId);
@@ -651,6 +677,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       }
 
       revokeTrackedUrlIfOwned(asset.url);
+      setLocalPreviews((prev) => {
+        const oldPreview = prev[asset.key];
+        if (!oldPreview) return prev;
+        revokeTrackedUrlIfOwned(oldPreview);
+        const next = { ...prev };
+        delete next[asset.key];
+        return next;
+      });
       fileCacheRef.current.delete(asset.key);
       onRemove?.(asset);
       setAnnouncement(`Removed ${asset.name}`);
@@ -917,20 +951,32 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             const isImage = asset.contentType.startsWith('image/');
             const isRasterImage = RASTER_IMAGE_TYPES.has(asset.contentType);
             const isRemoving = removingKey === asset.key;
+            const previewSrc =
+              asset.url && !asset.url.startsWith('blob:')
+                ? asset.url
+                : localPreviews[asset.key] || '';
 
             return (
               <li
-                key={asset.key || asset.url}
+                key={asset.key || previewSrc || asset.name}
                 className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-2.5 shadow-xs"
               >
                 <div className="flex min-w-0 items-center gap-3">
                   {isImage ? (
                     <div className="h-12 w-12 shrink-0 overflow-hidden rounded-md border border-slate-200 bg-slate-50">
-                      <img
-                        src={asset.url}
-                        alt={asset.name}
-                        className="h-full w-full object-contain"
-                      />
+                      {previewSrc ? (
+                        <img
+                          src={previewSrc}
+                          alt={asset.name}
+                          className="h-full w-full object-contain"
+                        />
+                      ) : asset.key ? (
+                        <SafeImage
+                          r2Key={asset.key}
+                          alt={asset.name}
+                          className="h-full w-full object-contain"
+                        />
+                      ) : null}
                     </div>
                   ) : (
                     <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700">
@@ -939,14 +985,20 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                   )}
 
                   <div className="min-w-0">
-                    <a
-                      href={asset.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block truncate text-xs font-semibold text-[#0F2942] hover:underline"
-                    >
-                      {asset.name}
-                    </a>
+                    {previewSrc ? (
+                      <a
+                        href={previewSrc}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block truncate text-xs font-semibold text-[#0F2942] hover:underline"
+                      >
+                        {asset.name}
+                      </a>
+                    ) : (
+                      <p className="truncate text-xs font-semibold text-[#0F2942]">
+                        {asset.name}
+                      </p>
+                    )}
                     <p className="mt-0.5 text-[11px] text-slate-500">
                       {formatFileSize(asset.size)}
                       {asset.mode === 'prototype-local' ? ' • Local preview' : ''}

@@ -444,7 +444,52 @@ export async function GET(request: Request) {
   }
 
   if (collection === 'settings' || collection === 'public_overview') {
-    const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
+    if (collection === 'settings') {
+      const [{ data: settingsRow }, { data: brandingRow }] = await Promise.all([
+        supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
+        supabase
+          .from('erp_records')
+          .select('data')
+          .eq('school_id', schoolId)
+          .eq('collection', 'settings')
+          .eq('id', 'branding')
+          .maybeSingle(),
+      ]);
+
+      const settings = mapSettingsRow(
+        schoolId,
+        settingsRow as Record<string, unknown> | null,
+        brandingRow?.data as Partial<SchoolSettings> | null
+      );
+
+      const verified = await verifyFirebaseBearerToken(request);
+      const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
+      const isApprovedStaff =
+        Boolean(authorized) &&
+        authorized?.approvalStatus === 'approved' &&
+        normalizeRole(authorized?.role) !== null &&
+        normalizeRole(authorized?.role) !== 'parent';
+      if (isApprovedStaff) {
+        return NextResponse.json({ settings });
+      }
+      return NextResponse.json(
+        { settings: stripPrivateSettings(settings) },
+        {
+          headers: {
+            'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+          },
+        }
+      );
+    }
+
+    const [
+      { data: settingsRow },
+      { data: brandingRow },
+      { data: contentRows },
+      { data: studentRows },
+      { data: classRows },
+      { data: noticeRows },
+    ] = await Promise.all([
       supabase.from('school_settings').select('*').eq('school_id', schoolId).maybeSingle(),
       supabase
         .from('erp_records')
@@ -453,26 +498,6 @@ export async function GET(request: Request) {
         .eq('collection', 'settings')
         .eq('id', 'branding')
         .maybeSingle(),
-    ]);
-
-    const settings = mapSettingsRow(
-      schoolId,
-      settingsRow as Record<string, unknown> | null,
-      brandingRow?.data as Partial<SchoolSettings> | null
-    );
-
-    if (collection === 'settings') {
-      const verified = await verifyFirebaseBearerToken(request);
-      const authorized = verified ? await resolveAuthorizedUser(supabase, verified, schoolId) : null;
-      const isApprovedStaff =
-        Boolean(authorized) &&
-        authorized?.approvalStatus === 'approved' &&
-        normalizeRole(authorized?.role) !== null &&
-        normalizeRole(authorized?.role) !== 'parent';
-      return NextResponse.json({ settings: isApprovedStaff ? settings : stripPrivateSettings(settings) });
-    }
-
-    const [{ data: contentRows }, { data: studentRows }, { data: classRows }, { data: noticeRows }] = await Promise.all([
       supabase
         .from('school_content')
         .select('id, school_id, section, title, subtitle, category, media_url, storage_key, visible, sort_order, consent_verified, updated_at')
@@ -499,6 +524,12 @@ export async function GET(request: Request) {
         .order('updated_at', { ascending: false })
         .limit(30),
     ]);
+
+    const settings = mapSettingsRow(
+      schoolId,
+      settingsRow as Record<string, unknown> | null,
+      brandingRow?.data as Partial<SchoolSettings> | null
+    );
     const items = (contentRows ?? []).map((row) => ({
       id: String(row.id),
       schoolId: String(row.school_id),
@@ -837,12 +868,14 @@ export async function PUT(request: Request) {
     invalidatePublicMediaCache();
     revalidatePath('/');
 
-    void notifySettingsUpdated(supabase, {
-      schoolId,
-      schoolName: String(s.schoolName || 'Success Sarthi').trim(),
-      cutoffTime: String(s.cutoffTime || '08:30').trim(),
-      actorId: authCheck.user?.internalUserId || '',
-      actorName: authCheck.user?.displayName || authCheck.user?.email || 'Owner',
+    after(async () => {
+      await notifySettingsUpdated(supabase, {
+        schoolId,
+        schoolName: String(s.schoolName || 'Success Sarthi').trim(),
+        cutoffTime: String(s.cutoffTime || '08:30').trim(),
+        actorId: authCheck.user?.internalUserId || '',
+        actorName: authCheck.user?.displayName || authCheck.user?.email || 'Owner',
+      }).catch(() => {});
     });
 
     return NextResponse.json(
@@ -1136,13 +1169,18 @@ export async function PUT(request: Request) {
     revalidatePath('/');
   }
 
-  void notifyErpCollectionMutation(supabase, {
-    schoolId,
-    collection: body.collection,
-    records: normalizedRecords,
-    previousById,
-    actorId: authCheck.user.internalUserId,
-    actorName: authCheck.user.displayName || authCheck.user.email || 'Staff',
+  const collectionName = body.collection;
+  const actorId = authCheck.user.internalUserId;
+  const actorName = authCheck.user.displayName || authCheck.user.email || 'Staff';
+  after(async () => {
+    await notifyErpCollectionMutation(supabase, {
+      schoolId,
+      collection: collectionName,
+      records: normalizedRecords,
+      previousById,
+      actorId,
+      actorName,
+    }).catch(() => {});
   });
 
   return NextResponse.json(

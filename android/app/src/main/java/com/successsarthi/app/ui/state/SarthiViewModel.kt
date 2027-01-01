@@ -2147,7 +2147,7 @@ class SarthiViewModel(
             teacherName = draft.teacherName.ifBlank { session.displayName.ifBlank { "Faculty" } },
             description = draft.description.trim(),
             dueDate = draft.dueDate.trim(),
-            published = true,
+            published = draft.published,
         )
         viewModelScope.launch {
             setBusy("academic_publish", true)
@@ -2162,7 +2162,12 @@ class SarthiViewModel(
                     }
                     it.copy(
                         erpSnapshot = currentSnapshot.copy(academics = updatedList),
-                        statusMessage = if (draft.id.isBlank()) "Academic entry published." else "Academic entry updated.",
+                        statusMessage = when {
+                            draft.id.isBlank() && item.published -> "Academic entry published."
+                            draft.id.isBlank() -> "Academic draft saved."
+                            item.published -> "Academic entry updated."
+                            else -> "Academic draft updated."
+                        },
                         errorMessage = null,
                     )
                 }

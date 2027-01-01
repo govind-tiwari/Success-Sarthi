@@ -1,4 +1,5 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isOwnerRole, isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
@@ -403,14 +404,14 @@ export async function getStudentRecordFromErp(
 ): Promise<StudentRecord | null> {
   const { data, error } = await supabase
     .from('erp_records')
-    .select('payload')
+    .select('data')
     .eq('school_id', schoolId)
     .eq('collection', 'students')
     .eq('id', studentId)
     .maybeSingle();
 
-  if (error || !data?.payload || typeof data.payload !== 'object') return null;
-  return data.payload as StudentRecord;
+  if (error || !data?.data || typeof data.data !== 'object') return null;
+  return data.data as StudentRecord;
 }
 
 export async function getStudentMapFromErp(
@@ -420,15 +421,15 @@ export async function getStudentMapFromErp(
   const map = new Map<string, StudentRecord>();
   const { data, error } = await supabase
     .from('erp_records')
-    .select('id, payload')
+    .select('id, data')
     .eq('school_id', schoolId)
     .eq('collection', 'students');
 
   if (error || !data) return map;
   for (const row of data) {
-    const payload = row.payload as StudentRecord | undefined;
-    if (payload && row.id) {
-      map.set(String(row.id), payload);
+    const recordData = row.data as StudentRecord | undefined;
+    if (recordData && row.id) {
+      map.set(String(row.id), recordData);
     }
   }
   return map;
@@ -592,20 +593,20 @@ export async function syncLegacyStudentFeeDue(
 
     const { data: erpRow } = await supabase
       .from('erp_records')
-      .select('payload')
+      .select('data')
       .eq('school_id', schoolId)
       .eq('collection', 'students')
       .eq('id', studentId)
       .maybeSingle();
 
-    if (erpRow?.payload && typeof erpRow.payload === 'object') {
-      const updatedPayload = {
-        ...(erpRow.payload as Record<string, unknown>),
+    if (erpRow?.data && typeof erpRow.data === 'object') {
+      const updatedData = {
+        ...(erpRow.data as Record<string, unknown>),
         feeDue: feeDueRupees,
       };
       await supabase
         .from('erp_records')
-        .update({ payload: updatedPayload })
+        .update({ data: updatedData })
         .eq('school_id', schoolId)
         .eq('collection', 'students')
         .eq('id', studentId);
@@ -653,6 +654,7 @@ export async function ensureInvoiceForPeriod(
   const { data: inserted, error: insertError } = await supabase
     .from('fee_invoices')
     .insert({
+      id: `inv_${randomBytes(8).toString('hex')}`,
       school_id: params.schoolId,
       student_id: params.studentId,
       student_name: params.studentName,
@@ -692,6 +694,7 @@ export async function ensureInvoiceForPeriod(
   const invoice = mapFeeInvoice(inserted as Record<string, unknown>);
 
   await supabase.from('fee_ledger_entries').insert({
+    id: `led_${randomBytes(8).toString('hex')}`,
     school_id: params.schoolId,
     student_id: params.studentId,
     invoice_id: invoice.id,
@@ -721,6 +724,7 @@ export async function recordBillingAuditLog(
 ): Promise<void> {
   try {
     await supabase.from('billing_audit_logs').insert({
+      id: `baud_${randomBytes(8).toString('hex')}`,
       school_id: params.schoolId,
       actor_id: params.actorId,
       actor_name: params.actorName,

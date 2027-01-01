@@ -239,4 +239,78 @@ test('upload validation: validateUploadFile rejects empty/disguised files and ac
   });
   const validPdfRes = await validateUploadFile(validPdf);
   assert.equal(validPdfRes.ok, true);
+
+  // Empty file.type falls back to magic-byte detection
+  const untypedPng = new File([validPngBytes], 'no-mime.png', { type: '' });
+  const untypedPngRes = await validateUploadFile(untypedPng);
+  assert.equal(untypedPngRes.ok, true);
+  assert.equal(untypedPngRes.contentType, 'image/png');
+
+  const untypedPdf = new File([new TextEncoder().encode('%PDF-1.7\n%test')], 'no-mime.pdf', { type: '' });
+  const untypedPdfRes = await validateUploadFile(untypedPdf);
+  assert.equal(untypedPdfRes.ok, true);
+  assert.equal(untypedPdfRes.contentType, 'application/pdf');
+});
+
+test('storageClient: presigned PutObjectCommand URL omits x-amz-checksum-* and x-amz-sdk-checksum-algorithm', async () => {
+  const { PutObjectCommand } = await import('@aws-sdk/client-s3');
+  const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
+
+  await withEnv(
+    {
+      R2_ACCOUNT_ID: '00000000000000000000000000000000',
+      R2_ACCESS_KEY_ID: 'test-r2-access-key',
+      R2_SECRET_ACCESS_KEY: 'test-r2-secret-key',
+      R2_BUCKET_NAME: 'test-bucket',
+      APP_ENV: 'production',
+      NEXT_PUBLIC_APP_ENV: 'production',
+      AWS_S3_BUCKET: 'test-s3-bucket',
+      AWS_REGION: 'ap-south-1',
+      AWS_ACCESS_KEY_ID: 'test-aws-access-key',
+      AWS_SECRET_ACCESS_KEY: 'test-aws-secret-key',
+    },
+    async () => {
+      const { getR2StorageClient, getAwsS3StorageClient } = await import('../src/lib/server/storageClient');
+
+      const r2 = getR2StorageClient();
+      assert.ok(r2, 'Expected R2 storage client');
+      const r2PutUrl = await getSignedUrl(
+        r2.client,
+        new PutObjectCommand({
+          Bucket: r2.bucket,
+          Key: 'success-sarthi/payment-qr/test.png',
+          ContentType: 'image/png',
+          ContentLength: 128,
+        }),
+        { expiresIn: 300 }
+      );
+      const r2Lower = r2PutUrl.toLowerCase();
+      assert.equal(r2Lower.includes('x-amz-checksum-'), false, `Unexpected checksum param in R2 URL: ${r2PutUrl}`);
+      assert.equal(
+        r2Lower.includes('x-amz-sdk-checksum-algorithm'),
+        false,
+        `Unexpected checksum algorithm param in R2 URL: ${r2PutUrl}`
+      );
+
+      const s3 = getAwsS3StorageClient();
+      assert.ok(s3, 'Expected AWS S3 storage client');
+      const s3PutUrl = await getSignedUrl(
+        s3.client,
+        new PutObjectCommand({
+          Bucket: s3.bucket,
+          Key: 'success-sarthi/payment-qr/test.png',
+          ContentType: 'image/png',
+          ContentLength: 128,
+        }),
+        { expiresIn: 300 }
+      );
+      const s3Lower = s3PutUrl.toLowerCase();
+      assert.equal(s3Lower.includes('x-amz-checksum-'), false, `Unexpected checksum param in S3 URL: ${s3PutUrl}`);
+      assert.equal(
+        s3Lower.includes('x-amz-sdk-checksum-algorithm'),
+        false,
+        `Unexpected checksum algorithm param in S3 URL: ${s3PutUrl}`
+      );
+    }
+  );
 });

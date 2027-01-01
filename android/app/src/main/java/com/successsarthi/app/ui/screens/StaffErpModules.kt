@@ -1017,6 +1017,7 @@ fun AcademicsModule(
     var description by remember { mutableStateOf("") }
     var slot by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf("") }
+    var published by remember { mutableStateOf(true) }
     var attachments by remember { mutableStateOf<List<AcademicAttachment>>(emptyList()) }
     var pendingDeletedAttachmentKeys by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -1246,6 +1247,7 @@ fun AcademicsModule(
                                     description = ""
                                     slot = ""
                                     dueDate = ""
+                                    published = true
                                     attachments = emptyList()
                                     pendingDeletedAttachmentKeys = emptyList()
                                 }) {
@@ -1377,6 +1379,29 @@ fun AcademicsModule(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (published) "Status: Published" else "Status: Draft",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SarthiColors.Navy,
+                                )
+                                Text(
+                                    text = if (published) "Visible to students immediately" else "Hidden from students until published",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SarthiColors.InkSubtle,
+                                )
+                            }
+                            Switch(
+                                checked = published,
+                                onCheckedChange = { published = it },
+                            )
+                        }
+
                         Button(
                             onClick = {
                                 val (cls, sec) = splitClassTag(pubClassKey, sectionsEnabled)
@@ -1392,6 +1417,7 @@ fun AcademicsModule(
                                             description = description,
                                             dateOrSlot = slot,
                                             dueDate = dueDate,
+                                            published = published,
                                             attachments = attachments,
                                         )
                                     ) { ok ->
@@ -1403,6 +1429,7 @@ fun AcademicsModule(
                                             description = ""
                                             slot = ""
                                             dueDate = ""
+                                            published = true
                                             attachments = emptyList()
                                         }
                                     }
@@ -1424,7 +1451,14 @@ fun AcademicsModule(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Saving...")
                             } else {
-                                Text(if (editingAcademic != null) "Update Academic Entry" else "Publish to Class")
+                                Text(
+                                    when {
+                                        !published && editingAcademic != null -> "Update Draft"
+                                        !published -> "Save Draft"
+                                        editingAcademic != null -> "Update Academic Entry"
+                                        else -> "Publish to Class"
+                                    }
+                                )
                             }
                         }
                     }
@@ -1453,7 +1487,12 @@ fun AcademicsModule(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                                if (!ac.published) {
+                                    StatusPill("DRAFT", SarthiColors.WarningBg, SarthiColors.WarningText)
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     formatClassLabel(ac.className, ac.section, sectionsEnabled),
@@ -1471,6 +1510,7 @@ fun AcademicsModule(
                                             description = ac.description
                                             slot = ac.dateOrSlot
                                             dueDate = ac.dueDate
+                                            published = ac.published
                                             attachments = ac.attachments
                                             pendingDeletedAttachmentKeys = emptyList()
                                         },
@@ -2466,14 +2506,14 @@ fun CloudScopeSettingsModule(
                 Text("School Identity, Website & Topper Banner", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                 UnifiedFileUploaderBar(
                     label = "School Logo",
-                    folder = "banners",
+                    folder = "logo",
                     allowDocuments = false,
                     allowCrop = true,
                     defaultAspectRatio = 1f,
                     currentUrl = schoolLogoUrl.takeIf { it.isNotBlank() },
                     currentName = if (schoolLogoUrl.isNotBlank()) "Current School Logo" else null,
                     onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
-                        vm?.uploadMediaToR2("banners", fileName, contentType, bytes, width, height, magicHex)
+                        vm?.uploadMediaToR2("logo", fileName, contentType, bytes, width, height, magicHex)
                             ?: Result.failure(IllegalStateException("Upload service unavailable."))
                     },
                     onUploaded = { res -> schoolLogoUrl = res.url },

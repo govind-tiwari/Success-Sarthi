@@ -33,13 +33,9 @@ export async function GET(req: Request) {
     query = query.eq('status', statusFilter);
   }
 
-  const [subRes, studentMap, receiptsRes] = await Promise.all([
+  const [subRes, studentMap] = await Promise.all([
     query,
     getStudentMapFromErp(supabase, schoolId),
-    supabase
-      .from('fee_receipts')
-      .select('*')
-      .eq('school_id', schoolId),
   ]);
 
   if (subRes.error) {
@@ -49,10 +45,18 @@ export async function GET(req: Request) {
     );
   }
 
+  const subIds = (subRes.data || []).map((r) => String(r.id || '')).filter(Boolean);
   const receiptBySubmissionId = new Map<string, ReturnType<typeof mapFeeReceipt>>();
-  for (const r of receiptsRes.data || []) {
-    const mapped = mapFeeReceipt(r as Record<string, unknown>);
-    receiptBySubmissionId.set(mapped.submissionId, mapped);
+  if (subIds.length > 0) {
+    const receiptsRes = await supabase
+      .from('fee_receipts')
+      .select('*')
+      .eq('school_id', schoolId)
+      .in('submission_id', subIds);
+    for (const r of receiptsRes.data || []) {
+      const mapped = mapFeeReceipt(r as Record<string, unknown>);
+      receiptBySubmissionId.set(mapped.submissionId, mapped);
+    }
   }
 
   const submissions = (subRes.data || []).map((row) => {

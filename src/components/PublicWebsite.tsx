@@ -191,7 +191,6 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           {
             method: 'GET',
             signal: controller.signal,
-            cache: 'no-store',
           }
         );
         if (!res.ok) {

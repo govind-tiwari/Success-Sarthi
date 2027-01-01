@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { calculateFeeQuote } from '@/lib/fees/engine';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
@@ -235,6 +236,7 @@ export async function POST(req: Request) {
   const { data: inserted, error: insertError } = await supabase
     .from('fee_payment_submissions')
     .insert({
+      id: `pay_${randomBytes(8).toString('hex')}`,
       school_id: schoolId,
       student_id: studentId,
       student_name: studentName,

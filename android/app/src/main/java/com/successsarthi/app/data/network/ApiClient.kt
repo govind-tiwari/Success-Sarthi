@@ -3,6 +3,7 @@ package com.successsarthi.app.data.network
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -25,12 +26,14 @@ class ApiException(
     override val message: String,
 ) : Exception(message)
 
+@OptIn(ExperimentalSerializationApi::class)
 class ApiClient(
     private val baseUrl: String,
     val json: Json = Json {
         ignoreUnknownKeys = true
         isLenient = true
         encodeDefaults = true
+        explicitNulls = false
     },
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()

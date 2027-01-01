@@ -23,6 +23,7 @@ import {
 import { formatPaiseInr, nextPeriod, periodFromDate, rupeesToPaise } from '@/lib/fees/engine';
 import { getPresignedDownloadUrl } from '@/lib/storage/r2';
 import { toIstDateKey } from '@/lib/erpHelpers';
+import { SafeImage } from '../SafeImage';
 import type {
   BillingSettings,
   FeeBill,
@@ -45,9 +46,11 @@ interface StudentFeesOverviewResponse {
   summary?: StudentFinancialSummary;
   invoices?: FeeInvoice[];
   submissions?: FeePaymentSubmission[];
+  ledgerEntries?: FeeLedgerEntry[];
   ledger?: FeeLedgerEntry[];
   receipts?: FeeReceipt[];
   offers?: FeeOffer[];
+  paymentSettings?: BillingSettingsCompat | null;
   settings?: BillingSettingsCompat | null;
   enrollment?: {
     monthlyFeePaise?: number;
@@ -117,6 +120,49 @@ function makeIdempotencyKey(studentId: string): string {
 function isLikelyHttpUrl(val?: string | null): boolean {
   if (!val) return false;
   return val.startsWith('http://') || val.startsWith('https://') || val.startsWith('data:') || val.startsWith('/');
+}
+
+function detectProofMimeFromMagicBytes(bytes: Uint8Array): string | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  ) {
+    return 'application/pdf';
+  }
+  return null;
 }
 
 function computeOfferSavingsHint(offer: FeeOffer, monthlyFeePaise: number): string | null {
@@ -246,10 +292,16 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
         setSummary(data.summary ?? null);
         setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
         setSubmissions(Array.isArray(data.submissions) ? data.submissions : []);
-        setLedger(Array.isArray(data.ledger) ? data.ledger : []);
+        setLedger(
+          Array.isArray(data.ledgerEntries)
+            ? data.ledgerEntries
+            : Array.isArray(data.ledger)
+              ? data.ledger
+              : []
+        );
         setReceipts(Array.isArray(data.receipts) ? data.receipts : []);
         setOffers(Array.isArray(data.offers) ? data.offers : []);
-        setSettings(data.settings ?? null);
+        setSettings(data.paymentSettings ?? data.settings ?? null);
 
         const inferredMonthly =
           data.enrollment?.monthlyFeePaise && data.enrollment.monthlyFeePaise > 0
@@ -282,22 +334,27 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     void fetchOverview(false);
   }, [fetchOverview]);
 
-  // Resolve QR image URL
+  // Resolve QR image URL (never pass blob: URLs to presign-download)
   useEffect(() => {
     let cancelled = false;
-    const rawUrl = settings?.qrPublicUrl || settings?.qrCodeUrl || '';
-    const storageKey = settings?.qrStorageKey || '';
+    const rawUrl = (settings?.qrPublicUrl || settings?.qrCodeUrl || '').trim();
+    const storageKey = (settings?.qrStorageKey || '').trim();
 
     if (isLikelyHttpUrl(rawUrl)) {
       setResolvedQrUrl(rawUrl);
       return;
     }
-    const keyToPresign = storageKey || (rawUrl && !isLikelyHttpUrl(rawUrl) ? rawUrl : '');
-    if (!keyToPresign) {
+    const candidateKey =
+      storageKey && !storageKey.startsWith('blob:') && !isLikelyHttpUrl(storageKey)
+        ? storageKey
+        : rawUrl && !rawUrl.startsWith('blob:') && !isLikelyHttpUrl(rawUrl)
+          ? rawUrl
+          : '';
+    if (!candidateKey) {
       setResolvedQrUrl(null);
       return;
     }
-    void getPresignedDownloadUrl(keyToPresign)
+    void getPresignedDownloadUrl(candidateKey)
       .then((res) => {
         if (!cancelled) setResolvedQrUrl(res.downloadUrl);
       })
@@ -372,8 +429,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
             body: JSON.stringify({
               schoolId,
               studentId: student.id,
-              className: student.className,
-              billingPeriods: [...selectedPeriods].sort(),
+              selectedPeriods: [...selectedPeriods].sort(),
               offerId: selectedOfferId || undefined,
             }),
           });
@@ -490,10 +546,6 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     if (!file) return;
     setProofError(null);
 
-    if (!ALLOWED_PROOF_TYPES.has(file.type)) {
-      setProofError('Please upload a JPG, PNG, WebP image or PDF receipt (max 5 MB).');
-      return;
-    }
     if (file.size > MAX_PROOF_BYTES || file.size <= 0) {
       setProofError('File must be between 1 byte and 5 MB.');
       return;
@@ -502,6 +554,19 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     setProofUploading(true);
     try {
       const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+      const declaredType = (file.type || '').trim().toLowerCase();
+      const detectedType = detectProofMimeFromMagicBytes(headerBytes);
+      const resolvedType = ALLOWED_PROOF_TYPES.has(declaredType)
+        ? declaredType
+        : !declaredType && detectedType
+          ? detectedType
+          : '';
+
+      if (!resolvedType || !ALLOWED_PROOF_TYPES.has(resolvedType)) {
+        setProofError('Please upload a JPG, PNG, WebP image or PDF receipt (max 5 MB).');
+        return;
+      }
+
       const magicHeaderHex = Array.from(headerBytes)
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
@@ -514,7 +579,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
           schoolId,
           folder: 'payment-proofs',
           fileName: file.name,
-          contentType: file.type,
+          contentType: resolvedType,
           fileSize: file.size,
           magicHeaderHex,
         }),
@@ -534,7 +599,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
       if (presignData.configured && presignData.uploadUrl) {
         const putRes = await fetch(presignData.uploadUrl, {
           method: 'PUT',
-          headers: { 'Content-Type': file.type },
+          headers: { 'Content-Type': resolvedType },
           body: file,
         });
         if (!putRes.ok) {
@@ -544,7 +609,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
 
       setProofStorageKey(presignData.key || null);
       setProofFileName(file.name);
-      if (file.type.startsWith('image/')) {
+      if (resolvedType.startsWith('image/')) {
         if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
         setProofPreviewUrl(URL.createObjectURL(file));
       } else {
@@ -598,6 +663,11 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
 
     const claimedAmountPaise = rupeesToPaise(parsedRupees);
 
+    const sortedPeriods = [...selectedPeriods].sort();
+    const selectedInvoiceIds = sortedPeriods
+      .map((p) => invoiceByPeriod.get(p)?.id)
+      .filter((id): id is string => Boolean(id));
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/fees/submissions', {
@@ -606,15 +676,14 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           schoolId,
-          billingPeriods: [...selectedPeriods].sort(),
+          selectedPeriods: sortedPeriods,
+          selectedInvoiceIds,
           offerId: selectedOfferId || undefined,
-          claimedAmountPaise,
+          submittedAmountPaise: claimedAmountPaise,
           paymentMode,
-          utrRef: trimmedUtr || undefined,
-          paymentDate,
-          proofStorageKey: proofStorageKey || undefined,
-          remarks: remarks.trim() || undefined,
-          isAdvance: isAdvanceSelection,
+          referenceUtr: trimmedUtr || undefined,
+          proofR2Key: proofStorageKey || undefined,
+          notes: remarks.trim() || undefined,
           idempotencyKey,
         }),
       });
@@ -1187,7 +1256,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
                 {resolvedQrUrl ? (
                   <div className="flex flex-col items-center">
                     <div className="overflow-hidden rounded-lg border border-slate-200 bg-white p-2 shadow-xs">
-                      <img
+                      <SafeImage
                         src={resolvedQrUrl}
                         alt={`${schoolName} UPI Payment QR Code`}
                         className="h-44 w-44 object-contain"

@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,12 +73,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -115,6 +118,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -227,19 +232,73 @@ fun encodeLogoDataUrl(context: Context, uri: Uri, maxSize: Int = 256): String? {
     }
 }
 
-@Composable
-fun rememberDecodedDataUrlBitmap(url: String?): ImageBitmap? {
-    return remember(url) {
-        if (url.isNullOrBlank() || !url.startsWith("data:image/")) return@remember null
-        val commaIdx = url.indexOf(',')
-        if (commaIdx < 0) return@remember null
-        try {
-            val bytes = Base64.decode(url.substring(commaIdx + 1), Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        } catch (_: Exception) {
-            null
-        }
+private val dataUrlBitmapCache: LruCache<String, Bitmap> by lazy {
+    val maxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 16L)
+        .toInt()
+        .coerceIn(2048, 8192)
+    object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            max(1, value.byteCount / 1024)
     }
+}
+
+private fun dataUrlCacheKey(url: String): String {
+    return try {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        digest.joinToString("") { "%02x".format(it) }
+    } catch (_: Throwable) {
+        "${url.length}:${url.hashCode()}"
+    }
+}
+
+@Composable
+fun rememberDecodedDataUrlBitmap(url: String?, maxDim: Int = 1024): ImageBitmap? {
+    val cacheKey = remember(url, maxDim) {
+        if (url.isNullOrBlank() || !url.startsWith("data:image/")) null
+        else "${maxDim}:${dataUrlCacheKey(url)}"
+    }
+    val initial = remember(cacheKey) {
+        if (cacheKey == null) null
+        else dataUrlBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }?.asImageBitmap()
+    }
+    val state = produceState<ImageBitmap?>(initialValue = initial, key1 = cacheKey) {
+        if (cacheKey == null || url.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        val cached = dataUrlBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }
+        if (cached != null) {
+            value = cached.asImageBitmap()
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            val commaIdx = url.indexOf(',')
+            if (commaIdx < 0) return@withContext null
+            try {
+                val bytes = Base64.decode(url.substring(commaIdx + 1), Base64.DEFAULT)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                var inSampleSize = 1
+                val longest = max(bounds.outWidth, bounds.outHeight)
+                while (longest / inSampleSize > maxDim) {
+                    inSampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    this.inSampleSize = inSampleSize
+                    this.inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?: return@withContext null
+                dataUrlBitmapCache.put(cacheKey, bmp)
+                bmp
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        value = decoded?.takeUnless { it.isRecycled }?.asImageBitmap()
+    }
+    return state.value
 }
 
 val LocalSchoolLogoUrl = staticCompositionLocalOf<String?> { null }
@@ -390,23 +449,69 @@ private enum class CropAspectPreset(val label: String, val ratio: Float?) {
     CAMPUS_4_3("4:3", 4f / 3f),
 }
 
+private fun exifOrientationMatrix(orientation: Int): Matrix? {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        else -> return null
+    }
+    return matrix
+}
+
+private fun decodeWithImageDecoder(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+    return try {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width
+            val h = info.size.height
+            val longest = max(w, h)
+            if (longest > maxDim) {
+                val scale = maxDim.toFloat() / longest.toFloat()
+                decoder.setTargetSize(
+                    max(1, (w * scale).roundToInt()),
+                    max(1, (h * scale).roundToInt()),
+                )
+            }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
 private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1280): Bitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var inSampleSize = 1
-        val maxSide = max(bounds.outWidth, bounds.outHeight)
-        while (maxSide / inSampleSize > maxDim) {
-            inSampleSize *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            this.inSampleSize = inSampleSize
-            this.inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
+        val decoded = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            var inSampleSize = 1
+            val maxSide = max(bounds.outWidth, bounds.outHeight)
+            while (maxSide / inSampleSize > maxDim) {
+                inSampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                this.inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        } else {
+            null
+        } ?: return decodeWithImageDecoder(context, uri, maxDim)
 
         val orientation = runCatching {
             context.contentResolver.openInputStream(uri)?.use {
@@ -417,16 +522,10 @@ private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int 
             }
         }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
-        val degrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
-        }
-        val rotated = if (degrees == 0f) {
+        val matrix = exifOrientationMatrix(orientation)
+        val rotated = if (matrix == null) {
             decoded
         } else {
-            val matrix = Matrix().apply { postRotate(degrees) }
             val next = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
             if (next !== decoded) decoded.recycle()
             next
@@ -446,7 +545,7 @@ private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int 
             rotated
         }
     } catch (_: Throwable) {
-        null
+        decodeWithImageDecoder(context, uri, maxDim)
     }
 }
 
@@ -558,31 +657,8 @@ fun ImageCropPreviewDialog(
                 null
             }
         }
-        val oldPreview = previewBitmap
         previewBitmap = nextPreview
         previewSize = nextPreview?.let { it.width to it.height }
-        if (oldPreview != null && oldPreview !== src && oldPreview !== nextPreview && !oldPreview.isRecycled) {
-            oldPreview.recycle()
-        }
-    }
-
-    DisposableEffect(sourceBitmap) {
-        val srcToClean = sourceBitmap
-        onDispose {
-            if (srcToClean != null && !srcToClean.isRecycled) {
-                srcToClean.recycle()
-            }
-        }
-    }
-
-    DisposableEffect(sourceUri) {
-        onDispose {
-            val prev = previewBitmap
-            val src = sourceBitmap
-            if (prev != null && prev !== src && !prev.isRecycled) {
-                prev.recycle()
-            }
-        }
     }
 
     val isPortraitOrSquare = selectedPreset == CropAspectPreset.PORTRAIT_3_4 || selectedPreset == CropAspectPreset.SQUARE
@@ -806,6 +882,63 @@ private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Lo
 private fun bytesToMagicHex(bytes: ByteArray): String =
     bytes.take(16).joinToString("") { "%02x".format(it) }
 
+private fun detectImageMimeFromMagic(header: ByteArray): String? {
+    if (header.size >= 3 &&
+        (header[0].toInt() and 0xFF) == 0xFF &&
+        (header[1].toInt() and 0xFF) == 0xD8 &&
+        (header[2].toInt() and 0xFF) == 0xFF
+    ) return "image/jpeg"
+
+    if (header.size >= 8 &&
+        (header[0].toInt() and 0xFF) == 0x89 &&
+        header[1] == 0x50.toByte() &&
+        header[2] == 0x4E.toByte() &&
+        header[3] == 0x47.toByte() &&
+        header[4] == 0x0D.toByte() &&
+        header[5] == 0x0A.toByte() &&
+        header[6] == 0x1A.toByte() &&
+        header[7] == 0x0A.toByte()
+    ) return "image/png"
+
+    if (header.size >= 12 &&
+        header[0] == 'R'.code.toByte() &&
+        header[1] == 'I'.code.toByte() &&
+        header[2] == 'F'.code.toByte() &&
+        header[3] == 'F'.code.toByte() &&
+        header[8] == 'W'.code.toByte() &&
+        header[9] == 'E'.code.toByte() &&
+        header[10] == 'B'.code.toByte() &&
+        header[11] == 'P'.code.toByte()
+    ) return "image/webp"
+
+    if (header.size >= 12 &&
+        header[4] == 'f'.code.toByte() &&
+        header[5] == 't'.code.toByte() &&
+        header[6] == 'y'.code.toByte() &&
+        header[7] == 'p'.code.toByte()
+    ) {
+        val brand = String(header, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
+        if (brand in setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1")) {
+            return "image/heic"
+        }
+    }
+
+    return null
+}
+
+private fun isPdfMagic(header: ByteArray): Boolean =
+    header.size >= 4 &&
+        header[0] == '%'.code.toByte() &&
+        header[1] == 'P'.code.toByte() &&
+        header[2] == 'D'.code.toByte() &&
+        header[3] == 'F'.code.toByte()
+
+private fun replaceExtensionWithJpg(name: String): String {
+    val dot = name.lastIndexOf('.')
+    val base = if (dot > 0) name.substring(0, dot) else name
+    return "$base.jpg"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnifiedFileUploaderBar(
@@ -833,7 +966,7 @@ fun UnifiedFileUploaderBar(
     val scope = rememberCoroutineScope()
     var uploading by remember { mutableStateOf(false) }
     var uploadError by remember { mutableStateOf<String?>(null) }
-    var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCropUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var lastFailedPayload by remember { mutableStateOf<PendingUploadPayload?>(null) }
 
@@ -872,7 +1005,11 @@ fun UnifiedFileUploaderBar(
     fun handleRawFileUri(uri: Uri, forcedName: String? = null) {
         val (displayName, _) = queryDisplayNameAndSize(context, uri)
         val mime = context.contentResolver.getType(uri)?.lowercase(Locale.US).orEmpty()
+        val isHeicHint = mime == "image/heic" || mime == "image/heif" ||
+            displayName.endsWith(".heic", true) ||
+            displayName.endsWith(".heif", true)
         val isImage = mime.startsWith("image/") ||
+            isHeicHint ||
             displayName.endsWith(".jpg", true) ||
             displayName.endsWith(".jpeg", true) ||
             displayName.endsWith(".png", true) ||
@@ -890,55 +1027,154 @@ fun UnifiedFileUploaderBar(
 
         if (isImage && allowCrop) {
             uploadError = null
-            pendingCropUri = uri
+            pendingCropUriString = uri.toString()
             return
         }
 
         scope.launch {
             val payloadResult = withContext(Dispatchers.IO) {
+                var tempFile: File? = null
                 try {
                     val (_, queriedSize) = queryDisplayNameAndSize(context, uri)
                     if (queriedSize > maxFileBytes) {
                         val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
                         return@withContext Result.failure(IllegalArgumentException("File exceeds ${mb} MB limit."))
                     }
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val out = ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        var total = 0L
-                        while (true) {
-                            val read = stream.read(buf)
-                            if (read <= 0) break
-                            total += read
-                            if (total > maxFileBytes) {
-                                val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
-                                throw IllegalArgumentException("File exceeds ${mb} MB limit.")
+                    val tmpDir = File(context.cacheDir, "upload_tmp").apply { mkdirs() }
+                    tempFile = File(tmpDir, "raw_${System.currentTimeMillis()}_${System.nanoTime()}.bin")
+                    val headerBuf = ByteArray(16)
+                    var headerLen = 0
+                    var total = 0L
+
+                    val copied = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        FileOutputStream(tempFile).use { fos ->
+                            val buf = ByteArray(8192)
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                if (headerLen < headerBuf.size) {
+                                    val copyLen = min(read, headerBuf.size - headerLen)
+                                    System.arraycopy(buf, 0, headerBuf, headerLen, copyLen)
+                                    headerLen += copyLen
+                                }
+                                total += read
+                                if (total > maxFileBytes) {
+                                    val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
+                                    throw IllegalArgumentException("File exceeds ${mb} MB limit.")
+                                }
+                                fos.write(buf, 0, read)
                             }
-                            out.write(buf, 0, read)
                         }
-                        out.toByteArray()
-                    } ?: ByteArray(0)
-                    val resolvedMime = when {
-                        isPdf -> "application/pdf"
-                        mime in setOf("image/jpeg", "image/png", "image/webp") -> mime
-                        else -> "image/jpeg"
+                        true
+                    } ?: false
+
+                    if (!copied || total <= 0L) {
+                        return@withContext Result.failure(IllegalArgumentException("Selected file is empty."))
                     }
+
+                    val header = headerBuf.copyOf(headerLen)
+                    val sniffedImageMime = detectImageMimeFromMagic(header)
+                    val sniffedPdf = isPdfMagic(header)
                     val finalName = forcedName ?: displayName
-                    Result.success(
-                        PendingUploadPayload(
-                            fileName = finalName,
-                            contentType = resolvedMime,
-                            bytes = bytes,
-                            width = null,
-                            height = null,
-                            magicHex = bytesToMagicHex(bytes),
-                        )
-                    )
+
+                    when {
+                        sniffedPdf && allowDocuments -> {
+                            val bytes = tempFile.readBytes()
+                            Result.success(
+                                PendingUploadPayload(
+                                    fileName = finalName,
+                                    contentType = "application/pdf",
+                                    bytes = bytes,
+                                    width = null,
+                                    height = null,
+                                    magicHex = bytesToMagicHex(header),
+                                )
+                            )
+                        }
+                        sniffedImageMime == "image/heic" || (sniffedImageMime == null && isHeicHint) -> {
+                            val bmp = decodeSampledBitmapWithExif(context.applicationContext, Uri.fromFile(tempFile), maxDim = 1600)
+                                ?: return@withContext Result.failure(
+                                    IllegalArgumentException(
+                                        "HEIC/HEIF images could not be converted to JPEG on this device. Please choose a JPEG, PNG, or WebP image."
+                                    )
+                                )
+                            val out = ByteArrayOutputStream(64 * 1024)
+                            val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                            val w = bmp.width
+                            val h = bmp.height
+                            if (!bmp.isRecycled) bmp.recycle()
+                            if (!ok) {
+                                return@withContext Result.failure(
+                                    IllegalArgumentException("Failed to convert HEIC/HEIF image to JPEG.")
+                                )
+                            }
+                            val jpegBytes = out.toByteArray()
+                            Result.success(
+                                PendingUploadPayload(
+                                    fileName = replaceExtensionWithJpg(finalName),
+                                    contentType = "image/jpeg",
+                                    bytes = jpegBytes,
+                                    width = w,
+                                    height = h,
+                                    magicHex = bytesToMagicHex(jpegBytes),
+                                )
+                            )
+                        }
+                        sniffedImageMime in setOf("image/jpeg", "image/png", "image/webp") -> {
+                            if (total > 2L * 1024L * 1024L) {
+                                val bmp = decodeSampledBitmapWithExif(context.applicationContext, Uri.fromFile(tempFile), maxDim = 1600)
+                                if (bmp != null) {
+                                    val out = ByteArrayOutputStream(64 * 1024)
+                                    val ok = bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                                    val w = bmp.width
+                                    val h = bmp.height
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                    if (ok) {
+                                        val jpegBytes = out.toByteArray()
+                                        return@withContext Result.success(
+                                            PendingUploadPayload(
+                                                fileName = replaceExtensionWithJpg(finalName),
+                                                contentType = "image/jpeg",
+                                                bytes = jpegBytes,
+                                                width = w,
+                                                height = h,
+                                                magicHex = bytesToMagicHex(jpegBytes),
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            val bytes = tempFile.readBytes()
+                            Result.success(
+                                PendingUploadPayload(
+                                    fileName = finalName,
+                                    contentType = sniffedImageMime!!,
+                                    bytes = bytes,
+                                    width = null,
+                                    height = null,
+                                    magicHex = bytesToMagicHex(header),
+                                )
+                            )
+                        }
+                        else -> {
+                            Result.failure(
+                                IllegalArgumentException(
+                                    if (allowDocuments) {
+                                        "Unsupported or unreadable file format. Choose JPEG, PNG, WebP, or PDF."
+                                    } else {
+                                        "Unsupported or unreadable image format. Choose JPEG, PNG, or WebP."
+                                    }
+                                )
+                            )
+                        }
+                    }
                 } catch (t: Throwable) {
                     Result.failure(
                         if (t is OutOfMemoryError) Exception("File is too large for device memory.")
                         else Exception(t.message ?: "Unable to read selected file.")
                     )
+                } finally {
+                    tempFile?.let { runCatching { it.delete() } }
                 }
             }
             payloadResult
@@ -1177,14 +1413,14 @@ fun UnifiedFileUploaderBar(
         }
     }
 
-    val cropUri = pendingCropUri
+    val cropUri = pendingCropUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
     if (cropUri != null) {
         ImageCropPreviewDialog(
             sourceUri = cropUri,
             defaultAspectRatio = defaultAspectRatio,
-            onDismiss = { pendingCropUri = null },
+            onDismiss = { pendingCropUriString = null },
             onConfirm = { bytes, width, height ->
-                pendingCropUri = null
+                pendingCropUriString = null
                 launchUpload(
                     PendingUploadPayload(
                         fileName = "image_${System.currentTimeMillis()}.jpg",

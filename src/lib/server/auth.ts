@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHash } from 'crypto';
+import { createHash, createVerify } from 'crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -74,6 +74,187 @@ const TOKEN_CACHE_MAX_ENTRIES = 500;
 const TOKEN_CACHE_MAX_TTL_MS = 60_000;
 const verifiedTokenCache = new Map<string, { identity: VerifiedIdentity; expiresAtMs: number }>();
 
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const CERTS_MIN_TTL_MS = 60_000;
+const CERTS_DEFAULT_TTL_MS = 3_600_000;
+const CERTS_MAX_TTL_MS = 86_400_000;
+const CERTS_REFRESH_COOLDOWN_MS = 30_000;
+const JWT_CLOCK_SKEW_SEC = 300;
+
+let cachedCerts: Record<string, string> | null = null;
+let cachedCertsExpiresAtMs = 0;
+let lastCertsFetchAttemptMs = 0;
+let inFlightCertsFetch: Promise<Record<string, string> | null> | null = null;
+
+function parseCacheControlMaxAgeMs(headerValue: string | null): number {
+  if (!headerValue) return CERTS_DEFAULT_TTL_MS;
+  const match = headerValue.match(/max-age=(\d+)/i);
+  if (!match) return CERTS_DEFAULT_TTL_MS;
+  const sec = Number(match[1]);
+  if (!Number.isFinite(sec) || sec <= 0) return CERTS_DEFAULT_TTL_MS;
+  return Math.min(CERTS_MAX_TTL_MS, Math.max(CERTS_MIN_TTL_MS, sec * 1000));
+}
+
+async function fetchFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string> | null> {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && cachedCertsExpiresAtMs > now) {
+    return cachedCerts;
+  }
+  if (forceRefresh && cachedCerts && now - lastCertsFetchAttemptMs < CERTS_REFRESH_COOLDOWN_MS) {
+    return cachedCerts;
+  }
+  if (inFlightCertsFetch) {
+    return inFlightCertsFetch;
+  }
+
+  lastCertsFetchAttemptMs = now;
+  inFlightCertsFetch = (async () => {
+    try {
+      const res = await fetch(FIREBASE_CERTS_URL, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) return cachedCerts;
+      const certs = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!certs || typeof certs !== 'object') return cachedCerts;
+      const validCerts: Record<string, string> = {};
+      for (const [kid, pem] of Object.entries(certs)) {
+        if (kid && typeof pem === 'string' && pem.includes('BEGIN CERTIFICATE')) {
+          validCerts[kid] = pem;
+        }
+      }
+      if (Object.keys(validCerts).length === 0) return cachedCerts;
+      cachedCerts = validCerts;
+      cachedCertsExpiresAtMs = Date.now() + parseCacheControlMaxAgeMs(res.headers.get('cache-control'));
+      return cachedCerts;
+    } catch {
+      return cachedCerts;
+    } finally {
+      inFlightCertsFetch = null;
+    }
+  })();
+
+  return inFlightCertsFetch;
+}
+
+interface JwtHeader {
+  alg?: unknown;
+  kid?: unknown;
+}
+
+interface FirebaseJwtPayload {
+  iss?: unknown;
+  aud?: unknown;
+  sub?: unknown;
+  exp?: unknown;
+  iat?: unknown;
+  auth_time?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+  name?: unknown;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const json = Buffer.from(segment, 'base64url').toString('utf8');
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseJwtLocally(
+  idToken: string,
+  projectId: string
+): Promise<{ status: 'valid'; identity: VerifiedIdentity; expMs: number } | { status: 'invalid' } | { status: 'certs_unavailable' }> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return { status: 'invalid' };
+  const [headerB64, payloadB64, signatureB64] = parts;
+  if (!headerB64 || !payloadB64 || !signatureB64) return { status: 'invalid' };
+
+  const header = decodeBase64UrlJson<JwtHeader>(headerB64);
+  if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { status: 'invalid' };
+  }
+
+  let certs = await fetchFirebasePublicCerts(false);
+  if (!certs) return { status: 'certs_unavailable' };
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await fetchFirebasePublicCerts(true);
+    if (!certs) return { status: 'certs_unavailable' };
+    certPem = certs[header.kid];
+  }
+  if (!certPem) return { status: 'invalid' };
+
+  let signatureValid = false;
+  try {
+    const verifier = createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    signatureValid = verifier.verify(certPem, Buffer.from(signatureB64, 'base64url'));
+  } catch {
+    return { status: 'invalid' };
+  }
+  if (!signatureValid) return { status: 'invalid' };
+
+  const payload = decodeBase64UrlJson<FirebaseJwtPayload>(payloadB64);
+  if (!payload) return { status: 'invalid' };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${projectId}`;
+  if (payload.iss !== expectedIss) return { status: 'invalid' };
+  if (payload.aud !== projectId) return { status: 'invalid' };
+  if (typeof payload.sub !== 'string' || payload.sub.length === 0 || payload.sub.length > 128) {
+    return { status: 'invalid' };
+  }
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
+    return { status: 'invalid' };
+  }
+  if (
+    typeof payload.iat !== 'number' ||
+    !Number.isFinite(payload.iat) ||
+    payload.iat > nowSec + JWT_CLOCK_SKEW_SEC
+  ) {
+    return { status: 'invalid' };
+  }
+  if (
+    payload.auth_time !== undefined &&
+    (typeof payload.auth_time !== 'number' ||
+      !Number.isFinite(payload.auth_time) ||
+      payload.auth_time > nowSec + JWT_CLOCK_SKEW_SEC)
+  ) {
+    return { status: 'invalid' };
+  }
+
+  const authTimeSec = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
+  const identity: VerifiedIdentity = {
+    uid: payload.sub,
+    email: typeof payload.email === 'string' ? payload.email : null,
+    displayName: typeof payload.name === 'string' ? payload.name : null,
+    emailVerified: Boolean(payload.email_verified),
+    provider: 'firebase',
+    ...(authTimeSec !== undefined ? { authTimeSec } : {}),
+  };
+
+  return { status: 'valid', identity, expMs: payload.exp * 1000 };
+}
+
+function cacheVerifiedToken(tokenHash: string, identity: VerifiedIdentity, expMs: number | null): void {
+  const now = Date.now();
+  const maxAllowedExp = now + TOKEN_CACHE_MAX_TTL_MS;
+  const expiresAtMs = expMs ? Math.min(expMs - 5_000, maxAllowedExp) : maxAllowedExp;
+  if (expiresAtMs > now + 2_000) {
+    if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
+      const oldestKey = verifiedTokenCache.keys().next().value;
+      if (oldestKey) verifiedTokenCache.delete(oldestKey);
+    }
+    verifiedTokenCache.set(tokenHash, { identity, expiresAtMs });
+  }
+}
+
 function decodeJwtClaims(idToken: string): { expMs: number | null; authTimeSec?: number } {
   try {
     const parts = idToken.split('.');
@@ -142,7 +323,8 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
   const authHeader = request.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
-  if (!idToken || !firebaseConfig?.apiKey) return null;
+  const projectId = firebaseConfig?.projectId?.trim();
+  if (!idToken || (!projectId && !firebaseConfig?.apiKey)) return null;
 
   const tokenHash = createHash('sha256').update(idToken).digest('hex');
   const now = Date.now();
@@ -153,6 +335,21 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
     }
     verifiedTokenCache.delete(tokenHash);
   }
+
+  // Fast path: local RS256 JWKS verification against cached Google public certs (<2ms).
+  if (projectId) {
+    const localResult = await verifyFirebaseJwtLocally(idToken, projectId);
+    if (localResult.status === 'valid') {
+      cacheVerifiedToken(tokenHash, localResult.identity, localResult.expMs);
+      return localResult.identity;
+    }
+    if (localResult.status === 'invalid') {
+      return null;
+    }
+    // Only fall back to accounts:lookup when public certs could not be fetched.
+  }
+
+  if (!firebaseConfig?.apiKey) return null;
 
   try {
     const res = await fetch(
@@ -181,15 +378,7 @@ export async function verifyFirebaseBearerToken(request: Request): Promise<Verif
       ...(jwtClaims.authTimeSec !== undefined ? { authTimeSec: jwtClaims.authTimeSec } : {}),
     };
 
-    const maxAllowedExp = now + TOKEN_CACHE_MAX_TTL_MS;
-    const expiresAtMs = jwtClaims.expMs ? Math.min(jwtClaims.expMs - 5_000, maxAllowedExp) : maxAllowedExp;
-    if (expiresAtMs > now + 2_000) {
-      if (verifiedTokenCache.size >= TOKEN_CACHE_MAX_ENTRIES) {
-        const oldestKey = verifiedTokenCache.keys().next().value;
-        if (oldestKey) verifiedTokenCache.delete(oldestKey);
-      }
-      verifiedTokenCache.set(tokenHash, { identity, expiresAtMs });
-    }
+    cacheVerifiedToken(tokenHash, identity, jwtClaims.expMs);
     return identity;
   } catch {
     return null;

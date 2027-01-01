@@ -139,7 +139,7 @@ export const OperationsModule: React.FC<Props> = ({
     assets.map((a) => ({
       key: a.key,
       name: a.name,
-      url: a.url,
+      url: a.url && !a.url.startsWith('blob:') ? a.url : '',
       contentType: a.contentType,
       size: a.size,
     }));
@@ -1122,7 +1122,7 @@ export const OperationsModule: React.FC<Props> = ({
                 });
               });
               onAddAudit('SEND_FEE_REMINDERS', 'notice', 'fee_reminder_v2', `Sent direct reminders to ${pendingStudents.length} student(s) with pending dues`);
-              setFeedback(`Queued ${pendingStudents.length} direct WhatsApp + portal fee reminder(s).`);
+              setFeedback(`Queued ${pendingStudents.length} fee reminder notice(s) via portal/in-app + email/push channels.`);
             }}
             className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
           >

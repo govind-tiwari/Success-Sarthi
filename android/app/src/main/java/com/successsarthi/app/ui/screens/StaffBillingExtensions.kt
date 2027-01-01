@@ -3,6 +3,7 @@ package com.successsarthi.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeOfferDto
@@ -58,8 +58,10 @@ import com.successsarthi.app.data.model.formatPaiseInr
 import com.successsarthi.app.data.model.formatPeriodLabel
 import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.ui.components.EmptyStateCard
+import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.state.SarthiUiState
@@ -99,6 +101,9 @@ fun AdminStudentFeeOverviewTab(
     val unpaidPeriods = invoices.filter { it.status == "unpaid" || it.status == "partial" }.map { it.billingPeriod }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!state.adminFeeError.isNullOrBlank()) {
+            InlineNoticeBanner(state.adminFeeError, isError = true)
+        }
         Surface(
             color = SarthiColors.SurfaceWhite,
             shape = MaterialTheme.shapes.medium,
@@ -230,6 +235,9 @@ fun AdminVerificationQueueTab(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!state.adminFeeError.isNullOrBlank()) {
+            InlineNoticeBanner(state.adminFeeError, isError = true)
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -342,16 +350,27 @@ private fun VerificationQueueCard(
             }
 
             if (!proofUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = proofUrl,
+                SmartSchoolImage(
+                    url = proofUrl,
                     contentDescription = "Payment proof screenshot",
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(190.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(SarthiColors.SurfaceSubtle),
-                    contentScale = ContentScale.Fit,
-                )
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(190.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Payment proof preview unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkSubtle,
+                        )
+                    }
+                }
             }
 
             if (!sub.remarks.isBlank()) {
@@ -419,6 +438,7 @@ fun AdminOffersManagerTab(
     canWrite: Boolean,
     vm: SarthiViewModel?,
 ) {
+    var code by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var offerType by remember { mutableStateOf("fixed") }
@@ -427,12 +447,20 @@ fun AdminOffersManagerTab(
     var classNamesCsv by remember { mutableStateOf("") }
     var amountOrBpsText by remember { mutableStateOf("") }
     var minMonthsText by remember { mutableStateOf("1") }
+    var expiryDate by remember { mutableStateOf("") }
+    var formError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         vm?.loadAdminBillingData()
     }
 
+    val isoDateRegex = remember { Regex("""^\d{4}-\d{2}-\d{2}$""") }
+    val codeRegex = remember { Regex("""^[A-Z0-9_-]{1,40}$""") }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!state.adminFeeError.isNullOrBlank()) {
+            InlineNoticeBanner(state.adminFeeError, isError = true)
+        }
         if (canWrite) {
             Surface(
                 color = SarthiColors.SurfaceWhite,
@@ -445,8 +473,21 @@ fun AdminOffersManagerTab(
                 ) {
                     Text("Create Offer / Bundle", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     OutlinedTextField(
+                        value = code,
+                        onValueChange = {
+                            code = it.uppercase(Locale.US).replace(Regex("[^A-Z0-9_-]"), "").take(40)
+                            formError = null
+                        },
+                        label = { Text("Offer Code * (e.g. EARLY2027)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = it
+                            formError = null
+                        },
                         label = { Text("Offer Title *") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -464,7 +505,14 @@ fun AdminOffersManagerTab(
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(listOf("global", "class", "student")) { s ->
-                            FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text("Scope: $s") })
+                            FilterChip(
+                                selected = scope == s,
+                                onClick = {
+                                    scope = s
+                                    if (s == "student") isPublic = false
+                                },
+                                label = { Text("Scope: $s") },
+                            )
                         }
                     }
                     if (scope == "class") {
@@ -502,52 +550,98 @@ fun AdminOffersManagerTab(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                    OutlinedTextField(
+                        value = expiryDate,
+                        onValueChange = {
+                            expiryDate = it.trim()
+                            formError = null
+                        },
+                        label = { Text("Expiry Date * (YYYY-MM-DD)") },
+                        placeholder = { Text("2027-03-31") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Visible on Public Website", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
-                        Switch(checked = isPublic, onCheckedChange = { isPublic = it })
+                        Text(
+                            if (scope == "student") "Public Website (disabled for student-scoped offers)"
+                            else "Visible on Public Website",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.Ink,
+                        )
+                        Switch(
+                            checked = if (scope == "student") false else isPublic,
+                            enabled = scope != "student",
+                            onCheckedChange = { isPublic = it },
+                        )
+                    }
+                    if (!formError.isNullOrBlank()) {
+                        InlineNoticeBanner(formError.orEmpty(), isError = true)
                     }
                     Button(
                         onClick = {
-                            if (title.isBlank()) return@Button
+                            val cleanCode = code.trim().uppercase(Locale.US)
+                            val cleanExpiry = expiryDate.trim()
+                            when {
+                                !codeRegex.matches(cleanCode) -> {
+                                    formError = "Offer code is required (1–40 uppercase letters, digits, _ or -)."
+                                    return@Button
+                                }
+                                title.isBlank() -> {
+                                    formError = "Offer title is required."
+                                    return@Button
+                                }
+                                !isoDateRegex.matches(cleanExpiry) -> {
+                                    formError = "Expiry date must be in YYYY-MM-DD format."
+                                    return@Button
+                                }
+                            }
+                            formError = null
                             val minM = minMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: 1
                             val discountPaise = if (offerType == "fixed" || offerType == "advance") {
                                 rupeesTextToPaise(amountOrBpsText) ?: 0L
                             } else 0L
                             val discountBps = if (offerType == "percentage") {
-                                ((rupeesTextToPaise(amountOrBpsText) ?: 0L)).toInt()
+                                (rupeesTextToPaise(amountOrBpsText) ?: 0L).toInt()
                             } else 0
                             val bundleTotal = if (offerType == "bundle") rupeesTextToPaise(amountOrBpsText) else null
+                            val bundleMonthsVal = if (offerType == "bundle") minM else null
                             val targets = classNamesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            val effectivePublic = if (scope == "student") false else isPublic
                             vm?.saveFeeOffer(
                                 offer = FeeOfferDto(
                                     schoolId = state.envConfig.schoolId,
+                                    code = cleanCode,
                                     title = title.trim(),
                                     description = description.trim(),
                                     offerType = offerType,
                                     scope = scope,
-                                    isPublic = isPublic,
+                                    isPublic = effectivePublic,
                                     targetClassNames = targets,
                                     discountPaise = discountPaise,
                                     discountBps = discountBps,
-                                    bundleMonths = if (offerType == "bundle") minM else null,
+                                    bundleMonths = bundleMonthsVal,
                                     bundleTotalPaise = bundleTotal,
                                     minMonths = minM,
+                                    expiryDate = cleanExpiry,
                                     isActive = true,
                                 ),
                                 isEdit = false,
                             ) { ok ->
                                 if (ok) {
+                                    code = ""
                                     title = ""
                                     description = ""
                                     amountOrBpsText = ""
+                                    expiryDate = ""
+                                    formError = null
                                 }
                             }
                         },
-                        enabled = !state.isBusy("fee_offer_save") && title.isNotBlank(),
+                        enabled = !state.isBusy("fee_offer_save"),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -578,7 +672,11 @@ fun AdminOffersManagerTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(offer.title, style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                             Text(
-                                "${offer.offerType.uppercase(Locale.US)} · ${offer.scope} · ${if (offer.isPublic) "Public" else "Private"}",
+                                buildString {
+                                    if (offer.code.isNotBlank()) append("${offer.code} · ")
+                                    append("${offer.offerType.uppercase(Locale.US)} · ${offer.scope} · ${if (offer.isPublic) "Public" else "Private"}")
+                                    if (!offer.expiryDate.isNullOrBlank()) append(" · Exp ${offer.expiryDate}")
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SarthiColors.InkSubtle,
                             )
@@ -626,6 +724,9 @@ fun AdminQrAndMonthlyRunTab(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!state.adminFeeError.isNullOrBlank()) {
+            InlineNoticeBanner(state.adminFeeError, isError = true)
+        }
         // School QR & UPI Config
         Surface(
             color = SarthiColors.SurfaceWhite,

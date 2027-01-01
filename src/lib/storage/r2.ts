@@ -2,12 +2,16 @@ export type R2Folder =
   | 'banners'
   | 'gallery'
   | 'catalog'
+  | 'logo'
   | 'admissions'
   | 'students'
+  | 'staff'
   | 'receipts'
   | 'certificates'
   | 'svg-studio'
-  | 'homework';
+  | 'homework'
+  | 'payment-qr'
+  | 'payment-proofs';
 
 export interface R2UploadResult {
   key: string;
@@ -19,6 +23,7 @@ export interface R2UploadResult {
 export interface FileValidationResult {
   ok: boolean;
   error?: string;
+  contentType?: string;
   width?: number;
   height?: number;
   magicHeaderHex?: string;
@@ -95,6 +100,15 @@ function matchesMagicSignature(bytes: Uint8Array, mimeType: string): boolean {
   return false;
 }
 
+function detectMimeFromMagicBytes(bytes: Uint8Array): string | null {
+  for (const candidate of DEFAULT_ALLOWED_TYPES) {
+    if (matchesMagicSignature(bytes, candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function readImageDimensions(file: File): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
     return Promise.resolve({});
@@ -137,7 +151,21 @@ export async function validateUploadFile(
   }
 
   const allowedTypes = options?.allowedTypes ?? DEFAULT_ALLOWED_TYPES;
-  const contentType = (file.type || '').trim().toLowerCase();
+  let contentType = (file.type || '').trim().toLowerCase();
+  const initialSliceLen =
+    !contentType || contentType === 'image/svg+xml'
+      ? Math.min(file.size, 512)
+      : Math.min(file.size, 12);
+  const headerBuffer = await file.slice(0, initialSliceLen).arrayBuffer();
+  const headerBytes = new Uint8Array(headerBuffer);
+
+  if (!contentType) {
+    const detectedMime = detectMimeFromMagicBytes(headerBytes);
+    if (detectedMime) {
+      contentType = detectedMime;
+    }
+  }
+
   if (!contentType || !allowedTypes.includes(contentType)) {
     return {
       ok: false,
@@ -145,9 +173,6 @@ export async function validateUploadFile(
     };
   }
 
-  const sliceLen = contentType === 'image/svg+xml' ? Math.min(file.size, 512) : Math.min(file.size, 12);
-  const headerBuffer = await file.slice(0, sliceLen).arrayBuffer();
-  const headerBytes = new Uint8Array(headerBuffer);
   if (!matchesMagicSignature(headerBytes, contentType)) {
     return {
       ok: false,
@@ -170,10 +195,10 @@ export async function validateUploadFile(
     ) {
       return { ok: false, error: 'Image dimensions are outside supported bounds (1x1 to 16000x16000).' };
     }
-    return { ok: true, width: dims.width, height: dims.height, magicHeaderHex };
+    return { ok: true, contentType, width: dims.width, height: dims.height, magicHeaderHex };
   }
 
-  return { ok: true, magicHeaderHex };
+  return { ok: true, contentType, magicHeaderHex };
 }
 
 function createAbortError(): Error {
@@ -213,6 +238,8 @@ export async function uploadAssetToR2WithProgress(
     throw createAbortError();
   }
 
+  const resolvedContentType = validation.contentType || file.type || 'application/octet-stream';
+
   const res = await fetch('/api/storage/r2/presign-upload', {
     method: 'POST',
     headers,
@@ -221,7 +248,7 @@ export async function uploadAssetToR2WithProgress(
       schoolId,
       folder,
       fileName: file.name,
-      contentType: file.type || 'application/octet-stream',
+      contentType: resolvedContentType,
       fileSize: file.size,
       magicHeaderHex: validation.magicHeaderHex,
       width: validation.width,
@@ -290,13 +317,13 @@ export async function uploadAssetToR2WithProgress(
       };
 
       xhr.open('PUT', uploadUrl, true);
-      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+      xhr.setRequestHeader('Content-Type', resolvedContentType);
       xhr.send(file);
     });
 
     return {
       key,
-      url: data.publicUrl || URL.createObjectURL(file),
+      url: data.publicUrl || '',
       mode: 'cloudflare-r2',
     };
   }
@@ -304,7 +331,7 @@ export async function uploadAssetToR2WithProgress(
   options?.onProgress?.(100);
   return {
     key,
-    url: URL.createObjectURL(file),
+    url: '',
     mode: 'prototype-local',
     message: data.message,
   };

@@ -62,7 +62,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import coil.compose.AsyncImage
 import com.successsarthi.app.data.model.FeeBill
 import com.successsarthi.app.data.model.FeeInvoiceDto
 import com.successsarthi.app.data.model.FeeOfferDto
@@ -76,6 +75,7 @@ import com.successsarthi.app.data.model.formatPeriodLabel
 import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.KpiCard
+import com.successsarthi.app.ui.components.SmartSchoolImage
 import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.components.UploadedMediaResult
@@ -220,6 +220,9 @@ private fun StudentFeesDashboardCard(
     var submitError by remember { mutableStateOf<String?>(null) }
     var receiptDialogOpen by remember { mutableStateOf(false) }
     var qrPreviewUrl by remember { mutableStateOf<String?>(null) }
+    var draftIdempotencyKey by remember(student.id) {
+        mutableStateOf("android_${student.id}_${UUID.randomUUID()}")
+    }
 
     LaunchedEffect(student.id) {
         vm?.loadStudentFeeOverview()
@@ -735,15 +738,27 @@ private fun StudentFeesDashboardCard(
                         )
                     }
                     if (!qrPreviewUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = qrPreviewUrl,
+                        SmartSchoolImage(
+                            url = qrPreviewUrl,
                             contentDescription = "School Payment QR Code",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .size(210.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SarthiColors.SurfaceSubtle),
-                            contentScale = ContentScale.Fit,
-                        )
+                        ) {
+                            Box(
+                                modifier = Modifier.size(210.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.QrCode2,
+                                    contentDescription = null,
+                                    tint = SarthiColors.InkSubtle,
+                                    modifier = Modifier.size(48.dp),
+                                )
+                            }
+                        }
                     }
                     if (billingSettings.payeeName.isNotBlank()) {
                         Text(
@@ -814,14 +829,14 @@ private fun StudentFeesDashboardCard(
                 )
                 UnifiedFileUploaderBar(
                     label = "Payment Screenshot",
-                    folder = "payment-proofs/${student.id}",
+                    folder = "payment-proofs",
                     allowDocuments = false,
                     allowCrop = false,
                     currentUrl = uploadedProof?.url,
                     currentName = uploadedProof?.fileName,
                     onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
                         vm?.uploadMediaToR2(
-                            folder = "payment-proofs/${student.id}",
+                            folder = "payment-proofs",
                             fileName = fileName,
                             contentType = contentType,
                             bytes = bytes,
@@ -904,7 +919,7 @@ private fun StudentFeesDashboardCard(
                                         proofStorageKey = uploadedProof?.key?.takeIf { it.isNotBlank() },
                                         remarks = remarks.takeIf { it.isNotBlank() },
                                         isAdvance = isAdvanceMode,
-                                        idempotencyKey = "android_${student.id}_${UUID.randomUUID()}",
+                                        idempotencyKey = draftIdempotencyKey,
                                     )
                                 ) { res ->
                                     if (res.isSuccess) {
@@ -912,6 +927,7 @@ private fun StudentFeesDashboardCard(
                                         remarks = ""
                                         uploadedProof = null
                                         selectedOfferId = null
+                                        draftIdempotencyKey = "android_${student.id}_${UUID.randomUUID()}"
                                     } else {
                                         submitError = res.exceptionOrNull()?.message ?: "Submission failed."
                                     }
