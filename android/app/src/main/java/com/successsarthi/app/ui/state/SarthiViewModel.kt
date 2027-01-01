@@ -46,6 +46,7 @@ import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.PublicToppers
 import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
+import com.successsarthi.app.data.model.ReminderChannelsDto
 import com.successsarthi.app.data.model.SendFeeReminderRequest
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
@@ -775,6 +776,8 @@ class SarthiViewModel(
                         async {
                             try {
                                 repo.loadAdminConsole(token)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
                             } catch (_: Exception) {
                                 null
                             }
@@ -797,6 +800,8 @@ class SarthiViewModel(
                     prefetchAdmin -> prefetchedAdminData
                     else -> try {
                         repo.loadAdminConsole(token)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
@@ -819,6 +824,8 @@ class SarthiViewModel(
                 }
                 refreshNotifications(reset = true)
                 registerDeviceFcmToken()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -1593,8 +1600,9 @@ class SarthiViewModel(
                     mustChangePassword = true,
                 )
                 repo.upsertRecords(session.idToken, "students", listOf(student), StudentRecord.serializer())
+                var feeEnrollWarning: String? = null
                 if (cleanedMonthlyPaise > 0L || cleanedOpeningPaise > 0L) {
-                    runCatching {
+                    try {
                         repo.enrollStudentFee(
                             idToken = session.idToken,
                             request = AdminEnrollFeeRequest(
@@ -1610,6 +1618,10 @@ class SarthiViewModel(
                                 openingBalancePaise = cleanedOpeningPaise,
                             ),
                         )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        feeEnrollWarning = e.message?.takeIf { it.isNotBlank() } ?: "fee plan enrollment failed"
                     }
                 }
                 _uiState.update {
@@ -1623,17 +1635,24 @@ class SarthiViewModel(
                     } else {
                         currentSnapshot.settings
                     }
+                    val baseStatus = "Student added (${if (resolvedStream == "coaching") "Coaching" else "School"}) with ID $studentId · Roll #$resolvedRollNo (default password: password)."
                     it.copy(
                         erpSnapshot = currentSnapshot.copy(
                             students = listOf(student) + currentSnapshot.students,
                             settings = nextSettings,
                         ),
-                        statusMessage = "Student added (${if (resolvedStream == "coaching") "Coaching" else "School"}) with ID $studentId · Roll #$resolvedRollNo (default password: password).",
+                        statusMessage = if (feeEnrollWarning == null) {
+                            baseStatus
+                        } else {
+                            "$baseStatus Note: $feeEnrollWarning — enroll from Billing if needed."
+                        },
                         errorMessage = null,
                     )
                 }
                 container.nfcReaderManager.resetDebounce()
                 onResult(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to add student.") }
                 onResult(false)
@@ -2932,14 +2951,25 @@ class SarthiViewModel(
                 val updated = repo.verifyFeeSubmission(token, submissionId, verifiedAmountPaise)
                 _uiState.update { prev ->
                     prev.copy(
-                        adminFeeSubmissions = prev.adminFeeSubmissions.map {
-                            if (it.id == submissionId) updated else it
+                        adminFeeSubmissions = prev.adminFeeSubmissions.map { existing ->
+                            if (existing.id == submissionId) {
+                                existing.copy(
+                                    status = updated.status.ifBlank { "verified" },
+                                    verifiedAmountPaise = updated.verifiedAmountPaise ?: verifiedAmountPaise,
+                                    receiptId = updated.receiptId ?: existing.receiptId,
+                                    receiptNumber = updated.receiptNumber ?: existing.receiptNumber,
+                                )
+                            } else {
+                                existing
+                            }
                         },
                         statusMessage = "Payment verified & receipt issued.",
                         adminFeeError = null,
                     )
                 }
                 onResult(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to verify payment.") }
                 onResult(false)
@@ -2963,14 +2993,23 @@ class SarthiViewModel(
                 val updated = repo.rejectFeeSubmission(token, submissionId, reason)
                 _uiState.update { prev ->
                     prev.copy(
-                        adminFeeSubmissions = prev.adminFeeSubmissions.map {
-                            if (it.id == submissionId) updated else it
+                        adminFeeSubmissions = prev.adminFeeSubmissions.map { existing ->
+                            if (existing.id == submissionId) {
+                                existing.copy(
+                                    status = updated.status.ifBlank { "rejected" },
+                                    rejectionReason = updated.rejectionReason ?: reason.trim(),
+                                )
+                            } else {
+                                existing
+                            }
                         },
                         statusMessage = "Payment submission rejected.",
                         adminFeeError = null,
                     )
                 }
                 onResult(true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to reject payment.") }
                 onResult(false)
@@ -3072,7 +3111,11 @@ class SarthiViewModel(
                         customMessage = cleanedMsg,
                         selectedPhones = cleanedPhones.takeIf { it.isNotEmpty() },
                         selectedEmail = cleanedEmail,
-                        channels = channels.takeIf { it.isNotEmpty() },
+                        channels = ReminderChannelsDto(
+                            sms = "sms" in channels,
+                            email = "email" in channels,
+                            portal = "portal" in channels,
+                        ),
                     ),
                 )
                 val statusParts = buildList {

@@ -1,8 +1,10 @@
 package com.successsarthi.app.data.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 
 /**
  * Integer-paise formatting helper using ZERO floating-point arithmetic.
@@ -167,6 +169,7 @@ data class FeeOfferDto(
     val updatedAt: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class FeeInvoiceDto(
     val id: String = "",
@@ -179,17 +182,24 @@ data class FeeInvoiceDto(
     val baseAmountPaise: Long = 0L,
     val discountPaise: Long = 0L,
     val lateFeePaise: Long = 0L,
+    @JsonNames("amountDuePaise")
     val totalPaise: Long = 0L,
+    @JsonNames("amountPaidPaise")
     val paidPaise: Long = 0L,
-    val duePaise: Long = 0L,
+    @SerialName("duePaise")
+    val rawDuePaise: Long? = null,
     val status: String = "unpaid", // unpaid | partial | pending_verification | paid | waived | cancelled
     val appliedOfferId: String? = null,
     val appliedOfferTitle: String? = null,
     val notes: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null,
-)
+) {
+    val duePaise: Long
+        get() = rawDuePaise ?: (totalPaise - paidPaise).coerceAtLeast(0L)
+}
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class FeePaymentSubmissionDto(
     val id: String = "",
@@ -197,16 +207,22 @@ data class FeePaymentSubmissionDto(
     val studentId: String = "",
     val studentName: String = "",
     val className: String = "",
+    @JsonNames("selectedPeriods")
     val billingPeriods: List<String> = emptyList(),
     val offerId: String? = null,
     val offerTitle: String? = null,
+    @JsonNames("submittedAmountPaise")
     val claimedAmountPaise: Long = 0L,
     val verifiedAmountPaise: Long? = null,
     val paymentMode: String = "upi",
+    @JsonNames("referenceUtr")
     val utrRef: String = "",
     val paymentDate: String = "",
+    @JsonNames("proofR2Key")
     val proofStorageKey: String = "",
+    @JsonNames("proofUrl")
     val proofDownloadUrl: String = "",
+    @JsonNames("notes")
     val remarks: String = "",
     val isAdvance: Boolean = false,
     val status: String = "pending_verification", // pending_verification | verified | rejected
@@ -234,6 +250,7 @@ data class FeeLedgerEntryDto(
     val createdAt: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class FeeReceiptDto(
     val id: String = "",
@@ -247,9 +264,11 @@ data class FeeReceiptDto(
     val baseAmountPaise: Long = 0L,
     val discountPaise: Long = 0L,
     val lateFeePaise: Long = 0L,
+    @JsonNames("amountPaise")
     val paidAmountPaise: Long = 0L,
     val advanceCreditPaise: Long = 0L,
     val paymentMode: String = "upi",
+    @JsonNames("referenceUtr")
     val utrRef: String = "",
     val issuedAt: String = "",
     val verifiedByName: String = "",
@@ -376,6 +395,13 @@ data class GenerateMonthlyBillingResponse(
 )
 
 @Serializable
+data class ReminderChannelsDto(
+    val sms: Boolean = false,
+    val email: Boolean = true,
+    val portal: Boolean = true,
+)
+
+@Serializable
 data class SendFeeReminderRequest(
     val schoolId: String,
     val studentId: String,
@@ -384,7 +410,7 @@ data class SendFeeReminderRequest(
     val customMessage: String? = null,
     val selectedPhones: List<String>? = null,
     val selectedEmail: String? = null,
-    val channels: List<String>? = null,
+    val channels: ReminderChannelsDto? = null,
 )
 
 @Serializable

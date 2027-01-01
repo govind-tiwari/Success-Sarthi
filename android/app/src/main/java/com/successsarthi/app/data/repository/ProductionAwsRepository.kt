@@ -193,7 +193,7 @@ class ProductionAwsRepository(
 
     override suspend fun deleteRecord(idToken: String, collection: String, id: String) {
         api.delete(
-            "/api/aws/erp?collection=${enc(collection)}&id=${enc(id)}",
+            "/api/aws/erp?schoolId=${enc(schoolId)}&collection=${enc(collection)}&id=${enc(id)}",
             bearerToken = idToken,
         )
     }

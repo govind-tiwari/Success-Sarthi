@@ -3163,7 +3163,9 @@ fun CloudScopeSettingsModule(
                 }
                 Text("Active: ${state.providerLabel}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.GoldDark)
                 Text(
-                    text = "UAT build connects to Vercel + Supabase (/api/uat/*). Production build switches strictly to ProductionAwsRepository (/api/aws/*) in ${state.envConfig.awsRegion}.",
+                    text = "Provider: ${state.envConfig.backendProvider.wireValue} · Route mode: ${
+                        if (state.envConfig.usesSharedApiRoutes) "shared /api/* routes" else "legacy /api/aws/* stub"
+                    } · Region: ${state.envConfig.awsRegion}.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SarthiColors.InkMuted,
                 )

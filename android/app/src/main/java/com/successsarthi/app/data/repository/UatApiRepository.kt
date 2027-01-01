@@ -56,6 +56,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.net.URLEncoder
 
@@ -79,16 +80,21 @@ private data class SyncProfilePayload(
 )
 
 /**
- * Active UAT repository backed by Vercel Next.js API routes + Supabase PostgreSQL.
- * Uses Firebase Google ID tokens for staff/admin and signed Bearer tokens for students.
+ * Shared repository backed by the Next.js API routes (/api/uat/erp, fees, attendance, etc.).
+ * - In UAT (supabase): connects to Vercel + Supabase PostgreSQL.
+ * - In Production (postgres): connects to AWS Amplify Gen 3 + managed PostgreSQL, matching the web frontend.
  */
 class UatApiRepository(
     private val envConfig: AppEnvironmentConfig,
     private val api: ApiClient,
 ) : SchoolRepository {
 
-    override val providerLabel: String = "Vercel + Supabase PostgreSQL (UAT)"
-    override val isProductionScope: Boolean = false
+    override val providerLabel: String = if (envConfig.isProduction) {
+        "AWS Amplify + PostgreSQL (Production)"
+    } else {
+        "Vercel + Supabase PostgreSQL (UAT)"
+    }
+    override val isProductionScope: Boolean = envConfig.isProduction
 
     private val schoolId: String get() = envConfig.schoolId
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -591,11 +597,24 @@ class UatApiRepository(
             payload,
             bearerToken = idToken,
         )
-        return runCatching {
-            api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
-        }.getOrElse {
-            api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
+        runCatching {
+            return api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
         }
+        val obj = api.json.parseToJsonElement(raw) as? JsonObject
+        if (obj != null && (obj.containsKey("submissionId") || obj.containsKey("status"))) {
+            return FeePaymentSubmissionDto(
+                id = obj["submissionId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: submissionId,
+                schoolId = schoolId,
+                studentId = obj["studentId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "verified",
+                verifiedAmountPaise = obj["verifiedAmountPaise"]?.jsonPrimitive?.longOrNull ?: verifiedAmountPaise,
+                receiptId = obj["receiptId"]?.jsonPrimitive?.contentOrNull,
+                receiptNumber = obj["receiptNumber"]?.jsonPrimitive?.contentOrNull,
+            )
+        }
+        return api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
     }
 
     override suspend fun rejectFeeSubmission(
@@ -612,11 +631,24 @@ class UatApiRepository(
             payload,
             bearerToken = idToken,
         )
-        return runCatching {
-            api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
-        }.getOrElse {
-            api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
+        runCatching {
+            return api.json.decodeFromString(FeeSubmissionEnvelope.serializer(), raw).submission
         }
+        val obj = api.json.parseToJsonElement(raw) as? JsonObject
+        if (obj != null && (obj.containsKey("submissionId") || obj.containsKey("status"))) {
+            return FeePaymentSubmissionDto(
+                id = obj["submissionId"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["id"]?.jsonPrimitive?.contentOrNull
+                    ?: submissionId,
+                schoolId = schoolId,
+                studentId = obj["studentId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "rejected",
+                rejectionReason = obj["reason"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["rejectionReason"]?.jsonPrimitive?.contentOrNull
+                    ?: reason.trim(),
+            )
+        }
+        return api.json.decodeFromString(FeePaymentSubmissionDto.serializer(), raw)
     }
 
     override suspend fun sendFeeReminder(

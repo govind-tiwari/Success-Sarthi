@@ -16,12 +16,16 @@ enum class AppEnvironment(val wireValue: String, val label: String) {
 
 enum class BackendProvider(val wireValue: String, val displayName: String) {
     SUPABASE("supabase", "Supabase PostgreSQL (UAT)"),
+    POSTGRES("postgres", "AWS Amplify PostgreSQL (Production)"),
     AWS("aws", "AWS Amplify Gen 2 / AppSync (Production)");
 
     companion object {
-        fun resolveFor(env: AppEnvironment): BackendProvider = when (env) {
+        fun resolveFor(env: AppEnvironment, configured: String = ""): BackendProvider = when (env) {
             AppEnvironment.UAT -> SUPABASE
-            AppEnvironment.PRODUCTION -> AWS
+            AppEnvironment.PRODUCTION -> when (configured.trim().lowercase()) {
+                "aws", "appsync" -> AWS
+                else -> POSTGRES
+            }
         }
     }
 }
@@ -37,6 +41,8 @@ data class AppEnvironmentConfig(
     val googleWebClientId: String,
 ) {
     val isProduction: Boolean get() = appEnv == AppEnvironment.PRODUCTION
+    val usePostgresApi: Boolean get() = backendProvider == BackendProvider.POSTGRES
+    val usesSharedApiRoutes: Boolean get() = !isProduction || usePostgresApi
     val isApiConfigured: Boolean get() = apiBaseUrl.startsWith("https://") || apiBaseUrl.startsWith("http://")
     val isFirebaseGoogleConfigured: Boolean
         get() = firebaseApiKey.isNotBlank() && googleWebClientId.isNotBlank()
@@ -46,7 +52,7 @@ data class AppEnvironmentConfig(
             val env = AppEnvironment.from(BuildConfig.APP_ENV)
             return AppEnvironmentConfig(
                 appEnv = env,
-                backendProvider = BackendProvider.resolveFor(env),
+                backendProvider = BackendProvider.resolveFor(env, BuildConfig.BACKEND_PROVIDER),
                 apiBaseUrl = BuildConfig.API_BASE_URL.trimEnd('/'),
                 schoolId = BuildConfig.SCHOOL_ID.ifBlank { "success-sarthi" },
                 awsRegion = BuildConfig.AWS_REGION.ifBlank { "ap-south-1" },

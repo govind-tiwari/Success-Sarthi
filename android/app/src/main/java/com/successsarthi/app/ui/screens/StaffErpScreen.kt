@@ -489,12 +489,12 @@ fun StaffErpScreen(
             if (snapshot == null) {
                 item {
                     InlineNoticeBanner(
-                        message = if (state.envConfig.isProduction) {
-                            "Live ERP data is managed in UAT mode. Please contact your school administrator."
+                        message = if (state.envConfig.isProduction && !state.envConfig.usesSharedApiRoutes) {
+                            "Live ERP data is unavailable in legacy AppSync mode. Rebuild with BACKEND_PROVIDER=postgres."
                         } else {
                             "Unable to load school workspace. Tap refresh to retry."
                         },
-                        isError = !state.envConfig.isProduction,
+                        isError = true,
                     )
                 }
                 return@LazyColumn

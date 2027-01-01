@@ -15,7 +15,7 @@ class NotificationRepository(
         fcmToken: String,
         deviceId: String?,
     ): Boolean {
-        if (envConfig.isProduction || fcmToken.isBlank()) return false
+        if (!envConfig.usesSharedApiRoutes || fcmToken.isBlank()) return false
         return try {
             val payload = apiClient.json.encodeToString(
                 FcmTokenRegisterRequest(
@@ -37,7 +37,7 @@ class NotificationRepository(
         bearerToken: String,
         fcmToken: String,
     ): Boolean {
-        if (envConfig.isProduction || fcmToken.isBlank()) return false
+        if (!envConfig.usesSharedApiRoutes || fcmToken.isBlank()) return false
         return try {
             val encSchool = URLEncoder.encode(envConfig.schoolId, "UTF-8")
             val encToken = URLEncoder.encode(fcmToken, "UTF-8")
@@ -55,7 +55,7 @@ class NotificationRepository(
         limit: Int = 20,
         offset: Int = 0,
     ): NotificationsListResponse {
-        if (envConfig.isProduction) return NotificationsListResponse()
+        if (!envConfig.usesSharedApiRoutes) return NotificationsListResponse()
         val encSchool = URLEncoder.encode(envConfig.schoolId, "UTF-8")
         val encCategory = URLEncoder.encode(category, "UTF-8")
         val path = "/api/notifications?schoolId=$encSchool&category=$encCategory&unreadOnly=$unreadOnly&limit=$limit&offset=$offset"
@@ -67,7 +67,7 @@ class NotificationRepository(
         bearerToken: String,
         notificationId: String,
     ): Boolean {
-        if (envConfig.isProduction) return false
+        if (!envConfig.usesSharedApiRoutes) return false
         return try {
             val payload = apiClient.json.encodeToString(
                 MarkNotificationReadRequest(
@@ -83,7 +83,7 @@ class NotificationRepository(
     }
 
     suspend fun markAllRead(bearerToken: String): Boolean {
-        if (envConfig.isProduction) return false
+        if (!envConfig.usesSharedApiRoutes) return false
         return try {
             val payload = apiClient.json.encodeToString(
                 MarkNotificationReadRequest(

@@ -4,15 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       env_label:
-        description: 'Target environment (uat uses Vercel + Supabase; production uses AWS Amplify)'
+        description: 'Target environment (uat uses Vercel + Supabase; production uses AWS Amplify PostgreSQL)'
         required: true
         type: choice
         default: 'uat'
         options:
           - uat
           - production
+      backend_provider:
+        description: 'Backend provider (auto resolves postgres for production, supabase for uat)'
+        required: false
+        type: choice
+        default: 'auto'
+        options:
+          - auto
+          - postgres
+          - supabase
+          - aws
       app_url:
-        description: 'Live HTTPS API base URL (Vercel URL for uat, AWS Amplify URL for production)'
+        description: 'Live HTTPS API base URL (Vercel URL for uat, AWS Amplify URL e.g. https://successsarthi.com for production)'
         required: true
         type: string
         default: 'https://success-sarthi.vercel.app'
@@ -86,12 +96,22 @@ jobs:
         id: params
         env:
           IN_ENV: ${{ inputs.env_label }}
+          IN_BACKEND: ${{ inputs.backend_provider }}
           IN_URL: ${{ inputs.app_url }}
           IN_BUILD: ${{ inputs.build_type }}
           IN_VER_NAME: ${{ inputs.version_name }}
           IN_VER_CODE: ${{ inputs.version_code }}
         run: |
           ENV_LABEL="${IN_ENV:-uat}"
+          if [ "${IN_BACKEND:-auto}" = "auto" ] || [ -z "${IN_BACKEND:-}" ]; then
+            if [ "$ENV_LABEL" = "production" ]; then
+              BACKEND_PROVIDER="postgres"
+            else
+              BACKEND_PROVIDER="supabase"
+            fi
+          else
+            BACKEND_PROVIDER="$IN_BACKEND"
+          fi
           APP_URL="${IN_URL:-https://success-sarthi.vercel.app}"
           BUILD_TYPE="${IN_BUILD:-debug}"
           VER_NAME="${IN_VER_NAME:-1.0.0}"
@@ -102,6 +122,7 @@ jobs:
             TASK="assembleDebug"
           fi
           echo "env_label=$ENV_LABEL" >> "$GITHUB_OUTPUT"
+          echo "backend_provider=$BACKEND_PROVIDER" >> "$GITHUB_OUTPUT"
           echo "app_url=$APP_URL" >> "$GITHUB_OUTPUT"
           echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
@@ -121,6 +142,7 @@ jobs:
           gradle -p android "${{ steps.params.outputs.task }}" \
             -PAPP_URL="${{ steps.params.outputs.app_url }}" \
             -PAPP_ENV_LABEL="${{ steps.params.outputs.env_label }}" \
+            -PBACKEND_PROVIDER="${{ steps.params.outputs.backend_provider }}" \
             -PVERSION_NAME="${{ steps.params.outputs.version_name }}" \
             -PVERSION_CODE="${{ steps.params.outputs.version_code }}" \
             --no-daemon

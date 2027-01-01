@@ -16,9 +16,20 @@ fun readPropOrEnv(propName: String, envName: String, defaultValue: String = ""):
 
 // Strict dual-environment setup matching src/lib/config/environment.ts:
 // - UAT (default): Vercel + Supabase via /api/uat/erp & /api/auth/student/*
-// - Production: AWS Amplify via /api/aws/* (zero Supabase credentials leaked)
+// - Production: AWS Amplify Gen 3 PostgreSQL (default: postgres) via shared /api/* routes,
+//   or legacy AppSync mode (/api/aws/*) when explicitly built with -PBACKEND_PROVIDER=aws.
 val configuredEnvTag: String = readPropOrEnv("APP_ENV_LABEL", "APP_ENV_LABEL", "uat").lowercase()
 val isProductionBuild: Boolean = configuredEnvTag == "production" || configuredEnvTag == "prod"
+val rawBackendProvider: String = readPropOrEnv(
+    "BACKEND_PROVIDER",
+    "NEXT_PUBLIC_BACKEND_PROVIDER",
+    if (isProductionBuild) "postgres" else "supabase",
+).lowercase()
+val configuredBackendProvider: String = when {
+    isProductionBuild && (rawBackendProvider == "postgres" || rawBackendProvider == "aws") -> rawBackendProvider
+    isProductionBuild -> "postgres"
+    else -> "supabase"
+}
 
 val defaultBaseUrl = if (isProductionBuild) "" else "https://success-sarthi.vercel.app"
 val explicitPropUrl: String = (project.findProperty("SARTHI_API_BASE_URL") as String?)?.trim().orEmpty()
@@ -100,7 +111,7 @@ android {
 
         buildConfigField("String", "APP_ENV", "\"${(if (isProductionBuild) "production" else "uat").escapeForBuildConfig()}\"")
         buildConfigField("String", "API_BASE_URL", "\"${configuredApiBaseUrl.escapeForBuildConfig()}\"")
-        buildConfigField("String", "BACKEND_PROVIDER", "\"${(if (isProductionBuild) "aws" else "supabase").escapeForBuildConfig()}\"")
+        buildConfigField("String", "BACKEND_PROVIDER", "\"${configuredBackendProvider.escapeForBuildConfig()}\"")
         buildConfigField("String", "SCHOOL_ID", "\"${configuredSchoolId.escapeForBuildConfig()}\"")
         buildConfigField("String", "FIREBASE_API_KEY", "\"${firebaseApiKey.escapeForBuildConfig()}\"")
         buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${firebaseProjectId.escapeForBuildConfig()}\"")

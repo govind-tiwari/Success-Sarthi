@@ -26,10 +26,12 @@ class AppContainer(application: Application) {
     val googleAuthClient: GoogleFirebaseAuthClient = GoogleFirebaseAuthClient(envConfig, apiClient)
     val nfcReaderManager: NfcReaderManager = NfcReaderManager(application.applicationContext)
 
-    // Strict environment isolation: UAT never touches AWS prod, Production never touches Supabase
-    val repository: SchoolRepository = when (envConfig.appEnv) {
-        AppEnvironment.UAT -> UatApiRepository(envConfig, apiClient)
-        AppEnvironment.PRODUCTION -> ProductionAwsRepository(envConfig, apiClient)
+    // Strict environment isolation matching Web (src/lib/backend/index.ts):
+    // - UAT (supabase) and Production (postgres / AWS Amplify Gen 3) share the Next.js /api/* contract
+    // - Explicit Production AppSync mode (aws) routes to ProductionAwsRepository (/api/aws/*)
+    val repository: SchoolRepository = when {
+        envConfig.usesSharedApiRoutes -> UatApiRepository(envConfig, apiClient)
+        else -> ProductionAwsRepository(envConfig, apiClient)
     }
 
     val attendanceProcessor: AttendanceProcessor = AttendanceProcessor(
