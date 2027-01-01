@@ -482,7 +482,6 @@ data class FeeReminderResponse(
     val channels: JsonElement? = null,
 )
 
-@Serializable
 /**
  * Admin fee change for exactly the intended month(s): scope=month uses
  * [periods]; scope=special|class uses [effectiveFromPeriod]. Reason is
