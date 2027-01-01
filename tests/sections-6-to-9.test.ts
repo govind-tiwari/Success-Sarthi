@@ -244,7 +244,7 @@ test('routes contract: enroll uses YYYY-MM period (never OPENING), student PATCH
     path.join(REPO_ROOT, 'src', 'app', 'api', 'fees', 'admin', 'remind', 'route.ts'),
     'utf8'
   );
-  assert.match(remindSrc, /buildSkippedSmsOutboxRecord/);
+  assert.match(remindSrc, /dispatchSmsWithOutbox/);
   assert.match(remindSrc, /dispatchResendEmail/);
   assert.match(remindSrc, /escapeHtml/);
   assert.match(remindSrc, /skipped_unconfigured/);

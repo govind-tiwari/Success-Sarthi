@@ -376,7 +376,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
               schoolLogoUrl={settings.schoolLogoUrl}
               schoolName={settings.schoolName}
               label="Upload or Capture School Logo"
-              hint="Square 1:1 crop recommended · PNG, JPG, WebP, or SVG"
+              hint="Square 1:1 crop recommended · PNG, JPG, WebP, GIF, BMP, HEIC, HEIF or SVG up to 5 MB"
               value={
                 settings.schoolLogoUrl
                   ? {

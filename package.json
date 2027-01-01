@@ -9,7 +9,7 @@
     "start": "next start",
     "clean": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/environment-isolation.test.ts tests/pg-client.test.ts tests/rbac-and-notifications.test.ts tests/nfc-attendance.test.ts tests/security-and-regressions.test.ts tests/notifications-system.test.ts tests/sections-customization.test.ts tests/voice-and-enrollment.test.ts tests/super-admin-and-impersonation.test.ts tests/full-stack-audit-regressions.test.ts tests/developer-control-plane.test.ts tests/fee-management-system.test.ts tests/sections-6-to-9.test.ts tests/sync-parity-regressions.test.ts tests/sync-parity-phase2.test.ts tests/sync-parity-phase3.test.ts tests/sync-parity-phase4.test.ts tests/form-ux-overhaul.test.ts"
+    "test": "tsx --test tests/environment-isolation.test.ts tests/pg-client.test.ts tests/rbac-and-notifications.test.ts tests/nfc-attendance.test.ts tests/security-and-regressions.test.ts tests/notifications-system.test.ts tests/sections-customization.test.ts tests/voice-and-enrollment.test.ts tests/super-admin-and-impersonation.test.ts tests/full-stack-audit-regressions.test.ts tests/developer-control-plane.test.ts tests/fee-management-system.test.ts tests/sections-6-to-9.test.ts tests/sync-parity-regressions.test.ts tests/sync-parity-phase2.test.ts tests/sync-parity-phase3.test.ts tests/sync-parity-phase4.test.ts tests/form-ux-overhaul.test.ts tests/httpsms-adapter.test.ts tests/image-upload.test.ts tests/fee-monthly-ledger.test.ts"
   },
   "dependencies": {
     "@aws-amplifygen3/backend-client-js": "^1.0.0",

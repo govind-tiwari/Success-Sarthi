@@ -7,6 +7,18 @@ import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
 import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
+import {
+  CONVERT_BEFORE_UPLOAD_MESSAGE,
+  IMAGE_DIMENSIONS_MESSAGE,
+  IMAGE_TOO_LARGE_MESSAGE,
+  MAGIC_HEADER_BYTES,
+  MAX_IMAGE_BYTES,
+  dimensionsWithinLimits,
+  hexToBytes,
+  normalizeClaimedMime,
+  normalizeFileNameExtension,
+  validateUploadHeader,
+} from '@/lib/storage/imageUpload';
 
 const ALLOWED_FOLDERS = new Set([
   'banners',
@@ -28,10 +40,13 @@ const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo', 'sv
 const STAFF_FOLDERS = new Set(['receipts', 'students', 'staff', 'certificates', 'admissions', 'payment-qr']);
 const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'staff', 'receipts', 'certificates', 'payment-proofs']);
 
+// Stored formats only. BMP/HEIC/HEIF are converted to WebP/JPEG by clients
+// before upload and are rejected here so they can never be stored as-is.
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/gif',
   'image/svg+xml',
   'application/pdf',
 ]);
@@ -40,12 +55,15 @@ const PUBLIC_ADMISSION_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/gif',
   'application/pdf',
 ]);
 
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
-const MAX_PUBLIC_ADMISSION_BYTES = 5 * 1024 * 1024;
-const MAX_PAYMENT_PROOF_BYTES = 5 * 1024 * 1024;
+// Every image is capped at MAX_IMAGE_BYTES (5 MiB) regardless of role or
+// folder. The larger ceilings below apply to PDFs only.
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const MAX_PUBLIC_ADMISSION_PDF_BYTES = 5 * 1024 * 1024;
+const MAX_PAYMENT_PROOF_PDF_BYTES = 5 * 1024 * 1024;
 const PUBLIC_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const PUBLIC_RATE_LIMIT_MAX = 15;
 const publicUploadHits = new Map<string, number[]>();
@@ -85,35 +103,6 @@ function checkPublicRateLimit(ip: string): { allowed: boolean; retryAfterSec?: n
   return { allowed: true };
 }
 
-function verifyMagicHeaderHex(hexInput: string, contentType: string): boolean {
-  const cleanHex = hexInput.trim().toLowerCase();
-  if (!/^[0-9a-f]+$/.test(cleanHex) || cleanHex.length < 6 || cleanHex.length % 2 !== 0) {
-    return false;
-  }
-  if (contentType === 'image/jpeg') {
-    return cleanHex.startsWith('ffd8ff');
-  }
-  if (contentType === 'image/png') {
-    return cleanHex.startsWith('89504e470d0a1a0a') || cleanHex.startsWith('89504e47');
-  }
-  if (contentType === 'image/webp') {
-    if (!cleanHex.startsWith('52494646')) return false;
-    return cleanHex.length < 24 || cleanHex.slice(16, 24) === '57454250';
-  }
-  if (contentType === 'application/pdf') {
-    return cleanHex.startsWith('25504446');
-  }
-  if (contentType === 'image/svg+xml') {
-    const decoded = Buffer.from(cleanHex, 'hex')
-      .toString('utf8')
-      .replace(/^\uFEFF/, '')
-      .trimStart()
-      .toLowerCase();
-    return decoded.startsWith('<svg') || decoded.startsWith('<?xml') || decoded.startsWith('<!--');
-  }
-  return false;
-}
-
 function sanitizeSegment(input: string, fallback: string, maxLen = 64): string {
   const cleaned = input.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, maxLen);
   return cleaned || fallback;
@@ -133,6 +122,7 @@ export async function POST(req: Request) {
       magicHeaderHex,
       width,
       height,
+      contentHash,
     } = body ?? {};
 
     const requestedFolder = typeof folder === 'string' ? folder.trim() : '';
@@ -249,21 +239,25 @@ export async function POST(req: Request) {
       }
     }
 
-    const normalizedMime = contentType.trim().toLowerCase();
+    const normalizedMime = normalizeClaimedMime(contentType);
+    const isConvertibleImage = ['image/bmp', 'image/heic', 'image/heif'].includes(normalizedMime);
+    if (isConvertibleImage) {
+      return NextResponse.json({ error: CONVERT_BEFORE_UPLOAD_MESSAGE }, { status: 400 });
+    }
     if (!identity || isStudentProofUpload) {
       if (!PUBLIC_ADMISSION_MIME_TYPES.has(normalizedMime)) {
         return NextResponse.json(
           {
             error: isStudentProofUpload
-              ? `Unsupported payment proof file type: ${contentType}. Allowed: JPEG, PNG, WebP, PDF.`
-              : `Unsupported file type for public admission upload: ${contentType}. Allowed: JPEG, PNG, WebP, PDF.`,
+              ? `Unsupported payment proof file type: ${contentType}. Allowed: JPEG, PNG, WebP, GIF, PDF.`
+              : `Unsupported file type for public admission upload: ${contentType}. Allowed: JPEG, PNG, WebP, GIF, PDF.`,
           },
           { status: 400 }
         );
       }
     } else if (!ALLOWED_MIME_TYPES.has(normalizedMime)) {
       return NextResponse.json(
-        { error: `Unsupported file type: ${contentType}. Allowed: JPEG, PNG, WebP, SVG, PDF.` },
+        { error: `Unsupported file type: ${contentType}. Allowed: JPEG, PNG, WebP, GIF, SVG, PDF.` },
         { status: 400 }
       );
     } else if (normalizedMime === 'image/svg+xml' && !isOwnerOrSuper) {
@@ -271,46 +265,105 @@ export async function POST(req: Request) {
         { error: 'Only Owner or Super Admin can upload SVG files.' },
         { status: 403 }
       );
+    } else if (normalizedMime === 'image/svg+xml' && !OWNER_ONLY_FOLDERS.has(requestedFolder)) {
+      // SVG can carry script; keep it to owner-managed public-content folders.
+      return NextResponse.json(
+        { error: 'SVG files can only be uploaded to banners, gallery, catalog, logo or svg-studio.' },
+        { status: 403 }
+      );
     }
 
-    const maxBytes = isStudentProofUpload
-      ? MAX_PAYMENT_PROOF_BYTES
+    if (typeof fileSize !== 'number' || !Number.isInteger(fileSize) || fileSize <= 0) {
+      return NextResponse.json({ error: 'fileSize must be a positive whole number of bytes.' }, { status: 400 });
+    }
+    const exactFileSize = fileSize;
+    const isImageUpload = normalizedMime.startsWith('image/');
+    if (isImageUpload && exactFileSize > MAX_IMAGE_BYTES) {
+      return NextResponse.json({ error: IMAGE_TOO_LARGE_MESSAGE }, { status: 413 });
+    }
+    const maxPdfBytes = isStudentProofUpload
+      ? MAX_PAYMENT_PROOF_PDF_BYTES
       : identity
-        ? MAX_UPLOAD_BYTES
-        : MAX_PUBLIC_ADMISSION_BYTES;
-    if (typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize <= 0 || fileSize > maxBytes) {
+        ? MAX_PDF_BYTES
+        : MAX_PUBLIC_ADMISSION_PDF_BYTES;
+    if (!isImageUpload && exactFileSize > maxPdfBytes) {
       return NextResponse.json(
-        {
-          error: `fileSize must be between 1 byte and ${
-            isStudentProofUpload || !identity ? '5 MB' : '15 MB'
-          }.`,
-        },
+        { error: `File size must be ${Math.round(maxPdfBytes / (1024 * 1024))} MB or less.` },
+        { status: 413 }
+      );
+    }
+
+    // Content sniffing is mandatory: the client must send the leading bytes
+    // and they must match the declared type. Previously this was optional,
+    // so any bytes could be stored under an image content type.
+    if (typeof magicHeaderHex !== 'string' || magicHeaderHex.length === 0) {
+      return NextResponse.json(
+        { error: 'magicHeaderHex is required so the file type can be verified.' },
         { status: 400 }
       );
     }
-    const exactFileSize = Math.floor(fileSize);
-    if (exactFileSize <= 0) {
-      return NextResponse.json({ error: 'fileSize must be at least 1 byte.' }, { status: 400 });
+    const headerBytes = hexToBytes(magicHeaderHex);
+    if (!headerBytes || headerBytes.length < 12 || headerBytes.length > MAGIC_HEADER_BYTES * 4) {
+      return NextResponse.json({ error: 'magicHeaderHex is invalid.' }, { status: 400 });
+    }
+    const sniffValidation = validateUploadHeader({
+      fileSize: exactFileSize,
+      headerBytes,
+      declaredMime: normalizedMime,
+      maxNonImageBytes: maxPdfBytes,
+      requireStoredFormat: true,
+    });
+    if (sniffValidation.ok === false) {
+      return NextResponse.json({ error: sniffValidation.error }, { status: sniffValidation.status });
     }
 
-    if (magicHeaderHex !== undefined) {
-      if (typeof magicHeaderHex !== 'string' || !verifyMagicHeaderHex(magicHeaderHex, normalizedMime)) {
+    // Raster images must declare dimensions (clients read them from the
+    // container header / decoder bounds) and stay within decompression caps.
+    // Header-parsed dimensions, when available, must agree with the claim.
+    const isRasterImage = isImageUpload && normalizedMime !== 'image/svg+xml';
+    if (isRasterImage) {
+      if (
+        typeof width !== 'number' || typeof height !== 'number' ||
+        !Number.isInteger(width) || !Number.isInteger(height)
+      ) {
         return NextResponse.json(
-          { error: 'File signature does not match the declared contentType.' },
+          { error: 'Image width and height are required.' },
           { status: 400 }
         );
       }
+      if (!dimensionsWithinLimits({ width, height })) {
+        return NextResponse.json({ error: IMAGE_DIMENSIONS_MESSAGE }, { status: 400 });
+      }
+      const headerDims = sniffValidation.dimensions;
+      if (headerDims && (headerDims.width !== width || headerDims.height !== height)) {
+        return NextResponse.json(
+          { error: 'Image dimensions do not match the file header.' },
+          { status: 400 }
+        );
+      }
+    } else if (width !== undefined || height !== undefined) {
+      if (
+        typeof width !== 'number' || typeof height !== 'number' ||
+        !dimensionsWithinLimits({ width, height })
+      ) {
+        return NextResponse.json({ error: IMAGE_DIMENSIONS_MESSAGE }, { status: 400 });
+      }
     }
 
-    if (width !== undefined && (typeof width !== 'number' || !Number.isFinite(width) || width <= 0 || width > 16000)) {
-      return NextResponse.json({ error: 'Image width must be between 1 and 16000 pixels.' }, { status: 400 });
-    }
-    if (height !== undefined && (typeof height !== 'number' || !Number.isFinite(height) || height <= 0 || height > 16000)) {
-      return NextResponse.json({ error: 'Image height must be between 1 and 16000 pixels.' }, { status: 400 });
+    if (
+      contentHash !== undefined &&
+      (typeof contentHash !== 'string' || !/^[0-9a-f]{64}$/.test(contentHash))
+    ) {
+      return NextResponse.json({ error: 'contentHash must be a SHA-256 hex digest.' }, { status: 400 });
     }
 
     const safeFolder = requestedFolder;
-    const safeFile = sanitizeSegment(path.basename(fileName), 'asset', 80);
+    // Extension comes from the sniffed type, never from the client file name.
+    const safeFile = sanitizeSegment(
+      normalizeFileNameExtension(path.basename(fileName), sniffValidation.contentType),
+      'asset',
+      80
+    );
     const uniqueFileName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
     const key = studentProofSubfolder
       ? `${safeSchool}/payment-proofs/${studentProofSubfolder}/${uniqueFileName}`

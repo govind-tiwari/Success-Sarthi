@@ -3,11 +3,12 @@ import { after, NextResponse } from 'next/server';
 import { calculateFeeQuote } from '@/lib/fees/engine';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
 import {
-  getStudentRecordFromErp,
-  getStudentRedeemedOfferIds,
+  ensureInvoiceForPeriod,
+  getStudentFinancialSnapshot,
   isValidBillingPeriod,
   mapFeeOffer,
   mapFeePaymentSubmission,
+  outstandingByPeriodForSnapshot,
   parsePositiveIntPaise,
   recordBillingAuditLog,
   todayDateIso,
@@ -120,51 +121,27 @@ export async function POST(req: Request) {
 
   const offerId = typeof body.offerId === 'string' && body.offerId.trim() ? body.offerId.trim() : null;
 
-  const [student, enrollmentRes, invoicesRes, redeemedOfferIds] = await Promise.all([
-    getStudentRecordFromErp(supabase, schoolId, studentId),
-    supabase
-      .from('student_fee_enrollments')
-      .select('monthly_fee_paise, student_name, class_name')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .maybeSingle(),
-    selectedPeriods.length > 0
-      ? supabase
-          .from('fee_invoices')
-          .select('id, billing_period, amount_due_paise, amount_paid_paise, status')
-          .eq('school_id', schoolId)
-          .eq('student_id', studentId)
-          .in('billing_period', selectedPeriods)
-      : selectedInvoiceIds.length > 0
-        ? supabase
-            .from('fee_invoices')
-            .select('id, billing_period, amount_due_paise, amount_paid_paise, status')
-            .eq('school_id', schoolId)
-            .eq('student_id', studentId)
-            .in('id', selectedInvoiceIds)
-        : supabase
-            .from('fee_invoices')
-            .select('id, billing_period, amount_due_paise, amount_paid_paise, status')
-            .eq('school_id', schoolId)
-            .eq('student_id', studentId)
-            .in('status', ['unpaid', 'partial']),
-    getStudentRedeemedOfferIds(supabase, schoolId, studentId),
-  ]);
+  // Authoritative month-wise ledger for pricing and exact-month allocation.
+  const snapshot = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
+  const student = snapshot.student;
+  const redeemedOfferIds = snapshot.redeemedOfferIds;
+  const studentName = student?.name || snapshot.enrollment?.studentName || studentCtx.loginId;
+  const className = student?.className || snapshot.enrollment?.className || '';
+  const monthlyFeePaise = snapshot.enrollment?.monthlyFeePaise ?? 0;
 
-  const studentName = student?.name || String(enrollmentRes.data?.student_name || studentCtx.loginId);
-  const className = student?.className || String(enrollmentRes.data?.class_name || '');
-  const monthlyFeePaise = Math.max(0, Math.trunc(Number(enrollmentRes.data?.monthly_fee_paise || 0)));
-
-  const matchedInvoices = (invoicesRes.data || []).filter((inv) => inv.status !== 'void');
-  const resolvedInvoiceIds =
-    selectedInvoiceIds.length > 0
-      ? matchedInvoices.filter((i) => selectedInvoiceIds.includes(String(i.id))).map((i) => String(i.id))
-      : matchedInvoices.map((i) => String(i.id));
-
+  const matchedInvoices = snapshot.invoices.filter((inv) => inv.status !== 'void');
+  const periodsFromInvoiceIds = matchedInvoices
+    .filter((inv) => selectedInvoiceIds.includes(inv.id))
+    .map((inv) => inv.billingPeriod);
+  const ledgerUnpaidPeriods = (snapshot.monthlyLedger?.rows || [])
+    .filter((row) => (row.outstandingPaise ?? 0) > 0)
+    .map((row) => row.period);
   const effectivePeriods =
     selectedPeriods.length > 0
       ? selectedPeriods
-      : Array.from(new Set(matchedInvoices.map((i) => String(i.billing_period)))).sort();
+      : selectedInvoiceIds.length > 0
+        ? Array.from(new Set(periodsFromInvoiceIds)).sort()
+        : ledgerUnpaidPeriods;
 
   if (effectivePeriods.length === 0 && !requestedAmountPaise) {
     return NextResponse.json(
@@ -173,11 +150,57 @@ export async function POST(req: Request) {
     );
   }
 
-  const existingDueByPeriod: Record<string, number> = {};
-  for (const inv of matchedInvoices) {
-    const due = Math.max(0, Math.trunc(Number(inv.amount_due_paise || 0)));
-    const paid = Math.max(0, Math.trunc(Number(inv.amount_paid_paise || 0)));
-    existingDueByPeriod[String(inv.billing_period)] = Math.max(0, due - paid);
+  const startPeriod = snapshot.monthlyLedger?.startPeriod;
+  for (const period of effectivePeriods) {
+    if (startPeriod && period < startPeriod) {
+      return NextResponse.json(
+        { error: `Billing period ${period} is before the student's joining/start month ${startPeriod}.` },
+        { status: 400 }
+      );
+    }
+  }
+  const outstandingByPeriod = outstandingByPeriodForSnapshot(
+    snapshot,
+    studentId,
+    effectivePeriods
+  );
+  const unknownPeriods = effectivePeriods.filter((p) => outstandingByPeriod[p] === null);
+  if (unknownPeriods.length > 0) {
+    return NextResponse.json(
+      {
+        error: `Historical fee for ${unknownPeriods.join(', ')} is unknown; admin reconciliation is required before payment for that month.`,
+        unknownFeePeriods: unknownPeriods,
+      },
+      { status: 409 }
+    );
+  }
+
+  // Materialise an invoice cache row for a selected month that has none
+  // (e.g. generation was missed) at exactly that month's applicable fee,
+  // so verification allocates to that month only. Existing invoices and
+  // payment transactions are untouched.
+  const resolvedInvoiceIds: string[] = [];
+  for (const period of effectivePeriods) {
+    const existing = matchedInvoices.find((inv) => inv.billingPeriod === period);
+    if (existing) {
+      resolvedInvoiceIds.push(existing.id);
+      continue;
+    }
+    const row = snapshot.monthlyLedger?.rows.find((r) => r.period === period);
+    const feePaise = row?.feePaise ?? outstandingByPeriod[period] ?? 0;
+    if (feePaise === null || feePaise <= 0) continue;
+    const ensured = await ensureInvoiceForPeriod(supabase, {
+      schoolId,
+      studentId,
+      studentName,
+      className,
+      billingPeriod: period,
+      monthlyFeePaise: feePaise,
+      dueDate: row?.dueDate || `${period}-01`,
+      notes: 'Materialised from month-wise fee ledger for exact-month payment allocation.',
+      actorId: studentCtx.studentId,
+    });
+    if (ensured.invoice) resolvedInvoiceIds.push(ensured.invoice.id);
   }
 
   // Strictly validate offer server-side
@@ -202,7 +225,7 @@ export async function POST(req: Request) {
       ? calculateFeeQuote({
           monthlyFeePaise,
           selectedPeriods: effectivePeriods,
-          existingDueByPeriod,
+          outstandingByPeriod,
           offer,
           todayIso: todayDateIso(),
           studentId,

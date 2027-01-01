@@ -674,6 +674,118 @@ export interface StudentFinancialSummary {
   outstandingPaise: number;
   pendingVerificationPaise: number;
   advanceBalancePaise: number;
+  /** Month-wise (joining..current) outstanding from the authoritative ledger. */
+  monthlyDuePaise?: number;
+  /** Non-month balance (opening/adjustment/legacy) kept separate, never allocated to a month. */
+  lumpSumDuePaise?: number;
+  monthlyFeePaise?: number;
+  openingBalancePaise?: number;
+  /** Periods whose historical applicable fee is unknown (not priced at today's fee). */
+  unknownFeePeriods?: string[];
+  overAllocatedPaise?: number;
+}
+
+// =============================================================================
+// Month-wise fee ledger (Part C) — one authoritative calculation
+// =============================================================================
+
+export type FeeAmountSource =
+  | 'month_override'
+  | 'special_fee'
+  | 'class_fee'
+  | 'invoice_base'
+  | 'enrollment_current'
+  | 'class_current'
+  | 'unknown';
+
+export interface ClassFeeHistoryEntry {
+  id: string;
+  schoolId: string;
+  className: string;
+  section: string;
+  monthlyFeePaise: number;
+  effectiveFromPeriod: string; // YYYY-MM
+  effectiveToPeriod?: string | null;
+  createdBy: string;
+  createdByName?: string | null;
+  reason?: string | null;
+  source?: string;
+  createdAt: string;
+}
+
+export interface StudentSpecialFeeHistoryEntry {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  monthlyFeePaise: number;
+  effectiveFromPeriod: string;
+  effectiveToPeriod?: string | null;
+  createdBy: string;
+  createdByName?: string | null;
+  reason?: string | null;
+  source?: string;
+  createdAt: string;
+}
+
+export interface StudentMonthFeeOverride {
+  id: string;
+  schoolId: string;
+  studentId: string;
+  billingPeriod: string;
+  monthlyFeePaise: number;
+  createdBy: string;
+  createdByName?: string | null;
+  reason: string;
+  source?: string;
+  createdAt: string;
+}
+
+export type MonthlyFeeRowStatus = 'paid' | 'partial' | 'unpaid' | 'unknown_fee';
+
+export interface MonthlyFeeLedgerRow {
+  period: string; // YYYY-MM
+  dueDate: string; // joining date for joining month, else YYYY-MM-01
+  /** Applicable fee for exactly this month; null when historically unknown. */
+  feePaise: number | null;
+  feeSource: FeeAmountSource;
+  discountPaise: number;
+  lateFeePaise: number;
+  /** fee - discount + late fee; null when fee unknown. */
+  payablePaise: number | null;
+  /** Verified allocations to exactly this month (deduped), or invoice-paid cache if larger. */
+  allocatedPaise: number;
+  allocationPaise: number;
+  invoicePaidPaise: number;
+  /** max(0, payable - allocated); null when fee unknown. */
+  outstandingPaise: number | null;
+  overAllocatedPaise: number;
+  status: MonthlyFeeRowStatus;
+  invoiceId: string | null;
+  flags: string[];
+}
+
+export interface FeeReconciliationIssue {
+  code: string;
+  period?: string;
+  detail: string;
+  amountPaise?: number;
+}
+
+export interface MonthlyFeeLedger {
+  startPeriod: string;
+  currentPeriod: string;
+  endPeriod: string | null;
+  rows: MonthlyFeeLedgerRow[];
+  /** Sum of known month outstanding (unknown-fee months excluded, listed separately). */
+  monthlyOutstandingPaise: number;
+  /** Opening/adjustment/legacy non-month outstanding, never allocated to a month. */
+  nonMonthOutstandingPaise: number;
+  totalOutstandingPaise: number;
+  totalFeePaise: number;
+  totalAllocatedPaise: number;
+  overAllocatedPaise: number;
+  unknownFeePeriods: string[];
+  reconciliation: FeeReconciliationIssue[];
 }
 
 export interface BillingAuditLog {

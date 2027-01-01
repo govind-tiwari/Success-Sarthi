@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { calculateFeeQuote } from '@/lib/fees/engine';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
-  getStudentRecordFromErp,
-  getStudentRedeemedOfferIds,
+  getStudentFinancialSnapshot,
+  outstandingByPeriodForSnapshot,
   isValidBillingPeriod,
   mapFeeOffer,
   requireFeeStaff,
@@ -58,31 +58,24 @@ export async function POST(req: Request) {
   const offerId = typeof body.offerId === 'string' ? body.offerId.trim() : '';
   const offerCode = typeof body.offerCode === 'string' ? body.offerCode.trim().toUpperCase() : '';
 
-  const [student, enrollmentRes, invoicesRes, redeemedOfferIds] = await Promise.all([
-    getStudentRecordFromErp(supabase, schoolId, studentId),
-    supabase
-      .from('student_fee_enrollments')
-      .select('monthly_fee_paise, class_name')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .maybeSingle(),
-    supabase
-      .from('fee_invoices')
-      .select('billing_period, amount_due_paise, amount_paid_paise, status')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .in('billing_period', selectedPeriods),
-    getStudentRedeemedOfferIds(supabase, schoolId, studentId),
-  ]);
-
-  const monthlyFeePaise = Math.max(0, Math.trunc(Number(enrollmentRes.data?.monthly_fee_paise || 0)));
-  const existingDueByPeriod: Record<string, number> = {};
-  for (const inv of invoicesRes.data || []) {
-    if (inv.status === 'void') continue;
-    const due = Math.max(0, Math.trunc(Number(inv.amount_due_paise || 0)));
-    const paid = Math.max(0, Math.trunc(Number(inv.amount_paid_paise || 0)));
-    existingDueByPeriod[String(inv.billing_period)] = Math.max(0, due - paid);
+  // Authoritative month-wise ledger: historical/current months quote
+  // exactly their ledger outstanding (never today's fee for a past month);
+  // future months quote the fee applicable then minus exact-month
+  // allocations already verified for that month.
+  const snapshot = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
+  const student = snapshot.student;
+  const redeemedOfferIds = snapshot.redeemedOfferIds;
+  const monthlyFeePaise = snapshot.enrollment?.monthlyFeePaise ?? 0;
+  const startPeriod = snapshot.monthlyLedger?.startPeriod;
+  for (const period of selectedPeriods) {
+    if (startPeriod && period < startPeriod) {
+      return NextResponse.json(
+        { error: `Billing period ${period} is before the student's joining/start month ${startPeriod}.` },
+        { status: 400 }
+      );
+    }
   }
+  const outstandingByPeriod = outstandingByPeriodForSnapshot(snapshot, studentId, selectedPeriods);
 
   let offer: FeeOffer | null = null;
   if (offerId || offerCode) {
@@ -93,32 +86,45 @@ export async function POST(req: Request) {
     if (offerRow) {
       offer = mapFeeOffer(offerRow as Record<string, unknown>);
     } else {
-      return NextResponse.json({
-        quote: calculateFeeQuote({
+      try {
+        return NextResponse.json({
+          quote: calculateFeeQuote({
           monthlyFeePaise,
           selectedPeriods,
-          existingDueByPeriod,
+          outstandingByPeriod,
           offer: null,
           todayIso: todayDateIso(),
           studentId,
-          className: student?.className || String(enrollmentRes.data?.class_name || ''),
-          alreadyRedeemedOfferIds: redeemedOfferIds,
-        }),
-        offerNotFound: true,
-      });
+          className: student?.className || snapshot.enrollment?.className || '',
+            alreadyRedeemedOfferIds: redeemedOfferIds,
+          }),
+          offerNotFound: true,
+        });
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Unable to quote the selected month(s).' },
+          { status: 409 }
+        );
+      }
     }
   }
 
-  const quote = calculateFeeQuote({
-    monthlyFeePaise,
-    selectedPeriods,
-    existingDueByPeriod,
-    offer,
-    todayIso: todayDateIso(),
-    studentId,
-    className: student?.className || String(enrollmentRes.data?.class_name || ''),
-    alreadyRedeemedOfferIds: redeemedOfferIds,
-  });
-
-  return NextResponse.json({ quote });
+  try {
+    const quote = calculateFeeQuote({
+      monthlyFeePaise,
+      selectedPeriods,
+      outstandingByPeriod,
+      offer,
+      todayIso: todayDateIso(),
+      studentId,
+      className: student?.className || snapshot.enrollment?.className || '',
+      alreadyRedeemedOfferIds: redeemedOfferIds,
+    });
+    return NextResponse.json({ quote, monthlyLedger: snapshot.monthlyLedger });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to quote the selected month(s).' },
+      { status: 409 }
+    );
+  }
 }

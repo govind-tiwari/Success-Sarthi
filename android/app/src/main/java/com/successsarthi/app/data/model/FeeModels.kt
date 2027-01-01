@@ -112,7 +112,7 @@ data class BillingSettingsDto(
     val qrStorageKey: String = "",
     @SerialName("qrCodeUrl")
     val qrImageUrl: String = "",
-    val dueDayOfMonth: Int = 10,
+    val dueDayOfMonth: Int = 1,
     val graceDays: Int = 5,
     val lateFeePaise: Long = 0L,
     val receiptPrefix: String = "RCP",
@@ -304,12 +304,63 @@ data class StudentFinancialSummaryDto(
     val openingBalancePaise: Long = 0L,
     val monthlyDuePaise: Long = 0L,
     val lumpSumDuePaise: Long = 0L,
+    val unknownFeePeriods: List<String> = emptyList(),
+    val overAllocatedPaise: Long = 0L,
+)
+
+/**
+ * Server-computed month-wise fee ledger row (joining..current). The APK
+ * renders these rows exactly as returned; it never recomputes dues.
+ * feePaise/outstandingPaise are null when the historical fee is unknown
+ * and flagged for admin reconciliation.
+ */
+@Serializable
+data class MonthlyFeeLedgerRowDto(
+    val period: String = "",
+    val dueDate: String = "",
+    val feePaise: Long? = null,
+    val feeSource: String = "unknown",
+    val discountPaise: Long = 0L,
+    val lateFeePaise: Long = 0L,
+    val payablePaise: Long? = null,
+    val allocatedPaise: Long = 0L,
+    val outstandingPaise: Long? = null,
+    val overAllocatedPaise: Long = 0L,
+    val status: String = "unpaid", // paid | partial | unpaid | unknown_fee
+    val invoiceId: String? = null,
+    val flags: List<String> = emptyList(),
+)
+
+@Serializable
+data class FeeReconciliationIssueDto(
+    val code: String = "",
+    val period: String? = null,
+    val detail: String = "",
+    val amountPaise: Long? = null,
+)
+
+@Serializable
+data class MonthlyFeeLedgerDto(
+    val startPeriod: String = "",
+    val currentPeriod: String = "",
+    val endPeriod: String? = null,
+    val rows: List<MonthlyFeeLedgerRowDto> = emptyList(),
+    val monthlyOutstandingPaise: Long = 0L,
+    val nonMonthOutstandingPaise: Long = 0L,
+    val totalOutstandingPaise: Long = 0L,
+    val totalFeePaise: Long = 0L,
+    val totalAllocatedPaise: Long = 0L,
+    val overAllocatedPaise: Long = 0L,
+    val unknownFeePeriods: List<String> = emptyList(),
+    val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
 )
 
 @Serializable
 data class StudentFeeOverviewResponse(
     val enrollment: StudentFeeEnrollmentDto? = null,
     val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
+    val monthlyLedger: MonthlyFeeLedgerDto? = null,
+    val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
     val invoices: List<FeeInvoiceDto> = emptyList(),
     val submissions: List<FeePaymentSubmissionDto> = emptyList(),
     val ledger: List<FeeLedgerEntryDto> = emptyList(),
@@ -328,6 +379,8 @@ data class AdminStudentFeeOverviewResponse(
     val student: StudentRecord? = null,
     val enrollment: StudentFeeEnrollmentDto? = null,
     val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
+    val monthlyLedger: MonthlyFeeLedgerDto? = null,
+    val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
     val invoices: List<FeeInvoiceDto> = emptyList(),
     val submissions: List<FeePaymentSubmissionDto> = emptyList(),
     val ledger: List<FeeLedgerEntryDto> = emptyList(),
@@ -430,6 +483,24 @@ data class FeeReminderResponse(
 )
 
 @Serializable
+/**
+ * Admin fee change for exactly the intended month(s): scope=month uses
+ * [periods]; scope=special|class uses [effectiveFromPeriod]. Reason is
+ * required server-side (audit + other-admin notification).
+ */
+@Serializable
+data class FeeChangeRequestDto(
+    val scope: String, // month | special | class
+    val monthlyFeePaise: Long,
+    val periods: List<String>? = null,
+    val effectiveFromPeriod: String? = null,
+    val effectiveToPeriod: String? = null,
+    val className: String? = null,
+    val section: String? = null,
+    val reason: String,
+)
+
+@Serializable
 data class StudentFeeUpdateRequest(
     val schoolId: String,
     val admissionType: String? = null,
@@ -439,6 +510,8 @@ data class StudentFeeUpdateRequest(
     val openingBalancePaise: Long? = null,
     val guardianPhones: List<String>? = null,
     val guardianEmail: String? = null,
+    val feeChange: FeeChangeRequestDto? = null,
+    val reason: String? = null,
 )
 
 @Serializable

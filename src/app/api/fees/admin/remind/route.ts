@@ -1,12 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
-import {
-  buildSkippedSmsOutboxRecord,
-  normalizeAndDedupePhones,
-  SMS_UNCONFIGURED_ERROR,
-} from '@/lib/fees/engine';
+import { normalizeAndDedupePhones } from '@/lib/fees/engine';
+import { dispatchSmsWithOutbox, type SmsLifecycle } from '@/lib/server/sms';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
+  getStudentFinancialSnapshot,
   getStudentRecordFromErp,
   isValidBillingPeriod,
   recordBillingAuditLog,
@@ -50,12 +48,6 @@ function extractStudentPhones(student: unknown): string[] {
     raw.push(record.guardianPhone);
   }
   return normalizeAndDedupePhones(raw);
-}
-
-function isChannelCheckConstraintError(err: { code?: string; message?: string } | null): boolean {
-  if (!err) return false;
-  if (err.code === '23514') return true;
-  return /check constraint|notification_outbox_channel_check/i.test(err.message || '');
 }
 
 export async function POST(req: Request) {
@@ -127,32 +119,35 @@ export async function POST(req: Request) {
     selectedEmailOverride = candidate;
   }
 
-  let invoiceQuery = supabase
-    .from('fee_invoices')
-    .select('billing_period, amount_due_paise, amount_paid_paise, status')
-    .eq('school_id', effectiveSchoolId)
-    .eq('student_id', studentId)
-    .in('status', ['unpaid', 'partial'])
-    .order('billing_period', { ascending: true });
-
-  if (requestedPeriods.length > 0) {
-    invoiceQuery = invoiceQuery.in('billing_period', requestedPeriods);
-  }
-
-  const [student, invoicesRes] = await Promise.all([
+  // Outstanding from the authoritative month-wise ledger (including
+  // months with no invoice), identical to portal/dashboard/APK.
+  const [student, snapshot] = await Promise.all([
     getStudentRecordFromErp(supabase, effectiveSchoolId, studentId),
-    invoiceQuery,
+    getStudentFinancialSnapshot(supabase, effectiveSchoolId, studentId),
   ]);
-
   let outstandingPaise = 0;
   const periods: string[] = [];
-  for (const inv of invoicesRes.data || []) {
-    const due = Math.max(0, Math.trunc(Number(inv.amount_due_paise || 0)));
-    const paid = Math.max(0, Math.trunc(Number(inv.amount_paid_paise || 0)));
-    if (due > paid) {
-      outstandingPaise += due - paid;
-      periods.push(String(inv.billing_period));
+  for (const row of snapshot.monthlyLedger?.rows || []) {
+    if (requestedPeriods.length > 0 && !requestedPeriods.includes(row.period)) continue;
+    if ((row.outstandingPaise ?? 0) > 0) {
+      outstandingPaise += row.outstandingPaise || 0;
+      periods.push(row.period);
     }
+  }
+  if (requestedPeriods.length === 0 && snapshot.monthlyLedger) {
+    outstandingPaise = snapshot.summary.outstandingPaise;
+  }
+  const unknownRequested = (snapshot.monthlyLedger?.unknownFeePeriods || []).filter(
+    (period) => requestedPeriods.length === 0 || requestedPeriods.includes(period)
+  );
+  if (unknownRequested.length > 0 && outstandingPaise <= 0) {
+    return NextResponse.json(
+      {
+        error: `Historical fee for ${unknownRequested.join(', ')} is unknown; admin reconciliation is required before sending a reminder for that month.`,
+        unknownFeePeriods: unknownRequested,
+      },
+      { status: 409 }
+    );
   }
 
   if (outstandingPaise <= 0) {
@@ -160,8 +155,8 @@ export async function POST(req: Request) {
       {
         error:
           requestedPeriods.length > 0
-            ? 'No pending unpaid fee invoices found for the selected billing periods.'
-            : 'This student has no pending unpaid fee invoices.',
+            ? 'No pending unpaid fee found for the selected billing periods.'
+            : 'This student has no pending unpaid fee.',
       },
       { status: 400 }
     );
@@ -226,13 +221,15 @@ export async function POST(req: Request) {
     emailError = delivery.error;
   }
 
-  // Record SMS honestly in notification_outbox as skipped_unconfigured (NEVER fake 'sent'!)
+  // SMS goes through the gated provider layer. OFF/unconfigured by default:
+  // recorded honestly as skipped_unconfigured, never faked as sent.
+  // Acceptance by a provider is queued/accepted, not delivered.
   let smsResult: {
-    status: 'skipped_unconfigured' | 'disabled';
+    status: SmsLifecycle | 'disabled';
     recipients: string[];
     error?: string;
     outboxRecorded: boolean;
-    migrationPending?: boolean;
+    results?: Array<{ recipient: string; status: SmsLifecycle; duplicate?: boolean }>;
   } = {
     status: 'disabled',
     recipients: targetPhones,
@@ -241,52 +238,46 @@ export async function POST(req: Request) {
 
   if (channels.sms) {
     const smsRecipients = targetPhones.length > 0 ? targetPhones : [studentId];
-    const nonce = randomBytes(3).toString('hex');
-    const outboxRows = smsRecipients.map((recipient, idx) => {
-      const base = buildSkippedSmsOutboxRecord({
-        recipient,
-        studentId,
-        studentName,
-        message: finalMessage,
-        periods,
-        outstandingPaise,
-      });
-      return {
-        id: `ntf_${randomBytes(8).toString('hex')}`,
-        school_id: effectiveSchoolId,
-        dedupe_key: `fee_remind_sms:${effectiveSchoolId}:${studentId}:${dedupeBucket}:${nonce}:${idx}`,
-        ...base,
-      };
-    });
-
-    const { error: smsOutboxErr } = await supabase
-      .from('notification_outbox')
-      .insert(outboxRows);
-
-    if (!smsOutboxErr) {
-      smsResult = {
-        status: 'skipped_unconfigured',
-        recipients: targetPhones,
-        error: SMS_UNCONFIGURED_ERROR,
-        outboxRecorded: true,
-      };
-    } else if (isChannelCheckConstraintError(smsOutboxErr)) {
-      // Pre-migration 0014 DB: never disguise SMS as email_resend; keep honest in audit logs
-      smsResult = {
-        status: 'skipped_unconfigured',
-        recipients: targetPhones,
-        error: SMS_UNCONFIGURED_ERROR,
-        outboxRecorded: false,
-        migrationPending: true,
-      };
-    } else {
-      smsResult = {
-        status: 'skipped_unconfigured',
-        recipients: targetPhones,
-        error: `${SMS_UNCONFIGURED_ERROR} (Outbox write warning: ${smsOutboxErr.message})`,
-        outboxRecorded: false,
-      };
+    const results = [];
+    for (const recipient of smsRecipients) {
+      // Deterministic per day/student/recipient/message: a repeat reminder
+      // the same day is deduplicated instead of double-sent or double-logged.
+      const messageHash = createHash('sha256').update(finalMessage).digest('hex').slice(0, 16);
+      results.push(
+        await dispatchSmsWithOutbox(supabase, {
+          schoolId: effectiveSchoolId,
+          to: recipient,
+          content: finalMessage,
+          idempotencyKey: `fee_remind:${effectiveSchoolId}:${studentId}:${dedupeBucket}:${recipient}:${messageHash}`,
+          eventType: 'billing.payment_reminder_sms',
+          subject: 'Fee Payment Reminder (SMS)',
+          payload: { studentId, studentName, periods, outstandingPaise },
+        })
+      );
     }
+    const statuses = results.map((r) => r.status);
+    const aggregate: SmsLifecycle = statuses.includes('delivered')
+      ? 'delivered'
+      : statuses.includes('sent')
+        ? 'sent'
+        : statuses.some((st) => ['accepted', 'queued', 'processing', 'pending'].includes(st))
+          ? 'queued'
+          : statuses.includes('failed')
+            ? 'failed'
+            : statuses.includes('expired')
+              ? 'expired'
+              : statuses[0] ?? 'skipped_unconfigured';
+    smsResult = {
+      status: aggregate,
+      recipients: targetPhones,
+      error: results.find((r) => r.error)?.error,
+      outboxRecorded: results.some((r) => r.outboxRecorded),
+      results: results.map((r) => ({
+        recipient: r.recipient ?? '',
+        status: r.status,
+        duplicate: r.duplicate,
+      })),
+    };
   }
 
   after(async () => {

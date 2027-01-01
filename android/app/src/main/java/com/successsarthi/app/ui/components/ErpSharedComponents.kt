@@ -108,6 +108,7 @@ import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import com.successsarthi.app.BuildConfig
 import com.successsarthi.app.SarthiApplication
+import com.successsarthi.app.data.ImageUploadPolicy
 import com.successsarthi.app.data.model.PublicTopper
 import com.successsarthi.app.data.model.PublicToppers
 import com.successsarthi.app.data.model.formatClassLabel
@@ -1015,51 +1016,10 @@ private fun queryDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Lo
 }
 
 private fun bytesToMagicHex(bytes: ByteArray): String =
-    bytes.take(16).joinToString("") { "%02x".format(it) }
+    ImageUploadPolicy.magicHeaderHex(bytes)
 
-private fun detectImageMimeFromMagic(header: ByteArray): String? {
-    if (header.size >= 3 &&
-        (header[0].toInt() and 0xFF) == 0xFF &&
-        (header[1].toInt() and 0xFF) == 0xD8 &&
-        (header[2].toInt() and 0xFF) == 0xFF
-    ) return "image/jpeg"
-
-    if (header.size >= 8 &&
-        (header[0].toInt() and 0xFF) == 0x89 &&
-        header[1] == 0x50.toByte() &&
-        header[2] == 0x4E.toByte() &&
-        header[3] == 0x47.toByte() &&
-        header[4] == 0x0D.toByte() &&
-        header[5] == 0x0A.toByte() &&
-        header[6] == 0x1A.toByte() &&
-        header[7] == 0x0A.toByte()
-    ) return "image/png"
-
-    if (header.size >= 12 &&
-        header[0] == 'R'.code.toByte() &&
-        header[1] == 'I'.code.toByte() &&
-        header[2] == 'F'.code.toByte() &&
-        header[3] == 'F'.code.toByte() &&
-        header[8] == 'W'.code.toByte() &&
-        header[9] == 'E'.code.toByte() &&
-        header[10] == 'B'.code.toByte() &&
-        header[11] == 'P'.code.toByte()
-    ) return "image/webp"
-
-    if (header.size >= 12 &&
-        header[4] == 'f'.code.toByte() &&
-        header[5] == 't'.code.toByte() &&
-        header[6] == 'y'.code.toByte() &&
-        header[7] == 'p'.code.toByte()
-    ) {
-        val brand = String(header, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
-        if (brand in setOf("heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1")) {
-            return "image/heic"
-        }
-    }
-
-    return null
-}
+private fun detectImageMimeFromMagic(header: ByteArray): String? =
+    ImageUploadPolicy.sniffMime(header)?.takeIf { it.startsWith("image/") }
 
 private fun isPdfMagic(header: ByteArray): Boolean =
     header.size >= 4 &&
@@ -1082,6 +1042,7 @@ fun UnifiedFileUploaderBar(
     allowDocuments: Boolean = false,
     allowCrop: Boolean = true,
     defaultAspectRatio: Float? = null,
+    // PDF ceiling only; images are always capped at ImageUploadPolicy.MAX_IMAGE_BYTES.
     maxFileBytes: Long = 15L * 1024L * 1024L,
     currentUrl: String? = null,
     currentName: String? = null,
@@ -1110,9 +1071,15 @@ fun UnifiedFileUploaderBar(
             uploadError = "Selected file is empty."
             return
         }
+        if (payload.contentType.startsWith("image/") &&
+            payload.bytes.size.toLong() > ImageUploadPolicy.MAX_IMAGE_BYTES
+        ) {
+            uploadError = ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE
+            return
+        }
         if (payload.bytes.size > maxFileBytes) {
             val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
-            uploadError = "File exceeds ${mb} MB limit."
+            uploadError = "File size must be ${mb} MB or less."
             return
         }
         uploading = true
@@ -1148,19 +1115,34 @@ fun UnifiedFileUploaderBar(
             displayName.endsWith(".jpg", true) ||
             displayName.endsWith(".jpeg", true) ||
             displayName.endsWith(".png", true) ||
-            displayName.endsWith(".webp", true)
+            displayName.endsWith(".webp", true) ||
+            displayName.endsWith(".gif", true) ||
+            displayName.endsWith(".bmp", true) ||
+            displayName.endsWith(".heif", true)
         val isPdf = mime == "application/pdf" || displayName.endsWith(".pdf", true)
 
         if (!isImage && !(allowDocuments && isPdf)) {
             uploadError = if (allowDocuments) {
-                "Unsupported file type. Choose JPEG, PNG, WebP, or PDF."
+                "Unsupported file type. Choose JPG, PNG, WebP, GIF, BMP, HEIC, HEIF, or PDF."
             } else {
-                "Unsupported image type. Choose JPEG, PNG, or WebP."
+                "Unsupported image type. Choose JPG, PNG, WebP, GIF, BMP, HEIC or HEIF."
             }
             return
         }
 
-        if (isImage && allowCrop) {
+        if (isImage) {
+            val (_, knownSize) = queryDisplayNameAndSize(context, uri)
+            if (knownSize > ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                uploadError = ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE
+                return
+            }
+        }
+
+        // GIF is uploaded as-is (crop would drop animation); SVG is not
+        // supported in the APK and fails sniffing in the raw path below.
+        val skipCrop = mime == "image/gif" || mime == "image/svg+xml" ||
+            displayName.endsWith(".gif", true) || displayName.endsWith(".svg", true)
+        if (isImage && allowCrop && !skipCrop) {
             uploadError = null
             pendingCropUriString = uri.toString()
             return
@@ -1171,13 +1153,18 @@ fun UnifiedFileUploaderBar(
                 var tempFile: File? = null
                 try {
                     val (_, queriedSize) = queryDisplayNameAndSize(context, uri)
-                    if (queriedSize > maxFileBytes) {
+                    if (isImage && queriedSize > ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                        return@withContext Result.failure(
+                            IllegalArgumentException(ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE)
+                        )
+                    }
+                    if (!isImage && queriedSize > maxFileBytes) {
                         val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
-                        return@withContext Result.failure(IllegalArgumentException("File exceeds ${mb} MB limit."))
+                        return@withContext Result.failure(IllegalArgumentException("File size must be ${mb} MB or less."))
                     }
                     val tmpDir = File(context.cacheDir, "upload_tmp").apply { mkdirs() }
                     tempFile = File(tmpDir, "raw_${System.currentTimeMillis()}_${System.nanoTime()}.bin")
-                    val headerBuf = ByteArray(16)
+                    val headerBuf = ByteArray(ImageUploadPolicy.MAGIC_HEADER_BYTES)
                     var headerLen = 0
                     var total = 0L
 
@@ -1193,9 +1180,12 @@ fun UnifiedFileUploaderBar(
                                     headerLen += copyLen
                                 }
                                 total += read
-                                if (total > maxFileBytes) {
+                                if (isImage && total > ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                                    throw IllegalArgumentException(ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE)
+                                }
+                                if (!isImage && total > maxFileBytes) {
                                     val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
-                                    throw IllegalArgumentException("File exceeds ${mb} MB limit.")
+                                    throw IllegalArgumentException("File size must be ${mb} MB or less.")
                                 }
                                 fos.write(buf, 0, read)
                             }
@@ -1226,11 +1216,11 @@ fun UnifiedFileUploaderBar(
                                 )
                             )
                         }
-                        sniffedImageMime == "image/heic" || (sniffedImageMime == null && isHeicHint) -> {
+                        sniffedImageMime in ImageUploadPolicy.CONVERTIBLE_IMAGE_MIME_TYPES || (sniffedImageMime == null && isHeicHint) -> {
                             val bmp = decodeSampledBitmapWithExif(context.applicationContext, Uri.fromFile(tempFile), maxDim = 1600)
                                 ?: return@withContext Result.failure(
                                     IllegalArgumentException(
-                                        "HEIC/HEIF images could not be converted to JPEG on this device. Please choose a JPEG, PNG, or WebP image."
+                                        "This image could not be converted to JPEG on this device. Please choose a JPG, PNG, or WebP image."
                                     )
                                 )
                             val out = ByteArrayOutputStream(64 * 1024)
@@ -1240,7 +1230,7 @@ fun UnifiedFileUploaderBar(
                             if (!bmp.isRecycled) bmp.recycle()
                             if (!ok) {
                                 return@withContext Result.failure(
-                                    IllegalArgumentException("Failed to convert HEIC/HEIF image to JPEG.")
+                                    IllegalArgumentException("Failed to convert this image to JPEG.")
                                 )
                             }
                             val jpegBytes = out.toByteArray()
@@ -1252,6 +1242,28 @@ fun UnifiedFileUploaderBar(
                                     width = w,
                                     height = h,
                                     magicHex = bytesToMagicHex(jpegBytes),
+                                )
+                            )
+                        }
+                        sniffedImageMime == "image/gif" -> {
+                            // Preserved as-is so animation is not lost.
+                            val dims = ImageUploadPolicy.gifDimensions(header)
+                                ?: return@withContext Result.failure(
+                                    IllegalArgumentException("Image file appears corrupted or unreadable.")
+                                )
+                            if (!ImageUploadPolicy.dimensionsWithinLimits(dims.first, dims.second)) {
+                                return@withContext Result.failure(
+                                    IllegalArgumentException(ImageUploadPolicy.IMAGE_DIMENSIONS_MESSAGE)
+                                )
+                            }
+                            Result.success(
+                                PendingUploadPayload(
+                                    fileName = ImageUploadPolicy.normalizeFileNameExtension(finalName, "image/gif"),
+                                    contentType = "image/gif",
+                                    bytes = tempFile.readBytes(),
+                                    width = dims.first,
+                                    height = dims.second,
+                                    magicHex = bytesToMagicHex(header),
                                 )
                             )
                         }
@@ -1279,14 +1291,26 @@ fun UnifiedFileUploaderBar(
                                     }
                                 }
                             }
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                return@withContext Result.failure(
+                                    IllegalArgumentException("Image file appears corrupted or unreadable.")
+                                )
+                            }
+                            if (!ImageUploadPolicy.dimensionsWithinLimits(bounds.outWidth, bounds.outHeight)) {
+                                return@withContext Result.failure(
+                                    IllegalArgumentException(ImageUploadPolicy.IMAGE_DIMENSIONS_MESSAGE)
+                                )
+                            }
                             val bytes = tempFile.readBytes()
                             Result.success(
                                 PendingUploadPayload(
-                                    fileName = finalName,
-                                    contentType = sniffedImageMime!!,
+                                    fileName = ImageUploadPolicy.normalizeFileNameExtension(finalName, sniffedImageMime!!),
+                                    contentType = sniffedImageMime,
                                     bytes = bytes,
-                                    width = null,
-                                    height = null,
+                                    width = bounds.outWidth,
+                                    height = bounds.outHeight,
                                     magicHex = bytesToMagicHex(header),
                                 )
                             )
@@ -1295,9 +1319,9 @@ fun UnifiedFileUploaderBar(
                             Result.failure(
                                 IllegalArgumentException(
                                     if (allowDocuments) {
-                                        "Unsupported or unreadable file format. Choose JPEG, PNG, WebP, or PDF."
+                                        "Unsupported or unreadable file format. Choose JPG, PNG, WebP, GIF, BMP, HEIC, HEIF, or PDF."
                                     } else {
-                                        "Unsupported or unreadable image format. Choose JPEG, PNG, or WebP."
+                                        "Unsupported or unreadable image format. Choose JPG, PNG, WebP, GIF, BMP, HEIC or HEIF."
                                     }
                                 )
                             )
@@ -1416,7 +1440,7 @@ fun UnifiedFileUploaderBar(
                 OutlinedButton(
                     onClick = {
                         documentLauncher.launch(
-                            arrayOf("application/pdf", "image/jpeg", "image/png", "image/webp")
+                            arrayOf("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/heic", "image/heif")
                         )
                     },
                     enabled = !uploading,
@@ -1493,6 +1517,7 @@ fun UnifiedFileUploaderBar(
                             currentUrl.endsWith(".jpeg", true) ||
                             currentUrl.endsWith(".png", true) ||
                             currentUrl.endsWith(".webp", true) ||
+                            currentUrl.endsWith(".gif", true) ||
                             !allowDocuments
                         )
                     if (isImagePreview && !currentUrl.isNullOrBlank()) {

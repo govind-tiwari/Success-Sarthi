@@ -16,6 +16,7 @@ import {
   mapStudentFeeEnrollment,
   parseNonNegativeIntPaise,
   recordBillingAuditLog,
+  seedFeeHistoryAtEnrollment,
   requireFeeStaff,
   syncLegacyStudentFeeDue,
   todayDateIso,
@@ -219,7 +220,8 @@ export async function POST(req: Request) {
       className,
       billingPeriod: startPeriod,
       monthlyFeePaise,
-      dueDayOfMonth: settings.dueDayOfMonth,
+      // Joining month is due on the joining date; later months on the 1st.
+      dueDate: startPeriod === joiningDate.slice(0, 7) ? joiningDate : `${startPeriod}-01`,
       notes:
         admissionType === 'old'
           ? `Full-month tuition invoice (old student pending from ${startPeriod})`
@@ -229,6 +231,19 @@ export async function POST(req: Request) {
     initialInvoice = invResult.invoice;
     initialInvoiceCreated = invResult.created;
   }
+
+  const feeHistorySeed = await seedFeeHistoryAtEnrollment(supabase, {
+    schoolId: effectiveSchoolId,
+    studentId,
+    className,
+    section,
+    monthlyFeePaise,
+    startPeriod,
+    isSpecialFee: body.isSpecialFee === true,
+    actorId: user.internalUserId,
+    actorName: user.displayName || user.email || user.role,
+    actorRole: user.role,
+  });
 
   if (openingBalancePaise > 0) {
     const { data: existingInvoices } = await supabase
@@ -357,6 +372,7 @@ export async function POST(req: Request) {
   });
 
   return NextResponse.json({
+    feeHistorySeed,
     enrollment,
     admissionType,
     joiningDate,

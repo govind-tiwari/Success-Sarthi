@@ -59,9 +59,38 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/png',
   'image/webp',
+  'image/gif',
   'image/svg+xml',
   'application/pdf',
 ]);
+
+// Mirrors src/lib/storage/imageUpload.ts. This legacy Express surface has no
+// auth of its own; the Next.js presign route is the production path.
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_TOO_LARGE_MESSAGE = 'Image size must not exceed 5 MB.';
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+  'application/pdf': 'pdf',
+};
+
+function sniffMimeFromHex(hex: string): string | null {
+  const clean = hex.trim().toLowerCase();
+  if (!/^[0-9a-f]+$/.test(clean) || clean.length % 2 !== 0) return null;
+  const bytes = Buffer.from(clean, 'hex');
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes.subarray(1, 4).toString('ascii') === 'PNG') return 'image/png';
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  const gif = bytes.subarray(0, 6).toString('ascii');
+  if (gif === 'GIF87a' || gif === 'GIF89a') return 'image/gif';
+  if (bytes.subarray(0, 5).toString('ascii') === '%PDF-') return 'application/pdf';
+  const text = bytes.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
+  if (text.startsWith('<svg') || ((text.startsWith('<?xml') || text.startsWith('<!--')) && text.includes('<svg'))) return 'image/svg+xml';
+  return null;
+}
 
 function sanitizeSegment(input: string, fallback: string, maxLen = 64): string {
   const cleaned = input.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.{2,}/g, '_').slice(0, maxLen);
@@ -120,23 +149,50 @@ async function createServer() {
   // Cloudflare R2 presigned PUT upload URL generator
   app.post('/api/storage/r2/presign-upload', async (req, res) => {
     try {
-      const { schoolId = 'success-sarthi', folder = 'gallery', fileName, contentType, fileSize } = req.body ?? {};
+      const { schoolId = 'success-sarthi', folder = 'gallery', fileName, contentType, fileSize, magicHeaderHex, width, height } = req.body ?? {};
       if (typeof fileName !== 'string' || typeof contentType !== 'string') {
         res.status(400).json({ error: 'fileName and contentType are required.' });
         return;
       }
-      if (!ALLOWED_MIME_TYPES.has(contentType)) {
-        res.status(400).json({ error: `Unsupported file type: ${contentType}. Allowed: JPEG, PNG, WebP, SVG, PDF.` });
+      if (['image/bmp', 'image/heic', 'image/heif'].includes(contentType)) {
+        res.status(400).json({ error: 'BMP and HEIC/HEIF images must be converted to JPG, PNG or WebP before upload.' });
         return;
       }
-      if (typeof fileSize === 'number' && fileSize > 15 * 1024 * 1024) {
-        res.status(400).json({ error: 'File exceeds 15 MB limit.' });
+      if (!ALLOWED_MIME_TYPES.has(contentType)) {
+        res.status(400).json({ error: `Unsupported file type: ${contentType}. Allowed: JPEG, PNG, WebP, GIF, SVG, PDF.` });
+        return;
+      }
+      if (typeof fileSize !== 'number' || !Number.isInteger(fileSize) || fileSize <= 0) {
+        res.status(400).json({ error: 'fileSize must be a positive whole number of bytes.' });
+        return;
+      }
+      if (contentType.startsWith('image/') && fileSize > MAX_IMAGE_BYTES) {
+        res.status(413).json({ error: IMAGE_TOO_LARGE_MESSAGE });
+        return;
+      }
+      if (!contentType.startsWith('image/') && fileSize > 15 * 1024 * 1024) {
+        res.status(413).json({ error: 'File size must be 15 MB or less.' });
+        return;
+      }
+      if (typeof magicHeaderHex !== 'string' || sniffMimeFromHex(magicHeaderHex) !== contentType) {
+        res.status(400).json({ error: 'File signature does not match the declared contentType.' });
+        return;
+      }
+      if (contentType.startsWith('image/') && contentType !== 'image/svg+xml') {
+        if (typeof width !== 'number' || typeof height !== 'number' || width < 1 || height < 1 || width > 12000 || height > 12000 || width * height > 40_000_000) {
+          res.status(400).json({ error: 'Image dimensions are too large. Maximum is 12000 x 12000 pixels and 40 megapixels.' });
+          return;
+        }
+      }
+      if (!ALLOWED_FOLDERS.has(String(folder))) {
+        res.status(400).json({ error: `Invalid or missing upload folder: "${String(folder)}".` });
         return;
       }
 
       const safeSchool = sanitizeSegment(String(schoolId), 'success-sarthi', 40);
-      const safeFolder = ALLOWED_FOLDERS.has(String(folder)) ? String(folder) : 'gallery';
-      const safeFile = sanitizeSegment(path.basename(fileName), 'asset', 80);
+      const safeFolder = String(folder);
+      const canonicalName = `${path.basename(fileName).replace(/\.[^.]*$/, '') || 'asset'}.${MIME_TO_EXT[contentType]}`;
+      const safeFile = sanitizeSegment(canonicalName, 'asset', 80);
       const key = `${safeSchool}/${safeFolder}/${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${safeFile}`;
 
       const r2 = getR2Client();
@@ -155,6 +211,7 @@ async function createServer() {
         Bucket: r2.bucket,
         Key: key,
         ContentType: contentType,
+        ContentLength: fileSize,
       });
       const uploadUrl = await getSignedUrl(r2.client, command, { expiresIn: 300 });
       const publicUrl = r2.publicBaseUrl ? `${r2.publicBaseUrl.replace(/\/$/, '')}/${key}` : null;

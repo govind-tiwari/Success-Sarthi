@@ -12,6 +12,16 @@ import {
   X,
 } from 'lucide-react';
 import { ImageCropDialog, type CropPreset } from './ImageCropDialog';
+import {
+  IMAGE_TOO_LARGE_MESSAGE,
+  MAGIC_HEADER_BYTES,
+  MAX_IMAGE_BYTES,
+  bytesToHex,
+  normalizeClaimedMime,
+  sha256Hex,
+  sniffMime,
+  validateUploadHeader,
+} from '@/lib/storage/imageUpload';
 import { SchoolLogoLoader } from './SchoolLogoLoader';
 import { SafeImage } from '../SafeImage';
 
@@ -37,6 +47,17 @@ export interface UploadedAsset {
   contentType: string;
   size: number;
   mode?: string;
+  width?: number;
+  height?: number;
+  contentHash?: string;
+}
+
+export interface UploadFileMeta {
+  contentType: string;
+  width?: number;
+  height?: number;
+  contentHash?: string;
+  magicHeaderHex: string;
 }
 
 export interface UnifiedFileUploaderProps {
@@ -66,38 +87,30 @@ interface UploadTask {
   id: string;
   file: File;
   signature: string;
-  contentType: string;
+  meta: UploadFileMeta;
   progress: number;
-  status: 'uploading' | 'error';
+  status: 'queued' | 'uploading' | 'error';
   error?: string;
   replaceKey?: string;
+  previewUrl?: string;
 }
 
 interface CropQueueItem {
   file: File;
   signature: string;
-  contentType: string;
+  meta: UploadFileMeta;
   replaceAsset?: UploadedAsset;
 }
 
-const DEFAULT_ACCEPT = 'image/jpeg,image/png,image/webp,image/svg+xml,application/pdf';
-const RASTER_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const SUPPORTED_MIME_TYPES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/svg+xml',
-  'application/pdf',
-]);
+const MAX_CONCURRENT_UPLOADS = 3;
+const MAX_FILES_PER_BATCH = 30;
 
-const EXT_TO_MIME: Record<string, string> = {
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  png: 'image/png',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  pdf: 'application/pdf',
-};
+const DEFAULT_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,image/bmp,image/heic,image/heif,image/svg+xml,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.heic,.heif,.svg,.pdf';
+// Crop re-encodes, so it is limited to still raster formats. GIF is uploaded
+// as-is to preserve animation; SVG/PDF are never cropped.
+const CROPPABLE_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const HEADER_SLICE_BYTES = 256 * 1024;
 
 function inferPresetFromFolder(folder: UploadFolder): CropPreset {
   switch (folder) {
@@ -133,118 +146,111 @@ function matchesAcceptRule(file: File, resolvedMime: string, accept?: string): b
 
   const lowerName = file.name.toLowerCase();
   const lowerMime = resolvedMime.toLowerCase();
+  // A converted BMP/HEIC becomes WebP/JPEG, so accept it when the field
+  // accepts the conversion target even if it does not list the source type.
+  const convertible = ['image/bmp', 'image/heic', 'image/heif'].includes(lowerMime);
 
   return rules.some((rule) => {
-    if (rule.startsWith('.')) return lowerName.endsWith(rule);
+    if (rule.startsWith('.')) {
+      if (lowerName.endsWith(rule)) return true;
+      return convertible && (rule === '.webp' || rule === '.jpg' || rule === '.jpeg');
+    }
     if (rule.endsWith('/*')) return lowerMime.startsWith(rule.slice(0, -1));
-    return lowerMime === rule;
+    if (lowerMime === rule) return true;
+    return convertible && (rule === 'image/webp' || rule === 'image/jpeg');
   });
 }
 
-async function detectMagicMime(file: File): Promise<string | null> {
-  const headerSlice = await file.slice(0, 16).arrayBuffer();
-  const bytes = new Uint8Array(headerSlice);
-
-  // JPEG: FF D8 FF
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
+async function readDecodedDimensions(
+  file: File
+): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('decode failed'));
+      img.src = url;
+    });
+    return { width: img.naturalWidth, height: img.naturalHeight };
+  } catch {
+    return { loadFailed: true };
+  } finally {
+    URL.revokeObjectURL(url);
   }
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47 &&
-    bytes[4] === 0x0d &&
-    bytes[5] === 0x0a &&
-    bytes[6] === 0x1a &&
-    bytes[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  // WebP: RIFF....WEBP
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-  // PDF: %PDF-
-  if (
-    bytes.length >= 5 &&
-    bytes[0] === 0x25 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x44 &&
-    bytes[3] === 0x46 &&
-    bytes[4] === 0x2d
-  ) {
-    return 'application/pdf';
-  }
-
-  // SVG: XML or <svg tag in leading text
-  const textSample = (await file.slice(0, 1024).text()).replace(/^\uFEFF/, '').trimStart().toLowerCase();
-  if (textSample.startsWith('<svg') || (textSample.startsWith('<?xml') && textSample.includes('<svg'))) {
-    return 'image/svg+xml';
-  }
-
-  return null;
 }
 
 async function validateFileForUpload(
   file: File,
-  maxSizeMb: number,
+  maxPdfMb: number,
   accept?: string
-): Promise<{ ok: true; contentType: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; meta: UploadFileMeta; needsConversion: boolean }
+  | { ok: false; error: string }
+> {
   if (file.size <= 0) {
     return { ok: false, error: `"${file.name}" is empty (0 bytes).` };
   }
 
-  const maxBytes = maxSizeMb * 1024 * 1024;
-  if (file.size > maxBytes) {
-    return {
-      ok: false,
-      error: `"${file.name}" (${formatFileSize(file.size)}) exceeds the ${maxSizeMb} MB limit.`,
-    };
+  const headerBytes = new Uint8Array(
+    await file.slice(0, Math.min(file.size, HEADER_SLICE_BYTES)).arrayBuffer()
+  );
+  const sniffed = sniffMime(headerBytes);
+  const claimed = normalizeClaimedMime(file.type);
+  const looksLikeImage = sniffed?.startsWith('image/') ?? claimed.startsWith('image/');
+
+  // One rule everywhere: an image over 5 MiB gets exactly this message.
+  if (looksLikeImage && file.size > MAX_IMAGE_BYTES) {
+    return { ok: false, error: IMAGE_TOO_LARGE_MESSAGE };
+  }
+  if (!looksLikeImage && file.size > maxPdfMb * 1024 * 1024) {
+    return { ok: false, error: `File size must be ${maxPdfMb} MB or less.` };
   }
 
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  const claimedMime = file.type || EXT_TO_MIME[ext] || '';
-
-  const detectedMime = await detectMagicMime(file);
-  if (!detectedMime) {
-    return {
-      ok: false,
-      error: `"${file.name}" is not a valid JPEG, PNG, WebP, SVG, or PDF file (file signature check failed).`,
-    };
+  if (sniffed && !matchesAcceptRule(file, sniffed, accept)) {
+    return { ok: false, error: `"${file.name}" (${sniffed}) is not accepted for this field.` };
   }
 
-  if (claimedMime && SUPPORTED_MIME_TYPES.has(claimedMime) && claimedMime !== detectedMime) {
-    return {
-      ok: false,
-      error: `"${file.name}" content (${detectedMime}) does not match its file extension or MIME type (${claimedMime}).`,
-    };
+  const svgText = sniffed === 'image/svg+xml' ? await file.text() : null;
+  const validation = validateUploadHeader({
+    fileSize: file.size,
+    headerBytes,
+    declaredMime: file.type || null,
+    maxNonImageBytes: maxPdfMb * 1024 * 1024,
+    svgText,
+  });
+  if (validation.ok === false) {
+    return { ok: false, error: validation.error };
   }
 
-  if (!SUPPORTED_MIME_TYPES.has(detectedMime)) {
-    return { ok: false, error: `Unsupported file type: ${detectedMime}.` };
+  let width = validation.dimensions?.width;
+  let height = validation.dimensions?.height;
+  if (
+    validation.contentType.startsWith('image/') &&
+    validation.contentType !== 'image/svg+xml' &&
+    !validation.needsConversion &&
+    (!width || !height)
+  ) {
+    const dims = await readDecodedDimensions(file);
+    if (dims.loadFailed) {
+      return { ok: false, error: `"${file.name}" appears corrupted or unreadable.` };
+    }
+    width = width ?? dims.width;
+    height = height ?? dims.height;
   }
 
-  if (!matchesAcceptRule(file, detectedMime, accept)) {
-    return {
-      ok: false,
-      error: `"${file.name}" (${detectedMime}) is not accepted for this field.`,
-    };
-  }
-
-  return { ok: true, contentType: detectedMime };
+  const contentHash = (await sha256Hex(await file.arrayBuffer())) ?? undefined;
+  return {
+    ok: true,
+    needsConversion: validation.needsConversion,
+    meta: {
+      contentType: validation.contentType,
+      width,
+      height,
+      contentHash,
+      magicHeaderHex: bytesToHex(headerBytes.subarray(0, MAGIC_HEADER_BYTES)),
+    },
+  };
 }
 
 export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
@@ -269,7 +275,8 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   disabled = false,
   className = '',
 }) => {
-  const effectiveMaxSizeMb = maxSizeMb ?? (allowUnauthenticated ? 5 : 15);
+  // maxSizeMb governs PDFs only; images are always capped at 5 MiB.
+  const maxPdfMb = maxSizeMb ?? (allowUnauthenticated ? 5 : 15);
   const inputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -277,6 +284,9 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const localObjectUrlsRef = useRef<Set<string>>(new Set());
   const fileCacheRef = useRef<Map<string, File>>(new Map());
+  const uploadQueueRef = useRef<Array<() => Promise<void>>>([]);
+  const activeUploadsRef = useRef(0);
+  const uploadedHashesRef = useRef<Set<string>>(new Set());
 
   const [isDragging, setIsDragging] = useState(false);
   const [tasks, setTasks] = useState<UploadTask[]>([]);
@@ -297,14 +307,20 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
 
   const assetsRef = useRef<UploadedAsset[]>(assets);
   assetsRef.current = assets;
+  const tasksRef = useRef<UploadTask[]>(tasks);
+  tasksRef.current = tasks;
+  const cropQueueRef = useRef<CropQueueItem[]>(cropQueue);
+  cropQueueRef.current = cropQueue;
 
   // Cleanup active XHR requests and created object URLs on unmount
   useEffect(() => {
     const controllers = controllersRef.current;
     const urls = localObjectUrlsRef.current;
+    const queue = uploadQueueRef.current;
     return () => {
       controllers.forEach((ctrl) => ctrl.abort());
       controllers.clear();
+      queue.length = 0;
       urls.forEach((url) => URL.revokeObjectURL(url));
       urls.clear();
     };
@@ -323,21 +339,37 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
     }
   }, []);
 
-  const xhrUpload = useCallback(
-    async (
-      file: File,
-      contentType: string,
-      signal: AbortSignal,
-      onProgress: (pct: number) => void
-    ): Promise<UploadedAsset> => {
+  const deleteRemoteAsset = useCallback(
+    async (asset: UploadedAsset): Promise<void> => {
       const headers: Record<string, string> = allowUnauthenticated
         ? { 'Content-Type': 'application/json' }
         : await (await import('@/lib/backend/providers/firebase/auth')).getFirebaseAuthHeaders();
+      const res = await fetch('/api/storage/r2/delete', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ key: asset.key, schoolId }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Failed to delete remote file.');
+      }
+    },
+    [allowUnauthenticated, schoolId]
+  );
 
-      const headerBytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-      const magicHeaderHex = Array.from(headerBytes)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+  const xhrUpload = useCallback(
+    async (
+      file: File,
+      meta: UploadFileMeta,
+      signal: AbortSignal,
+      onProgress: (pct: number) => void
+    ): Promise<UploadedAsset> => {
+      if (meta.contentType.startsWith('image/') && file.size > MAX_IMAGE_BYTES) {
+        throw new Error(IMAGE_TOO_LARGE_MESSAGE);
+      }
+      const headers: Record<string, string> = allowUnauthenticated
+        ? { 'Content-Type': 'application/json' }
+        : await (await import('@/lib/backend/providers/firebase/auth')).getFirebaseAuthHeaders();
 
       const presignRes = await fetch('/api/storage/r2/presign-upload', {
         method: 'POST',
@@ -347,9 +379,12 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           schoolId,
           folder,
           fileName: file.name,
-          contentType,
+          contentType: meta.contentType,
           fileSize: file.size,
-          magicHeaderHex,
+          magicHeaderHex: meta.magicHeaderHex,
+          width: meta.width,
+          height: meta.height,
+          contentHash: meta.contentHash,
         }),
       });
 
@@ -373,7 +408,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           signal.addEventListener('abort', abortHandler, { once: true });
 
           xhr.open('PUT', data.uploadUrl!);
-          xhr.setRequestHeader('Content-Type', contentType);
+          xhr.setRequestHeader('Content-Type', meta.contentType);
 
           xhr.upload.onprogress = (event) => {
             if (event.lengthComputable && event.total > 0) {
@@ -415,9 +450,12 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           key: resolvedKey,
           url: persistedUrl,
           name: file.name,
-          contentType,
+          contentType: meta.contentType,
           size: file.size,
           mode: data.mode || 'cloudflare-r2',
+          width: meta.width,
+          height: meta.height,
+          contentHash: meta.contentHash,
         };
       }
 
@@ -429,19 +467,36 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         key: localKey,
         url: '',
         name: file.name,
-        contentType,
+        contentType: meta.contentType,
         size: file.size,
         mode: data.mode || 'prototype-local',
+        width: meta.width,
+        height: meta.height,
+        contentHash: meta.contentHash,
       };
     },
     [allowUnauthenticated, createTrackedObjectUrl, folder, schoolId]
   );
 
+  const pumpUploadQueue = useCallback(() => {
+    while (activeUploadsRef.current < MAX_CONCURRENT_UPLOADS && uploadQueueRef.current.length > 0) {
+      const job = uploadQueueRef.current.shift()!;
+      activeUploadsRef.current += 1;
+      void job().finally(() => {
+        activeUploadsRef.current -= 1;
+        pumpUploadQueue();
+      });
+    }
+  }, []);
+
   const startUpload = useCallback(
-    async (file: File, contentType: string, signature: string, replaceAsset?: UploadedAsset) => {
+    (file: File, meta: UploadFileMeta, signature: string, replaceAsset?: UploadedAsset) => {
       const taskId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const controller = new AbortController();
       controllersRef.current.set(taskId, controller);
+      const previewUrl = meta.contentType.startsWith('image/')
+        ? createTrackedObjectUrl(file)
+        : undefined;
 
       setTasks((prev) => [
         ...prev,
@@ -449,66 +504,99 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
           id: taskId,
           file,
           signature,
-          contentType,
-          progress: 5,
-          status: 'uploading',
+          meta,
+          progress: 0,
+          status: 'queued',
           replaceKey: replaceAsset?.key,
+          previewUrl,
         },
       ]);
-      setAnnouncement(`Uploading ${file.name}`);
 
-      try {
-        const uploaded = await xhrUpload(file, contentType, controller.signal, (pct) => {
-          setTasks((prev) =>
-            prev.map((t) => (t.id === taskId ? { ...t, progress: pct } : t))
-          );
-        });
-
-        controllersRef.current.delete(taskId);
-        fileCacheRef.current.set(uploaded.key, file);
-        setTasks((prev) => prev.filter((t) => t.id !== taskId));
-
-        if (replaceAsset) {
-          revokeTrackedUrlIfOwned(replaceAsset.url);
-          setLocalPreviews((prev) => {
-            const oldPreview = prev[replaceAsset.key];
-            if (!oldPreview) return prev;
-            revokeTrackedUrlIfOwned(oldPreview);
-            const next = { ...prev };
-            delete next[replaceAsset.key];
-            return next;
-          });
-        }
-
-        if (multiple) {
-          const currentList = assetsRef.current;
-          const nextList = replaceAsset
-            ? currentList.map((item) => (item.key === replaceAsset.key ? uploaded : item))
-            : [...currentList, uploaded];
-          assetsRef.current = nextList;
-          onUploaded?.(nextList);
-        } else {
-          assetsRef.current = [uploaded];
-          onUploaded?.(uploaded);
-        }
-        setAnnouncement(`Uploaded ${file.name}`);
-      } catch (err) {
-        controllersRef.current.delete(taskId);
-        if (err instanceof DOMException && err.name === 'AbortError') {
+      const run = async () => {
+        if (controller.signal.aborted) {
+          revokeTrackedUrlIfOwned(previewUrl);
           setTasks((prev) => prev.filter((t) => t.id !== taskId));
-          setAnnouncement(`Cancelled upload of ${file.name}`);
           return;
         }
-        const message = err instanceof Error ? err.message : 'Upload failed.';
         setTasks((prev) =>
-          prev.map((t) =>
-            t.id === taskId ? { ...t, status: 'error', error: message } : t
-          )
+          prev.map((t) => (t.id === taskId ? { ...t, status: 'uploading', progress: 5 } : t))
         );
-        setAnnouncement(`Upload failed for ${file.name}: ${message}`);
-      }
+        setAnnouncement(`Uploading ${file.name}`);
+        try {
+          const uploaded = await xhrUpload(file, meta, controller.signal, (pct) => {
+            setTasks((prev) =>
+              prev.map((t) => (t.id === taskId ? { ...t, progress: pct } : t))
+            );
+          });
+
+          controllersRef.current.delete(taskId);
+          // Bounded cache for crop-editing; oldest entries are dropped.
+          fileCacheRef.current.set(uploaded.key, file);
+          while (fileCacheRef.current.size > 10) {
+            const oldest = fileCacheRef.current.keys().next().value as string;
+            fileCacheRef.current.delete(oldest);
+          }
+          if (meta.contentHash) uploadedHashesRef.current.add(meta.contentHash);
+          revokeTrackedUrlIfOwned(previewUrl);
+          setTasks((prev) => prev.filter((t) => t.id !== taskId));
+
+          if (replaceAsset) {
+            revokeTrackedUrlIfOwned(replaceAsset.url);
+            setLocalPreviews((prev) => {
+              const oldPreview = prev[replaceAsset.key];
+              if (!oldPreview) return prev;
+              revokeTrackedUrlIfOwned(oldPreview);
+              const next = { ...prev };
+              delete next[replaceAsset.key];
+              return next;
+            });
+            fileCacheRef.current.delete(replaceAsset.key);
+            // Do not leave the replaced object orphaned in storage.
+            if (deleteRemoteOnRemove && replaceAsset.key && replaceAsset.mode !== 'prototype-local' && replaceAsset.key !== uploaded.key) {
+              deleteRemoteAsset(replaceAsset).catch((err) => {
+                setBannerError(
+                  err instanceof Error
+                    ? `New image uploaded, but the old file could not be deleted: ${err.message}`
+                    : 'New image uploaded, but the old file could not be deleted.'
+                );
+              });
+            }
+          }
+
+          if (multiple) {
+            const currentList = assetsRef.current;
+            const nextList = replaceAsset
+              ? currentList.map((item) => (item.key === replaceAsset.key ? uploaded : item))
+              : [...currentList, uploaded];
+            assetsRef.current = nextList;
+            onUploaded?.(nextList);
+          } else {
+            assetsRef.current = [uploaded];
+            onUploaded?.(uploaded);
+          }
+          setAnnouncement(`Uploaded ${file.name}`);
+        } catch (err) {
+          controllersRef.current.delete(taskId);
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            revokeTrackedUrlIfOwned(previewUrl);
+            setTasks((prev) => prev.filter((t) => t.id !== taskId));
+            setAnnouncement(`Cancelled upload of ${file.name}`);
+            return;
+          }
+          const message = err instanceof Error ? err.message : 'Upload failed.';
+          setTasks((prev) =>
+            prev.map((t) =>
+              t.id === taskId ? { ...t, status: 'error', error: message } : t
+            )
+          );
+          setAnnouncement(`Upload failed for ${file.name}: ${message}`);
+        }
+      };
+
+      uploadQueueRef.current.push(run);
+      pumpUploadQueue();
     },
-    [multiple, onUploaded, revokeTrackedUrlIfOwned, xhrUpload]
+    [createTrackedObjectUrl, deleteRemoteAsset, deleteRemoteOnRemove, multiple, onUploaded, pumpUploadQueue, revokeTrackedUrlIfOwned, xhrUpload]
   );
 
   const handleIncomingFiles = useCallback(
@@ -518,42 +606,93 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       if (picked.length === 0) return;
 
       setBannerError(null);
-      const candidates = multiple ? picked : [picked[0]];
       const errors: string[] = [];
+      let candidates = multiple ? picked : [picked[0]];
+      if (candidates.length > MAX_FILES_PER_BATCH) {
+        errors.push(
+          `Only the first ${MAX_FILES_PER_BATCH} files were taken. Please upload the rest in another batch.`
+        );
+        candidates = candidates.slice(0, MAX_FILES_PER_BATCH);
+      }
       const toCrop: CropQueueItem[] = [];
-      const directUploads: { file: File; contentType: string; signature: string }[] = [];
+      const directUploads: { file: File; meta: UploadFileMeta; signature: string }[] = [];
 
+      // Batch-local duplicate tracking: state updates are async, so checking
+      // only tasks/cropQueue would let duplicates inside one batch through.
+      const seenSignatures = new Set<string>([
+        ...tasksRef.current.map((t) => t.signature),
+        ...cropQueueRef.current.map((c) => c.signature),
+      ]);
+      const seenHashes = new Set<string>([
+        ...uploadedHashesRef.current,
+        ...tasksRef.current.map((t) => t.meta.contentHash).filter(Boolean) as string[],
+        ...cropQueueRef.current.map((c) => c.meta.contentHash).filter(Boolean) as string[],
+        ...assetsRef.current.map((a) => a.contentHash).filter(Boolean) as string[],
+      ]);
+
+      // Each file is validated independently: valid files proceed even when
+      // others in the batch fail (partial success), with every failure named.
       for (const file of candidates) {
         const signature = buildFileSignature(file);
-
-        // Duplicate guard against active tasks, pending crops, and existing assets
-        const isDuplicateInTasks = tasks.some((t) => t.signature === signature);
-        const isDuplicateInCrop = cropQueue.some((c) => c.signature === signature);
-        const isDuplicateInAssets =
-          multiple &&
-          assetsRef.current.some((a) => a.name === file.name && a.size === file.size);
-
-        if (isDuplicateInTasks || isDuplicateInCrop || isDuplicateInAssets) {
+        if (seenSignatures.has(signature)) {
           errors.push(`"${file.name}" is already selected or uploaded.`);
           continue;
         }
 
-        const validation = await validateFileForUpload(file, effectiveMaxSizeMb, accept);
+        const validation = await validateFileForUpload(file, maxPdfMb, accept);
         if ('error' in validation) {
-          errors.push(validation.error);
+          errors.push(
+            validation.error === IMAGE_TOO_LARGE_MESSAGE
+              ? IMAGE_TOO_LARGE_MESSAGE
+              : validation.error
+          );
           continue;
         }
 
-        const shouldAutoCrop = enableCrop && RASTER_IMAGE_TYPES.has(validation.contentType);
+        if (validation.meta.contentHash && seenHashes.has(validation.meta.contentHash)) {
+          errors.push(`"${file.name}" is already selected or uploaded.`);
+          continue;
+        }
+        const isDuplicateInAssets =
+          multiple &&
+          !validation.meta.contentHash &&
+          assetsRef.current.some((a) => a.name === file.name && a.size === file.size);
+        if (isDuplicateInAssets) {
+          errors.push(`"${file.name}" is already selected or uploaded.`);
+          continue;
+        }
+        seenSignatures.add(signature);
+        if (validation.meta.contentHash) seenHashes.add(validation.meta.contentHash);
+
+        let uploadFile = file;
+        let meta = validation.meta;
+        if (validation.needsConversion) {
+          try {
+            const { convertImageFileToStoredFormat } = await import('@/lib/storage/convertImage');
+            uploadFile = await convertImageFileToStoredFormat(file, meta.contentType);
+            const revalidated = await validateFileForUpload(uploadFile, maxPdfMb, accept);
+            if ('error' in revalidated) {
+              errors.push(revalidated.error);
+              continue;
+            }
+            meta = revalidated.meta;
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : `Could not convert "${file.name}".`);
+            continue;
+          }
+        }
+
+        const shouldAutoCrop = enableCrop && CROPPABLE_IMAGE_TYPES.has(meta.contentType);
         if (shouldAutoCrop) {
-          toCrop.push({ file, signature, contentType: validation.contentType });
+          toCrop.push({ file: uploadFile, signature, meta });
         } else {
-          directUploads.push({ file, contentType: validation.contentType, signature });
+          directUploads.push({ file: uploadFile, meta, signature });
         }
       }
 
       if (errors.length > 0) {
-        setBannerError(errors.join(' '));
+        // Keep the exact 5 MB message intact and de-duplicated.
+        setBannerError(Array.from(new Set(errors)).join(' '));
       }
 
       if (toCrop.length > 0) {
@@ -561,10 +700,10 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       }
 
       for (const item of directUploads) {
-        void startUpload(item.file, item.contentType, item.signature);
+        startUpload(item.file, item.meta, item.signature);
       }
     },
-    [accept, cropQueue, disabled, effectiveMaxSizeMb, enableCrop, multiple, startUpload, tasks]
+    [accept, disabled, enableCrop, maxPdfMb, multiple, startUpload]
   );
 
   const activeCropItem = cropQueue[0] ?? null;
@@ -582,10 +721,16 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       const current = cropQueue[0];
       setCropQueue((prev) => prev.slice(1));
       if (!current) return;
-      const contentType = croppedFile.type || current.contentType || 'image/webp';
-      void startUpload(croppedFile, contentType, current.signature, current.replaceAsset);
+      void (async () => {
+        const validation = await validateFileForUpload(croppedFile, maxPdfMb, accept);
+        if ('error' in validation) {
+          setBannerError(validation.error);
+          return;
+        }
+        startUpload(croppedFile, validation.meta, current.signature, current.replaceAsset);
+      })();
     },
-    [cropQueue, startUpload]
+    [accept, cropQueue, maxPdfMb, startUpload]
   );
 
   const handleEditExistingImage = useCallback(async (asset: UploadedAsset) => {
@@ -611,12 +756,16 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         });
         fileCacheRef.current.set(asset.key, sourceFile);
       }
+      const validation = await validateFileForUpload(sourceFile, maxPdfMb, accept);
+      if ('error' in validation) {
+        throw new Error(validation.error);
+      }
       setCropQueue((prev) => [
         ...prev,
         {
           file: sourceFile!,
           signature: buildFileSignature(sourceFile!),
-          contentType: sourceFile!.type || asset.contentType,
+          meta: validation.meta,
           replaceAsset: asset,
         },
       ]);
@@ -625,26 +774,34 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         err instanceof Error ? err.message : 'Unable to open crop editor for this image.'
       );
     }
-  }, [localPreviews]);
+  }, [accept, localPreviews, maxPdfMb]);
 
-  const handleCancelTask = useCallback((taskId: string) => {
-    const controller = controllersRef.current.get(taskId);
-    if (controller) {
-      controller.abort();
-    } else {
-      setTasks((prev) => prev.filter((t) => t.id !== taskId));
-    }
-  }, []);
+  const handleCancelTask = useCallback(
+    (taskId: string) => {
+      const task = tasksRef.current.find((t) => t.id === taskId);
+      const controller = controllersRef.current.get(taskId);
+      if (controller) {
+        controller.abort();
+      }
+      if (!controller || task?.status !== 'uploading') {
+        // Queued or failed task: remove it and free its preview.
+        revokeTrackedUrlIfOwned(task?.previewUrl);
+        setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      }
+    },
+    [revokeTrackedUrlIfOwned]
+  );
 
   const handleRetryTask = useCallback(
     (task: UploadTask) => {
+      revokeTrackedUrlIfOwned(task.previewUrl);
       setTasks((prev) => prev.filter((t) => t.id !== task.id));
       const replaceAsset = task.replaceKey
         ? assetsRef.current.find((a) => a.key === task.replaceKey)
         : undefined;
-      void startUpload(task.file, task.contentType, task.signature, replaceAsset);
+      startUpload(task.file, task.meta, task.signature, replaceAsset);
     },
-    [startUpload]
+    [revokeTrackedUrlIfOwned, startUpload]
   );
 
   const handleRemoveAsset = useCallback(
@@ -653,18 +810,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
       if (deleteRemoteOnRemove && asset.key && asset.mode !== 'prototype-local') {
         setRemovingKey(asset.key);
         try {
-          const headers: Record<string, string> = allowUnauthenticated
-            ? { 'Content-Type': 'application/json' }
-            : await (await import('@/lib/backend/providers/firebase/auth')).getFirebaseAuthHeaders();
-          const res = await fetch('/api/storage/r2/delete', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ key: asset.key, schoolId }),
-          });
-          if (!res.ok) {
-            const errData = (await res.json().catch(() => ({}))) as { error?: string };
-            throw new Error(errData.error || 'Failed to delete remote file.');
-          }
+          await deleteRemoteAsset(asset);
         } catch (err) {
           setBannerError(
             err instanceof Error ? err.message : 'Could not delete file from remote storage.'
@@ -686,13 +832,14 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         return next;
       });
       fileCacheRef.current.delete(asset.key);
+      if (asset.contentHash) uploadedHashesRef.current.delete(asset.contentHash);
       onRemove?.(asset);
       setAnnouncement(`Removed ${asset.name}`);
     },
-    [allowUnauthenticated, deleteRemoteOnRemove, onRemove, revokeTrackedUrlIfOwned, schoolId]
+    [deleteRemoteAsset, deleteRemoteOnRemove, onRemove, revokeTrackedUrlIfOwned]
   );
 
-  const isUploadingAny = tasks.some((t) => t.status === 'uploading');
+  const isUploadingAny = tasks.some((t) => t.status === 'uploading' || t.status === 'queued');
 
   return (
     <div className={`space-y-3 ${className}`}>
@@ -792,7 +939,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
               Drag and drop {multiple ? 'files' : 'a file'} here, or browse from your device
             </p>
             <p className="text-xs text-slate-500">
-              {hint || `JPEG, PNG, WebP, SVG, or PDF up to ${effectiveMaxSizeMb} MB`}
+              {hint || 'JPG, PNG, WebP, GIF, BMP, HEIC, HEIF or SVG images up to 5 MB each'}
             </p>
           </div>
 
@@ -863,21 +1010,31 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  {task.status === 'uploading' ? (
+                  {task.previewUrl ? (
+                    <img
+                      src={task.previewUrl}
+                      alt=""
+                      className="h-11 w-11 shrink-0 rounded-md border border-slate-200 object-cover"
+                    />
+                  ) : task.status === 'error' ? (
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                  ) : (
                     <SchoolLogoLoader
                       logoUrl={schoolLogoUrl}
                       schoolName={schoolName}
                       size="sm"
                       inline
                     />
-                  ) : (
-                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
                   )}
                   <div className="min-w-0">
                     <p className="truncate font-medium text-slate-800">{task.file.name}</p>
                     <p className="text-[11px] text-slate-500">
                       {formatFileSize(task.file.size)}
-                      {task.status === 'uploading' ? ` • ${task.progress}%` : ''}
+                      {task.status === 'uploading'
+                        ? ` • ${task.progress}%`
+                        : task.status === 'queued'
+                          ? ' • Waiting to upload'
+                          : ''}
                     </p>
                   </div>
                 </div>
@@ -917,7 +1074,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
                 </div>
               </div>
 
-              {task.status === 'uploading' ? (
+              {task.status === 'uploading' || task.status === 'queued' ? (
                 <div
                   role="progressbar"
                   aria-label={`Upload progress for ${task.file.name}`}
@@ -949,7 +1106,7 @@ export const UnifiedFileUploader: React.FC<UnifiedFileUploaderProps> = ({
         >
           {assets.map((asset) => {
             const isImage = asset.contentType.startsWith('image/');
-            const isRasterImage = RASTER_IMAGE_TYPES.has(asset.contentType);
+            const isRasterImage = CROPPABLE_IMAGE_TYPES.has(asset.contentType);
             const isRemoving = removingKey === asset.key;
             const previewSrc =
               asset.url && !asset.url.startsWith('blob:')

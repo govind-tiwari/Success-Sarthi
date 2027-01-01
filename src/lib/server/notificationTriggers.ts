@@ -919,6 +919,58 @@ export async function notifyBillingSettingsUpdated(
 // Billing & Fee Management Notification Triggers (additive)
 // =============================================================================
 
+/**
+ * Fee change (historical/current/future month, special fee, or class fee):
+ * other owner/executive admins only, never the actor. Amounts and periods
+ * are included because this is an admin audit copy, not a student message.
+ */
+export async function notifyStudentFeeChanged(
+  supabase: SupabaseClient,
+  params: {
+    schoolId: string;
+    studentId: string;
+    studentName: string;
+    scope: 'month' | 'special' | 'class';
+    periods: string[];
+    effectiveFromPeriod?: string;
+    monthlyFeePaise: number;
+    actorId: string;
+    actorName: string;
+  }
+): Promise<void> {
+  const dir = await loadNotificationDirectory(supabase, params.schoolId).catch(() => null);
+  if (!dir) return;
+  const minute = new Date().toISOString().slice(0, 16);
+  const when =
+    params.scope === 'month'
+      ? `for ${params.periods.join(', ')}`
+      : `from ${params.effectiveFromPeriod || params.periods[0] || 'current month'}`;
+  const subject =
+    params.scope === 'class' ? `class fee (${params.studentName})` : `fee for ${params.studentName}`;
+  await dispatchBusinessNotification(supabase, {
+    schoolId: params.schoolId,
+    eventType: 'billing.fee_changed',
+    entityId: params.studentId,
+    bucket: `${fingerprintAdminChange([
+      'fee_changed', params.scope, params.studentId, params.periods,
+      params.effectiveFromPeriod || '', params.monthlyFeePaise,
+    ])}:${minute}`,
+    title: 'Student fee changed',
+    body: `${params.actorName} changed the ${subject} ${when} to ₹${Math.round(params.monthlyFeePaise / 100).toLocaleString('en-IN')} per month.`,
+    recipients: getActiveStaffProfilesByRoles(dir.profiles, ['owner', 'executive']),
+    actorId: params.actorId,
+    actorName: params.actorName,
+    actionRoute: 'audit',
+    data: {
+      studentId: params.studentId,
+      scope: params.scope,
+      periods: params.periods.join(','),
+      effectiveFromPeriod: params.effectiveFromPeriod || '',
+      monthlyFeePaise: params.monthlyFeePaise,
+    },
+  });
+}
+
 export async function notifyMonthlyInvoiceGenerated(
   supabase: SupabaseClient,
   params: {

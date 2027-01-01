@@ -35,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.successsarthi.app.data.ImageUploadPolicy
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.WebsiteConfig
@@ -229,49 +231,118 @@ private fun CmsContentItemsSection(
     val galleryScope = rememberCoroutineScope()
     var galleryUploading by remember { mutableStateOf(false) }
     var galleryProgress by remember { mutableStateOf<String?>(null) }
+    var galleryProgressFraction by remember { mutableStateOf<Float?>(null) }
     var galleryError by remember { mutableStateOf<String?>(null) }
+    var galleryFailedUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
 
-    val galleryMultiLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(30),
-    ) { uris ->
-        if (uris.isEmpty() || galleryUploading) return@rememberLauncherForActivityResult
+    fun uploadGalleryBatch(uris: List<android.net.Uri>) {
+        if (uris.isEmpty() || galleryUploading) return
         galleryUploading = true
         galleryError = null
+        galleryFailedUris = emptyList()
         val baseOrder = snapshot.content
             .filter { it.section == "gallery" }
             .maxOfOrNull { it.sortOrder } ?: 0
         galleryScope.launch {
             var added = 0
             val failures = mutableListOf<String>()
+            val failedUris = mutableListOf<android.net.Uri>()
+            // Content-hash dedupe inside the batch (same photo picked twice).
+            val seenHashes = mutableSetOf<String>()
             uris.forEachIndexed { index, uri ->
                 galleryProgress = "Uploading photo ${index + 1} of ${uris.size}..."
+                galleryProgressFraction = index.toFloat() / uris.size.toFloat()
                 try {
+                    class GalleryPayload(
+                        val bytes: ByteArray,
+                        val mime: String,
+                        val width: Int,
+                        val height: Int,
+                    )
                     val payload = withContext(Dispatchers.IO) {
                         val resolver = galleryContext.contentResolver
-                        val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
-                        require(mime in setOf("image/jpeg", "image/png", "image/webp")) {
-                            "Only JPEG, PNG or WebP photos are supported."
-                        }
-                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                        // Capped streaming read: never load an unbounded file
+                        // into memory, and enforce 5 MiB per image exactly.
+                        val out = java.io.ByteArrayOutputStream()
+                        val input = resolver.openInputStream(uri)
                             ?: error("Could not read selected photo.")
-                        require(bytes.isNotEmpty()) { "Selected photo is empty." }
-                        require(bytes.size <= 15 * 1024 * 1024) { "Photo exceeds 15 MB limit." }
-                        val magic = bytes.take(16).joinToString("") { "%02x".format(it) }
-                        Triple(bytes, mime, magic)
+                        input.use { stream ->
+                            val buf = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                total += read
+                                if (total > ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                                    throw IllegalArgumentException(ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE)
+                                }
+                                out.write(buf, 0, read)
+                            }
+                        }
+                        val rawBytes = out.toByteArray()
+                        require(rawBytes.isNotEmpty()) { "Selected photo is empty." }
+                        val sniffed = ImageUploadPolicy.sniffMime(rawBytes)
+                            ?: throw IllegalArgumentException(ImageUploadPolicy.UNSUPPORTED_IMAGE_MESSAGE)
+                        if (!seenHashes.add(ImageUploadPolicy.sha256Hex(rawBytes))) {
+                            throw IllegalArgumentException("Duplicate photo skipped.")
+                        }
+                        when {
+                            sniffed in ImageUploadPolicy.CONVERTIBLE_IMAGE_MIME_TYPES -> {
+                                // BMP/HEIC/HEIF -> JPEG on device.
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                                require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+                                    "This image could not be converted on this device. Please choose a JPG, PNG, or WebP image."
+                                }
+                                require(ImageUploadPolicy.dimensionsWithinLimits(bounds.outWidth, bounds.outHeight)) {
+                                    ImageUploadPolicy.IMAGE_DIMENSIONS_MESSAGE
+                                }
+                                var sample = 1
+                                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                                    ?: throw IllegalArgumentException(
+                                        "This image could not be converted on this device. Please choose a JPG, PNG, or WebP image."
+                                    )
+                                val jpegOut = java.io.ByteArrayOutputStream()
+                                val ok = bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, jpegOut)
+                                val w = bmp.width
+                                val h = bmp.height
+                                if (!bmp.isRecycled) bmp.recycle()
+                                require(ok) { "Failed to convert this image to JPEG." }
+                                val jpegBytes = jpegOut.toByteArray()
+                                require(jpegBytes.size.toLong() <= ImageUploadPolicy.MAX_IMAGE_BYTES) {
+                                    ImageUploadPolicy.IMAGE_TOO_LARGE_MESSAGE
+                                }
+                                GalleryPayload(jpegBytes, "image/jpeg", w, h)
+                            }
+                            sniffed in ImageUploadPolicy.STORED_IMAGE_MIME_TYPES -> {
+                                val dims = if (sniffed == "image/gif") {
+                                    ImageUploadPolicy.gifDimensions(rawBytes)
+                                } else {
+                                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                                        bounds.outWidth to bounds.outHeight
+                                    } else null
+                                } ?: throw IllegalArgumentException("Image file appears corrupted or unreadable.")
+                                require(ImageUploadPolicy.dimensionsWithinLimits(dims.first, dims.second)) {
+                                    ImageUploadPolicy.IMAGE_DIMENSIONS_MESSAGE
+                                }
+                                GalleryPayload(rawBytes, sniffed, dims.first, dims.second)
+                            }
+                            else -> throw IllegalArgumentException(ImageUploadPolicy.UNSUPPORTED_IMAGE_MESSAGE)
+                        }
                     }
-                    val ext = when (payload.second) {
-                        "image/png" -> "png"
-                        "image/webp" -> "webp"
-                        else -> "jpg"
-                    }
+                    val ext = ImageUploadPolicy.extensionForMime(payload.mime)
                     val result = onUploadBytes(
                         "gallery",
                         "gallery_${System.currentTimeMillis()}_$index.$ext",
-                        payload.second,
-                        payload.first,
-                        null,
-                        null,
-                        payload.third,
+                        payload.mime,
+                        payload.bytes,
+                        payload.width,
+                        payload.height,
+                        ImageUploadPolicy.magicHeaderHex(payload.bytes),
                     )
                     result.onSuccess { uploaded ->
                         onUpsertItem(
@@ -290,17 +361,22 @@ private fun CmsContentItemsSection(
                         added++
                     }.onFailure { err ->
                         failures += err.message ?: "Upload failed."
+                        failedUris += uri
                     }
                 } catch (e: Exception) {
                     failures += e.message ?: "Upload failed."
+                    failedUris += uri
                 }
             }
             galleryUploading = false
+            galleryProgressFraction = null
+            galleryFailedUris = failedUris
             galleryProgress = if (added > 0) {
                 "$added photo${if (added == 1) "" else "s"} added to Campus Gallery."
             } else null
             galleryError = if (failures.isNotEmpty()) {
-                "${failures.size} photo(s) could not be uploaded: ${failures.first()}"
+                // Partial success: keep successes, name every failure.
+                "${failures.size} photo(s) could not be uploaded: ${failures.distinct().joinToString(" ")}"
             } else null
             if (added > 0 && failures.isEmpty()) {
                 formOpen = false
@@ -308,6 +384,10 @@ private fun CmsContentItemsSection(
             }
         }
     }
+
+    val galleryMultiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(30),
+    ) { uris -> uploadGalleryBatch(uris) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -459,8 +539,22 @@ private fun CmsContentItemsSection(
                             if (!galleryUploading && !galleryProgress.isNullOrBlank()) {
                                 Text(galleryProgress.orEmpty(), style = MaterialTheme.typography.bodySmall, color = SarthiColors.SuccessText)
                             }
+                            if (galleryUploading && galleryProgressFraction != null) {
+                                LinearProgressIndicator(
+                                    progress = { galleryProgressFraction ?: 0f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             if (!galleryError.isNullOrBlank()) {
                                 Text(galleryError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+                            }
+                            if (!galleryUploading && galleryFailedUris.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { uploadGalleryBatch(galleryFailedUris) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                ) {
+                                    Text("Retry ${galleryFailedUris.size} failed photo(s)")
+                                }
                             }
                         } else if (section != "notice") {
                             UnifiedFileUploaderBar(
