@@ -929,7 +929,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         subtitle="Complete A-to-Z CRUD with Admin-controlled Student ID sequence, class manager assignments, marks, staff leave & payslips."
         className="no-print"
         actions={
-          <SlidingTabPill
+          <SlidingTabPill<'students' | 'admissions' | 'classes' | 'staff'>
             items={(['students', 'admissions', 'classes', 'staff'] as const).map((t) => {
               const pendingAdm = t === 'admissions' ? admissions.filter((a) => a.status === 'pending').length : 0;
               return {

@@ -382,7 +382,7 @@ export const CmsManagerModule: React.FC<Props> = ({
         title="Public Website Builder & CMS"
         subtitle="Reorder and style website sections, preview drafts, publish versioned snapshots, and manage banners, catalog, gallery, and notices."
         actions={
-          <SlidingTabPill
+          <SlidingTabPill<'builder' | 'items'>
             items={[
               ...(canUseBuilder
                 ? [

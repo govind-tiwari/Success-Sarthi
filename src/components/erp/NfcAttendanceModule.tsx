@@ -1128,7 +1128,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <SlidingTabPill
+            <SlidingTabPill<'report' | 'scanner'>
               items={[
                 { value: 'report', label: 'Daily Report' },
                 { value: 'scanner', label: 'NFC Scanner & Logs' },

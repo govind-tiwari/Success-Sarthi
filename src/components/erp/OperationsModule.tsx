@@ -539,7 +539,7 @@ export const OperationsModule: React.FC<Props> = ({
           title="Academics, Timetable & Exam Marks"
           subtitle="Publish homework/exams and send subject marks directly to students and their assigned class teacher."
           actions={
-            <SlidingTabPill
+            <SlidingTabPill<'schedule' | 'marks'>
               items={[
                 { value: 'schedule', label: 'Homework & Exams' },
                 {
