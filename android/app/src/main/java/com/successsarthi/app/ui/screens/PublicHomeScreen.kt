@@ -104,7 +104,6 @@ import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.components.TopperShowcaseBanner
 import com.successsarthi.app.ui.components.UnifiedFileUploaderBar
 import com.successsarthi.app.ui.components.BackToTopButton
-import com.successsarthi.app.ui.components.HeartPopButton
 import com.successsarthi.app.ui.components.WordRevealText
 import com.successsarthi.app.ui.components.elasticListOverscroll
 import com.successsarthi.app.ui.components.pressScale
@@ -867,32 +866,40 @@ fun PublicHomeScreen(
                                             )
                                             val branding = state.publicSettings
                                             val campusAddress = branding.schoolAddress?.ifBlank { null } ?: stringResource(R.string.school_address)
-                                            val campusPhone = branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone)
+                                            val campusPhones = branding.schoolPhones
+                                                .map { it.trim() }
+                                                .filter { it.isNotBlank() }
+                                                .ifEmpty {
+                                                    listOf(branding.schoolPhone?.ifBlank { null } ?: stringResource(R.string.school_contact_phone))
+                                                        .filter { it.isNotBlank() }
+                                                }
                                             val campusEmail = branding.schoolEmail?.ifBlank { null } ?: stringResource(R.string.school_contact_email)
                                             ContactLine(Icons.Outlined.LocationOn, campusAddress)
-                                            ContactCallWhatsAppCard(
-                                                phone = campusPhone,
-                                                onCall = {
-                                                    val digits = campusPhone.filter { it.isDigit() || it == '+' }
-                                                    if (digits.isNotBlank()) {
-                                                        haptics.tap()
-                                                        runCatching {
-                                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")))
+                                            campusPhones.forEach { campusPhone ->
+                                                ContactCallWhatsAppCard(
+                                                    phone = campusPhone,
+                                                    onCall = {
+                                                        val digits = campusPhone.filter { it.isDigit() || it == '+' }
+                                                        if (digits.isNotBlank()) {
+                                                            haptics.tap()
+                                                            runCatching {
+                                                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")))
+                                                            }
                                                         }
-                                                    }
-                                                },
-                                                onWhatsApp = {
-                                                    val waDigits = normalizeWhatsAppDigits(campusPhone)
-                                                    if (waDigits.isNotBlank()) {
-                                                        haptics.tap()
-                                                        runCatching {
-                                                            context.startActivity(
-                                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waDigits"))
-                                                            )
+                                                    },
+                                                    onWhatsApp = {
+                                                        val waDigits = normalizeWhatsAppDigits(campusPhone)
+                                                        if (waDigits.isNotBlank()) {
+                                                            haptics.tap()
+                                                            runCatching {
+                                                                context.startActivity(
+                                                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$waDigits"))
+                                                                )
+                                                            }
                                                         }
-                                                    }
-                                                },
-                                            )
+                                                    },
+                                                )
+                                            }
                                             ContactActionCard(
                                                 icon = Icons.Outlined.MailOutline,
                                                 label = "Email",
@@ -1089,7 +1096,6 @@ private fun CampusCatalogCard(
         border = BorderStroke(1.dp, SarthiColors.Border),
     ) {
         Column {
-            var appreciated by remember(title) { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1108,14 +1114,6 @@ private fun CampusCatalogCard(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                HeartPopButton(
-                    liked = appreciated,
-                    onToggle = { appreciated = !appreciated },
-                    contentDescription = "Save highlight: $title",
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(SarthiSpacing.xs),
-                )
             }
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(

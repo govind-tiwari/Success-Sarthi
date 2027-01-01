@@ -3,6 +3,7 @@ package com.successsarthi.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -200,7 +201,16 @@ fun NfcAttendanceModule(
                 FilterChip(
                     selected = subTab == 0,
                     onClick = { subTab = 0 },
-                    label = { Text("Daily Report", maxLines = 1) },
+                    label = {
+                        Text(
+                            text = "Daily Report",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = SarthiColors.Navy,
                         selectedLabelColor = Color.White,
@@ -210,7 +220,16 @@ fun NfcAttendanceModule(
                 FilterChip(
                     selected = subTab == 1,
                     onClick = { subTab = 1 },
-                    label = { Text("NFC Scanner & Logs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = {
+                        Text(
+                            text = "NFC Scanner",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = SarthiColors.Navy,
                         selectedLabelColor = Color.White,
@@ -236,24 +255,32 @@ fun NfcAttendanceModule(
                         containerColor = if (simulateOffline) SarthiColors.WarningBg else SarthiColors.SurfaceWhite,
                         contentColor = if (simulateOffline) SarthiColors.WarningText else SarthiColors.Ink,
                     ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("simulate_offline_button"),
                 ) {
                     Icon(Icons.Outlined.WifiOff, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (simulateOffline) "Offline Queue On" else "Simulate Offline",
+                        text = if (simulateOffline) "Queue On" else "Offline Mode",
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Button(
                     onClick = onOpenReaderMode,
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("phone_scanner_mode_button"),
                 ) {
                     Icon(Icons.Outlined.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Phone Scanner Mode", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "Phone Scanner",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -268,10 +295,9 @@ fun NfcAttendanceModule(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     StatusPill(
                         text = when {
@@ -286,9 +312,8 @@ fun NfcAttendanceModule(
                         text = activeReader?.name ?: "Tap cards on phone NFC or add a reader",
                         style = MaterialTheme.typography.bodySmall,
                         color = SarthiColors.InkSubtle,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
                 }
                 Row(
@@ -403,9 +428,17 @@ fun NfcAttendanceModule(
                         OutlinedTextField(
                             value = manualCode,
                             onValueChange = { manualCode = it },
-                            placeholder = { Text("04A28811 or NTAG-04A2") },
+                            placeholder = {
+                                Text(
+                                    text = "04A28811 / NTAG-04A2",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             modifier = Modifier.weight(1f),
                         )
@@ -2390,7 +2423,16 @@ fun CloudScopeSettingsModule(
     var heroBadgeText by remember(settings) { mutableStateOf(settings.heroBadgeText.orEmpty()) }
     var schoolTagline by remember(settings) { mutableStateOf(settings.schoolTagline.orEmpty()) }
     var schoolAddress by remember(settings) { mutableStateOf(settings.schoolAddress.orEmpty()) }
-    var schoolPhone by remember(settings) { mutableStateOf(settings.schoolPhone.orEmpty()) }
+    var schoolPhones by remember(settings) {
+        val initial = settings.schoolPhones.map { it.trim() }.filter { it.isNotBlank() }
+        mutableStateOf(
+            when {
+                initial.isNotEmpty() -> initial
+                !settings.schoolPhone.isNullOrBlank() -> listOf(settings.schoolPhone.trim())
+                else -> listOf("")
+            }
+        )
+    }
     var schoolEmail by remember(settings) { mutableStateOf(settings.schoolEmail.orEmpty()) }
     var schoolLogoUrl by remember(settings) { mutableStateOf(settings.schoolLogoUrl.orEmpty()) }
     var libraryCountDisplay by remember(settings) { mutableStateOf(settings.libraryCountDisplay ?: "") }
@@ -2445,25 +2487,80 @@ fun CloudScopeSettingsModule(
                 }
                 OutlinedTextField(value = heroBadgeText, onValueChange = { heroBadgeText = it }, label = { Text("Hero Badge (e.g., Admissions 2027–28)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = schoolTagline, onValueChange = { schoolTagline = it }, label = { Text("School Tagline / Mission") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = schoolAddress, onValueChange = { schoolAddress = it }, label = { Text("Campus Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = schoolPhone,
-                    onValueChange = { schoolPhone = it },
-                    label = { Text("Contact Phone") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
-                    modifier = Modifier.weight(1f),
+                    value = schoolAddress,
+                    onValueChange = { schoolAddress = it },
+                    label = { Text("Campus Address") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Contact Phone Numbers",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SarthiColors.Navy,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (schoolPhones.size < 10) {
+                                    schoolPhones = schoolPhones + ""
+                                }
+                            },
+                            enabled = schoolPhones.size < 10,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("add_school_phone_button"),
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add Phone", maxLines = 1)
+                        }
+                    }
+                    schoolPhones.forEachIndexed { idx, phoneValue ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = phoneValue,
+                                onValueChange = { updated ->
+                                    schoolPhones = schoolPhones.toMutableList().also { list -> list[idx] = updated }
+                                },
+                                label = { Text(if (idx == 0) "Primary Phone" else "Phone #${idx + 1}") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (schoolPhones.size > 1) {
+                                IconButton(
+                                    onClick = {
+                                        schoolPhones = schoolPhones.filterIndexed { i, _ -> i != idx }.ifEmpty { listOf("") }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "Remove phone number ${idx + 1}",
+                                        tint = SarthiColors.DangerText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = schoolEmail,
                     onValueChange = { schoolEmail = it },
                     label = { Text("Contact Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                }
                 HorizontalDivider(color = SarthiColors.Border)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2635,7 +2732,8 @@ fun CloudScopeSettingsModule(
                                 heroBadgeText = heroBadgeText.trim(),
                                 schoolTagline = schoolTagline.trim(),
                                 schoolAddress = schoolAddress.trim(),
-                                schoolPhone = schoolPhone.trim(),
+                                schoolPhone = schoolPhones.map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty(),
+                                schoolPhones = schoolPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
                                 schoolEmail = schoolEmail.trim(),
                                 schoolLogoUrl = schoolLogoUrl.trim().ifBlank { null },
                                 libraryCountDisplay = libraryCountDisplay.trim(),

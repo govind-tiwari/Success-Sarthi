@@ -615,9 +615,11 @@ export function getPgPool(connectionString: string): Pool {
 
   const config: PoolConfig = {
     connectionString,
-    max: 3, // Safe for serverless / Amplify Basic SSR concurrency
-    idleTimeoutMillis: 10_000,
+    max: 10,
+    idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     ssl: disableSsl ? false : { rejectUnauthorized: false },
   };
   cachedPool = new Pool(config);

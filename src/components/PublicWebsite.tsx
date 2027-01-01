@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Award, Bell, BookOpen, Camera, CheckCircle2, Crown, Mail, MapPin, Menu, MessageCircle, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
-import { LiquidHeartButton, MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
+import { MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { EmptyStateCard } from './ui/EmptyStateCard';
@@ -174,26 +174,6 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [notes, setNotes] = useState('');
   const [uploadedDoc, setUploadedDoc] = useState<UploadedAsset | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [likedPhotos, setLikedPhotos] = useState<Record<string, boolean>>(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = window.localStorage.getItem('ss_gallery_likes');
-      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-    } catch {
-      return {};
-    }
-  });
-  const toggleLikePhoto = (id: string) => {
-    setLikedPhotos((prev) => {
-      const next = { ...prev, [id]: !prev[id] };
-      try {
-        window.localStorage.setItem('ss_gallery_likes', JSON.stringify(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
-  };
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [publicOffers, setPublicOffers] = useState<FeeOffer[]>([]);
@@ -764,15 +744,6 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                           loading="lazy"
                           decoding="async"
                         />
-                        <div className="absolute right-2.5 top-2.5">
-                          <LiquidHeartButton
-                            liked={Boolean(likedPhotos[photo.id])}
-                            onChange={() => toggleLikePhoto(photo.id)}
-                            aria-label={likedPhotos[photo.id] ? `Unlike ${photo.title}` : `Like ${photo.title}`}
-                            className="h-9 w-9 rounded-full border border-white/60 bg-white/90 text-slate-700 shadow-sm hover:bg-white"
-                            iconSize={18}
-                          />
-                        </div>
                       </div>
                       <figcaption className="mt-3">
                         <p className={`text-xs ${tone.muted}`}>{photo.category}</p>
@@ -861,43 +832,64 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     <span>{settings.schoolAddress || 'Campus address updating shortly'}</span>
                   </p>
                   {(() => {
-                    const phoneText = settings.schoolPhone || '';
-                    const telDigits = phoneText.replace(/[^+\d]/g, '');
-                    const onlyDigits = phoneText.replace(/\D/g, '');
-                    const waDigits =
-                      onlyDigits.length === 10
-                        ? `91${onlyDigits}`
-                        : onlyDigits.length === 11 && onlyDigits.startsWith('0')
-                          ? `91${onlyDigits.slice(1)}`
-                          : onlyDigits;
+                    const phones = Array.isArray(settings.schoolPhones) && settings.schoolPhones.length > 0
+                      ? settings.schoolPhones.map((p) => p.trim()).filter(Boolean)
+                      : settings.schoolPhone?.trim()
+                        ? [settings.schoolPhone.trim()]
+                        : [];
+                    if (phones.length === 0) {
+                      return (
+                        <div className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-slate-100 bg-slate-50 p-3.5 text-slate-700">
+                          <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
+                          <span>Contact school office</span>
+                        </div>
+                      );
+                    }
                     return (
-                      <div className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 pl-3.5">
-                        {telDigits ? (
-                          <a
-                            href={`tel:${telDigits}`}
-                            className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2.5 text-left text-slate-700 hover:text-[#0F2942]"
-                          >
-                            <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
-                            <span className="truncate">{phoneText}</span>
-                          </a>
-                        ) : (
-                          <span className="flex items-center gap-2.5 text-slate-700">
-                            <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
-                            <span>Contact school office</span>
-                          </span>
-                        )}
-                        {waDigits && (
-                          <a
-                            href={`https://wa.me/${waDigits}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label="Chat on WhatsApp"
-                            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
-                          >
-                            <MessageCircle className="h-3.5 w-3.5" />
-                            <span>WhatsApp</span>
-                          </a>
-                        )}
+                      <div className="flex flex-col gap-2">
+                        {phones.map((phoneText, idx) => {
+                          const telDigits = phoneText.replace(/[^+\d]/g, '');
+                          const onlyDigits = phoneText.replace(/\D/g, '');
+                          const waDigits =
+                            onlyDigits.length === 10
+                              ? `91${onlyDigits}`
+                              : onlyDigits.length === 11 && onlyDigits.startsWith('0')
+                                ? `91${onlyDigits.slice(1)}`
+                                : onlyDigits;
+                          return (
+                            <div
+                              key={`${phoneText}-${idx}`}
+                              className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 pl-3.5"
+                            >
+                              {telDigits ? (
+                                <a
+                                  href={`tel:${telDigits}`}
+                                  className="flex min-h-[36px] min-w-0 flex-1 items-center gap-2.5 text-left text-slate-700 hover:text-[#0F2942]"
+                                >
+                                  <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
+                                  <span className="truncate">{phoneText}</span>
+                                </a>
+                              ) : (
+                                <span className="flex min-w-0 flex-1 items-center gap-2.5 text-slate-700">
+                                  <Phone className="h-4 w-4 text-[#0F2942] shrink-0" />
+                                  <span className="truncate">{phoneText}</span>
+                                </span>
+                              )}
+                              {waDigits && (
+                                <a
+                                  href={`https://wa.me/${waDigits}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`Chat on WhatsApp with ${phoneText}`}
+                                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" />
+                                  <span>WhatsApp</span>
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     );
                   })()}

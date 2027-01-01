@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
-import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
-import { resolveAppEnvironment } from '@/lib/config/environment';
 import {
   getServerSupabaseForUat,
   requireStaffOrAdmin,
 } from '@/lib/server/auth';
+import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
 
 const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'svg-studio', 'logo']);
 const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions']);
@@ -84,26 +84,15 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Deleting from folder "${folder}" is not permitted.` }, { status: 403 });
     }
 
-    const appEnv = resolveAppEnvironment();
-    const accountId = process.env.R2_ACCOUNT_ID?.trim();
-    const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-    const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-    const r2Bucket = process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media';
-
-    if (accountId && accessKeyId && secretAccessKey) {
-      const client = new S3Client({
-        region: 'auto',
-        endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-        credentials: { accessKeyId, secretAccessKey },
-      });
-      await client.send(new DeleteObjectCommand({ Bucket: r2Bucket, Key: trimmedKey }));
+    const r2Cfg = getR2StorageClient();
+    if (r2Cfg) {
+      await r2Cfg.client.send(new DeleteObjectCommand({ Bucket: r2Cfg.bucket, Key: trimmedKey }));
       return NextResponse.json({ ok: true, deleted: true, key: trimmedKey, mode: 'cloudflare-r2' });
     }
 
-    const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
-    if (appEnv === 'production' && s3Bucket) {
-      const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
-      await s3.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: trimmedKey }));
+    const s3Cfg = getAwsS3StorageClient();
+    if (s3Cfg) {
+      await s3Cfg.client.send(new DeleteObjectCommand({ Bucket: s3Cfg.bucket, Key: trimmedKey }));
       return NextResponse.json({ ok: true, deleted: true, key: trimmedKey, mode: 'aws-s3' });
     }
 

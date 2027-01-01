@@ -308,6 +308,7 @@ export interface SchoolSettings {
   heroBadgeText?: string;
   schoolAddress?: string;
   schoolPhone?: string;
+  schoolPhones?: string[];
   schoolEmail?: string;
   schoolLogoUrl?: string;
   showTopperBanner?: boolean;

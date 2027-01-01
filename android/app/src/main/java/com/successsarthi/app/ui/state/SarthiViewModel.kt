@@ -2213,6 +2213,7 @@ class SarthiViewModel(
                 else -> null
             }
             val schoolId = _uiState.value.envConfig.schoolId
+            val tPresignStart = System.nanoTime()
             val presign = repo.presignUpload(
                 token = token,
                 schoolId = schoolId,
@@ -2224,8 +2225,17 @@ class SarthiViewModel(
                 width = width,
                 height = height,
             )
+            val presignMs = (System.nanoTime() - tPresignStart) / 1_000_000L
             if (presign.configured && !presign.uploadUrl.isNullOrBlank()) {
+                val tPutStart = System.nanoTime()
                 repo.uploadBytesToPresignedUrl(presign.uploadUrl, bytes, contentType)
+                val putMs = (System.nanoTime() - tPutStart) / 1_000_000L
+                if (presignMs >= 1_500L || putMs >= 2_500L) {
+                    android.util.Log.w(
+                        "SarthiUpload",
+                        "Slow upload ($folder, ${bytes.size}B): presign=${presignMs}ms put=${putMs}ms",
+                    )
+                }
                 val resolvedUrl = presign.publicUrl?.takeIf { it.isNotBlank() }
                     ?: if (!token.isNullOrBlank() && contentType.startsWith("image/")) {
                         runCatching { repo.presignDownload(token, presign.key).downloadUrl }.getOrNull().orEmpty()

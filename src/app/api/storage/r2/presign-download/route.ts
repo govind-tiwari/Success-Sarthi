@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
-import { resolveAppEnvironment } from '@/lib/config/environment';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
 import { isPublicR2Key, signPublicR2UrlServer } from '@/lib/server/publicMedia';
+import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
 
 const STUDENT_SAFE_FOLDERS = new Set([
@@ -50,16 +50,14 @@ export async function POST(req: Request) {
         );
       }
 
-      const appEnv = resolveAppEnvironment();
-      const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
-      if (appEnv === 'production' && s3Bucket) {
-        const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
+      const s3Cfg = getAwsS3StorageClient();
+      if (s3Cfg) {
         const command = new GetObjectCommand({
-          Bucket: s3Bucket,
+          Bucket: s3Cfg.bucket,
           Key: trimmedKey,
           ResponseCacheControl: 'public, max-age=300, stale-while-revalidate=3600',
         });
-        const downloadUrl = await getSignedUrl(s3, command, { expiresIn: 3600 });
+        const downloadUrl = await getSignedUrl(s3Cfg.client, command, { expiresIn: 3600 });
         return NextResponse.json(
           { downloadUrl, expiresIn: 3600, mode: 'aws-s3' },
           { headers: { 'Cache-Control': 'public, max-age=300, stale-while-revalidate=3600' } }
@@ -122,39 +120,28 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Authentication required to download files.' }, { status: 401 });
     }
 
-    const accountId = process.env.R2_ACCOUNT_ID?.trim();
-    const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-    const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-    const r2Bucket = process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media';
-
-    if (accountId && accessKeyId && secretAccessKey) {
-      const client = new S3Client({
-        region: 'auto',
-        endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-        credentials: { accessKeyId, secretAccessKey },
-      });
+    const r2Cfg = getR2StorageClient();
+    if (r2Cfg) {
       const command = new GetObjectCommand({
-        Bucket: r2Bucket,
+        Bucket: r2Cfg.bucket,
         Key: trimmedKey,
         ResponseCacheControl: 'private, max-age=300',
       });
-      const downloadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
+      const downloadUrl = await getSignedUrl(r2Cfg.client, command, { expiresIn: 300 });
       return NextResponse.json(
         { downloadUrl, expiresIn: 300, mode: 'cloudflare-r2' },
         { headers: { 'Cache-Control': 'private, max-age=240' } }
       );
     }
 
-    const appEnv = resolveAppEnvironment();
-    const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
-    if (appEnv === 'production' && s3Bucket) {
-      const s3 = new S3Client({ region: process.env.AWS_REGION || 'ap-south-1' });
+    const s3Cfg = getAwsS3StorageClient();
+    if (s3Cfg) {
       const command = new GetObjectCommand({
-        Bucket: s3Bucket,
+        Bucket: s3Cfg.bucket,
         Key: trimmedKey,
         ResponseCacheControl: 'private, max-age=300',
       });
-      const downloadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
+      const downloadUrl = await getSignedUrl(s3Cfg.client, command, { expiresIn: 300 });
       return NextResponse.json(
         { downloadUrl, expiresIn: 300, mode: 'aws-s3' },
         { headers: { 'Cache-Control': 'private, max-age=240' } }

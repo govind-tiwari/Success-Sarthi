@@ -1,13 +1,12 @@
 import 'server-only';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { computeToppers } from '@/lib/erpHelpers';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
+import { getR2StorageClient } from '@/lib/server/storageClient';
 import {
   DEFAULT_WEBSITE_CONFIG,
-  INITIAL_CLASSES,
   INITIAL_SETTINGS,
-  INITIAL_STUDENTS,
 } from '@/lib/seedData';
 import type { NoticeRecord, PublicContentItem, SchoolClass, SchoolSettings, StudentRecord, WebsiteConfig } from '@/types/erp';
 
@@ -24,30 +23,34 @@ interface CachedSignedUrl {
 
 const publicPresignCache = new Map<string, CachedSignedUrl>();
 
-let cachedR2Client: S3Client | null = null;
-let cachedR2ClientKey = '';
+function getR2Client(): { client: ReturnType<typeof getR2StorageClient> extends infer T ? T extends { client: infer C } ? C : never : never; bucket: string } | null {
+  const cfg = getR2StorageClient();
+  if (!cfg) return null;
+  return { client: cfg.client, bucket: cfg.bucket };
+}
 
-function getR2Client(): { client: S3Client; bucket: string } | null {
-  const accountId = process.env.R2_ACCOUNT_ID?.trim();
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-  const bucket = process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media';
-
-  if (!accountId || !accessKeyId || !secretAccessKey) {
-    return null;
+export function normalizeSchoolPhones(rawPhones?: unknown, legacyPhone?: unknown): string[] {
+  const candidates: string[] = [];
+  if (Array.isArray(rawPhones)) {
+    for (const entry of rawPhones) {
+      if (typeof entry === 'string') candidates.push(entry);
+    }
   }
-
-  const clientKey = `${accountId}:${accessKeyId}`;
-  if (!cachedR2Client || cachedR2ClientKey !== clientKey) {
-    cachedR2Client = new S3Client({
-      region: 'auto',
-      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId, secretAccessKey },
-    });
-    cachedR2ClientKey = clientKey;
+  if (candidates.length === 0 && typeof legacyPhone === 'string' && legacyPhone.trim()) {
+    candidates.push(legacyPhone);
   }
-
-  return { client: cachedR2Client, bucket };
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of candidates) {
+    const cleaned = item.trim().slice(0, 60);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+    if (result.length >= 10) break;
+  }
+  return result;
 }
 
 export function isPublicR2Key(rawKey: string | null | undefined): boolean {
@@ -185,6 +188,7 @@ function stripPrivateSettingsForPublic(settings: SchoolSettings): Record<string,
     heroBadgeText: settings.heroBadgeText,
     schoolAddress: settings.schoolAddress,
     schoolPhone: settings.schoolPhone,
+    schoolPhones: normalizeSchoolPhones(settings.schoolPhones, settings.schoolPhone),
     schoolEmail: settings.schoolEmail,
     schoolLogoUrl: settings.schoolLogoUrl,
     showTopperBanner: settings.showTopperBanner,
@@ -289,7 +293,8 @@ export async function loadServerPublicOverview(
       academicSession: bData?.academicSession ?? INITIAL_SETTINGS.academicSession ?? '2026–27',
       heroBadgeText: bData?.heroBadgeText ?? INITIAL_SETTINGS.heroBadgeText,
       schoolAddress: bData?.schoolAddress ?? '',
-      schoolPhone: bData?.schoolPhone ?? '',
+      schoolPhone: normalizeSchoolPhones(bData?.schoolPhones, bData?.schoolPhone)[0] ?? '',
+      schoolPhones: normalizeSchoolPhones(bData?.schoolPhones, bData?.schoolPhone),
       schoolEmail: bData?.schoolEmail ?? '',
       schoolLogoUrl: bData?.schoolLogoUrl ?? INITIAL_SETTINGS.schoolLogoUrl,
       showTopperBanner: bData?.showTopperBanner ?? true,

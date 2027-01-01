@@ -1014,9 +1014,17 @@ private fun AdmissionsSubSection(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("${adm.applicantName} (${adm.targetClass})", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                Text("${adm.guardianName} · ${adm.phone}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                Text(adm.guardianName, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                if (adm.phone.isNotBlank()) {
+                                    Text(
+                                        text = adm.phone,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                                        color = SarthiColors.InkMuted,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 StatusPill(
@@ -1045,18 +1053,26 @@ private fun AdmissionsSubSection(
                         }
                         if (canWriteStudents && !isEnrolledOrConverted && !isRejected) {
                             val isUpdating = "admission_${adm.id}" in busyKeys
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 if (statusLower == "pending") {
-                                    OutlinedButton(
-                                        onClick = { onUpdateAdmissionStatus(adm, "approved") },
-                                        enabled = !isUpdating && !isSavingStudent,
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text(if (isUpdating) "Saving..." else "Approve") }
-                                    OutlinedButton(
-                                        onClick = { pendingRejectAdmission = adm },
-                                        enabled = !isUpdating && !isSavingStudent,
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("Reject") }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onUpdateAdmissionStatus(adm, "approved") },
+                                            enabled = !isUpdating && !isSavingStudent,
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        ) { Text(if (isUpdating) "Saving..." else "Approve", maxLines = 1) }
+                                        OutlinedButton(
+                                            onClick = { pendingRejectAdmission = adm },
+                                            enabled = !isUpdating && !isSavingStudent,
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                        ) { Text("Reject", maxLines = 1) }
+                                    }
                                 }
                                 Button(
                                     onClick = {
@@ -1077,11 +1093,11 @@ private fun AdmissionsSubSection(
                                         containerColor = SarthiColors.Navy,
                                         contentColor = Color.White,
                                     ),
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 ) {
                                     Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Convert to Student")
+                                    Text("Convert to Student", maxLines = 1)
                                 }
                             }
                         }

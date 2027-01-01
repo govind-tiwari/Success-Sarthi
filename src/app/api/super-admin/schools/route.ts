@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { DEFAULT_WEBSITE_CONFIG, INITIAL_SETTINGS } from '@/lib/seedData';
 import { getServerSupabaseForUat, recordAccountAudit, requireSuperAdmin } from '@/lib/server/auth';
+import { normalizeSchoolPhones } from '@/lib/server/publicMedia';
 
 const SCHOOL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/;
 
@@ -81,7 +82,8 @@ export async function GET(request: Request) {
         cutoffTime: String(s?.cutoff_time || INITIAL_SETTINGS.cutoffTime),
         studentIdPrefix: String(s?.student_id_prefix || INITIAL_SETTINGS.studentIdPrefix),
         schoolEmail: typeof b?.schoolEmail === 'string' ? b.schoolEmail : '',
-        schoolPhone: typeof b?.schoolPhone === 'string' ? b.schoolPhone : '',
+        schoolPhone: normalizeSchoolPhones(b?.schoolPhones, b?.schoolPhone)[0] ?? '',
+        schoolPhones: normalizeSchoolPhones(b?.schoolPhones, b?.schoolPhone),
         schoolAddress: typeof b?.schoolAddress === 'string' ? b.schoolAddress : '',
         academicSession: typeof b?.academicSession === 'string' ? b.academicSession : '2026–27',
         usersCount: u.total,
@@ -118,6 +120,7 @@ export async function POST(request: Request) {
     schoolName?: string;
     schoolEmail?: string;
     schoolPhone?: string;
+    schoolPhones?: string[];
     schoolAddress?: string;
     cutoffTime?: string;
     studentIdPrefix?: string;
@@ -167,7 +170,8 @@ export async function POST(request: Request) {
     academicSession: String(body?.academicSession || '2026–27').trim().slice(0, 40),
     heroBadgeText: 'Admissions Open',
     schoolAddress: String(body?.schoolAddress || '').trim().slice(0, 200),
-    schoolPhone: String(body?.schoolPhone || '').trim().slice(0, 60),
+    schoolPhone: normalizeSchoolPhones(body?.schoolPhones, body?.schoolPhone)[0] ?? '',
+    schoolPhones: normalizeSchoolPhones(body?.schoolPhones, body?.schoolPhone),
     schoolEmail: String(body?.schoolEmail || '').trim().slice(0, 120),
     showTopperBanner: true,
     sectionsEnabled: true,
@@ -238,6 +242,7 @@ export async function POST(request: Request) {
         studentIdPrefix,
         schoolEmail: brandingPayload.schoolEmail,
         schoolPhone: brandingPayload.schoolPhone,
+        schoolPhones: brandingPayload.schoolPhones,
         schoolAddress: brandingPayload.schoolAddress,
         academicSession: brandingPayload.academicSession,
         usersCount: 0,

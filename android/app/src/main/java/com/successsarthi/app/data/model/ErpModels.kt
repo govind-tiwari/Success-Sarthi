@@ -411,6 +411,7 @@ data class SchoolSettings(
     val heroBadgeText: String? = null,
     val schoolAddress: String? = null,
     val schoolPhone: String? = null,
+    val schoolPhones: List<String> = emptyList(),
     val schoolEmail: String? = null,
     val schoolLogoUrl: String? = null,
     val showTopperBanner: Boolean? = true,

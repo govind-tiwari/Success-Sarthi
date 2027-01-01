@@ -1,11 +1,11 @@
 import crypto from 'crypto';
 import path from 'path';
 import { NextResponse } from 'next/server';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
-import { resolveAppEnvironment } from '@/lib/config/environment';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
+import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
 
 const ALLOWED_FOLDERS = new Set([
@@ -119,9 +119,8 @@ function sanitizeSegment(input: string, fallback: string, maxLen = 64): string {
 }
 
 export async function POST(req: Request) {
+  const tStart = Date.now();
   try {
-    const identity = await verifyFirebaseBearerToken(req);
-
     const configuredSchool = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
     const body = await req.json().catch(() => null);
     const {
@@ -142,6 +141,13 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
+    if (typeof fileName !== 'string' || typeof contentType !== 'string') {
+      return NextResponse.json({ error: 'fileName and contentType are required.' }, { status: 400 });
+    }
+
+    const identity = await verifyFirebaseBearerToken(req);
+    const tAuthDone = Date.now();
 
     let safeSchool = sanitizeSegment(configuredSchool, 'success-sarthi', 40);
     let isOwnerOrSuper = false;
@@ -242,10 +248,6 @@ export async function POST(req: Request) {
       }
     }
 
-    if (typeof fileName !== 'string' || typeof contentType !== 'string') {
-      return NextResponse.json({ error: 'fileName and contentType are required.' }, { status: 400 });
-    }
-
     const normalizedMime = contentType.trim().toLowerCase();
     if (!identity || isStudentProofUpload) {
       if (!PUBLIC_ADMISSION_MIME_TYPES.has(normalizedMime)) {
@@ -316,63 +318,66 @@ export async function POST(req: Request) {
       ? 'private, max-age=0, no-store'
       : 'public, max-age=31536000, immutable';
 
-    // Prefer Cloudflare R2 if configured
-    const accountId = process.env.R2_ACCOUNT_ID?.trim();
-    const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-    const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-    const r2Bucket = process.env.R2_BUCKET_NAME?.trim() || 'success-sarthi-media';
-    const publicBaseUrl = process.env.R2_PUBLIC_BASE_URL?.trim() || '';
-
-    if (accountId && accessKeyId && secretAccessKey) {
-      const client = new S3Client({
-        region: 'auto',
-        endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-        credentials: { accessKeyId, secretAccessKey },
-      });
+    // Prefer Cloudflare R2 if configured (cached singleton S3Client)
+    const r2Cfg = getR2StorageClient();
+    if (r2Cfg) {
+      const signStart = Date.now();
       const command = new PutObjectCommand({
-        Bucket: r2Bucket,
+        Bucket: r2Cfg.bucket,
         Key: key,
         ContentType: normalizedMime,
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
       });
-      const uploadUrl = await getSignedUrl(client, command, { expiresIn: 300 });
+      const uploadUrl = await getSignedUrl(r2Cfg.client, command, { expiresIn: 300 });
       const publicUrl =
-        !PRIVATE_CACHE_FOLDERS.has(safeFolder) && publicBaseUrl
-          ? `${publicBaseUrl.replace(/\/$/, '')}/${key}`
+        !PRIVATE_CACHE_FOLDERS.has(safeFolder) && r2Cfg.publicBaseUrl
+          ? `${r2Cfg.publicBaseUrl.replace(/\/$/, '')}/${key}`
           : null;
-      return NextResponse.json({
-        configured: true,
-        mode: 'cloudflare-r2',
-        key,
-        uploadUrl,
-        publicUrl,
-        expiresIn: 300,
-      });
+      return NextResponse.json(
+        {
+          configured: true,
+          mode: 'cloudflare-r2',
+          key,
+          uploadUrl,
+          publicUrl,
+          expiresIn: 300,
+        },
+        {
+          headers: {
+            'Server-Timing': `auth;dur=${tAuthDone - tStart}, sign;dur=${Date.now() - signStart}, total;dur=${Date.now() - tStart}`,
+          },
+        }
+      );
     }
 
-    // Production fallback: AWS S3 bucket (IAM execution role credentials)
-    const appEnv = resolveAppEnvironment();
-    const s3Bucket = process.env.AWS_S3_BUCKET?.trim();
-    if (appEnv === 'production' && s3Bucket) {
-      const region = process.env.AWS_REGION || 'ap-south-1';
-      const s3 = new S3Client({ region });
+    // Production fallback: AWS S3 bucket (IAM execution role credentials, cached singleton S3Client)
+    const s3Cfg = getAwsS3StorageClient();
+    if (s3Cfg) {
+      const signStart = Date.now();
       const command = new PutObjectCommand({
-        Bucket: s3Bucket,
+        Bucket: s3Cfg.bucket,
         Key: key,
         ContentType: normalizedMime,
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
       });
-      const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
-      return NextResponse.json({
-        configured: true,
-        mode: 'aws-s3',
-        key,
-        uploadUrl,
-        publicUrl: null,
-        expiresIn: 300,
-      });
+      const uploadUrl = await getSignedUrl(s3Cfg.client, command, { expiresIn: 300 });
+      return NextResponse.json(
+        {
+          configured: true,
+          mode: 'aws-s3',
+          key,
+          uploadUrl,
+          publicUrl: null,
+          expiresIn: 300,
+        },
+        {
+          headers: {
+            'Server-Timing': `auth;dur=${tAuthDone - tStart}, sign;dur=${Date.now() - signStart}, total;dur=${Date.now() - tStart}`,
+          },
+        }
+      );
     }
 
     return NextResponse.json({

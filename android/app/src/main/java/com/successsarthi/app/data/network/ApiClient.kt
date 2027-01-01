@@ -57,6 +57,12 @@ class ApiClient(
         }
         .build()
 
+    private val uploadHttpClient: OkHttpClient = httpClient.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .build()
+
     companion object {
         private const val TAG = "ApiClient"
         private const val SLOW_REQUEST_THRESHOLD_MS = 2_000L
@@ -128,7 +134,7 @@ class ApiClient(
             .put(bytes.toRequestBody(mediaType))
             .header("Content-Type", contentType)
             .build()
-        httpClient.newCall(request).execute().use { response ->
+        uploadHttpClient.newCall(request).execute().use { response ->
             val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 val parsedError = extractErrorMessage(rawBody)

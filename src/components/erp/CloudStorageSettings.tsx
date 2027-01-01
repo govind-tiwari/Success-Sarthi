@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock, RotateCcw, Sparkles, Trash2, Unlock } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock, Plus, RotateCcw, Sparkles, Trash2, Unlock } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
@@ -81,7 +81,20 @@ export const CloudStorageSettings: React.FC<Props> = ({
     setSaving(true);
     setSavedNotice(null);
     try {
-      await onSaveSettings(settings);
+      const cleanedPhones = (
+        Array.isArray(settings.schoolPhones) && settings.schoolPhones.length > 0
+          ? settings.schoolPhones
+          : settings.schoolPhone
+            ? [settings.schoolPhone]
+            : []
+      )
+        .map((p) => p.trim())
+        .filter(Boolean);
+      await onSaveSettings({
+        ...settings,
+        schoolPhone: cleanedPhones[0] ?? '',
+        schoolPhones: cleanedPhones,
+      });
       setSavedNotice({ tone: 'ok', text: `Settings saved to ${backendDisplayName}.` });
     } catch (err) {
       setSavedNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to save settings.' });
@@ -210,16 +223,77 @@ export const CloudStorageSettings: React.FC<Props> = ({
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
             />
           </div>
-          <div>
-            <label htmlFor="settings-phone" className="block font-medium text-slate-700">Contact Phone</label>
-            <input
-              id="settings-phone"
-              type="text"
-              value={settings.schoolPhone || ''}
-              onChange={(e) => onUpdateSettings({ ...settings, schoolPhone: e.target.value })}
-              placeholder="+91 98201 00440"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
-            />
+          <div className="sm:col-span-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="settings-phone-0" className="block font-medium text-slate-700">
+                Contact Phone Numbers
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const current =
+                    Array.isArray(settings.schoolPhones) && settings.schoolPhones.length > 0
+                      ? settings.schoolPhones
+                      : [settings.schoolPhone || ''];
+                  if (current.length >= 10) return;
+                  const next = [...current, ''];
+                  onUpdateSettings({
+                    ...settings,
+                    schoolPhones: next,
+                    schoolPhone: next.find((p) => p.trim())?.trim() ?? '',
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Phone
+              </button>
+            </div>
+            <div className="mt-1 space-y-2">
+              {(() => {
+                const phoneList =
+                  Array.isArray(settings.schoolPhones) && settings.schoolPhones.length > 0
+                    ? settings.schoolPhones
+                    : [settings.schoolPhone || ''];
+                return phoneList.map((phoneVal, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      id={`settings-phone-${idx}`}
+                      type="tel"
+                      value={phoneVal}
+                      onChange={(e) => {
+                        const next = [...phoneList];
+                        next[idx] = e.target.value;
+                        onUpdateSettings({
+                          ...settings,
+                          schoolPhones: next,
+                          schoolPhone: next.find((p) => p.trim())?.trim() ?? '',
+                        });
+                      }}
+                      placeholder={idx === 0 ? 'Primary phone number' : `Additional phone #${idx + 1}`}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2"
+                    />
+                    {phoneList.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Remove phone number ${idx + 1}`}
+                        onClick={() => {
+                          const next = phoneList.filter((_, i) => i !== idx);
+                          onUpdateSettings({
+                            ...settings,
+                            schoolPhones: next,
+                            schoolPhone: next.find((p) => p.trim())?.trim() ?? '',
+                          });
+                        }}
+                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                ));
+              })()}
+            </div>
           </div>
           <div>
             <label htmlFor="settings-email" className="block font-medium text-slate-700">Contact Email</label>
@@ -237,9 +311,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
             <input
               id="settings-library-count"
               type="text"
-              value={settings.libraryCountDisplay || '6,400+'}
+              value={settings.libraryCountDisplay || ''}
               onChange={(e) => onUpdateSettings({ ...settings, libraryCountDisplay: e.target.value })}
-              placeholder="6,400+"
+              placeholder="e.g. 5,000+"
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono"
             />
           </div>
