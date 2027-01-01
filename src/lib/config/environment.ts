@@ -162,9 +162,13 @@ export function resolveAuthProvider(appEnv: AppEnvironment, _backendProvider: Ba
   return 'firebase';
 }
 
-export function isPostgresBackendMode(env: NodeJS.ProcessEnv = process.env): boolean {
-  const explicit = (env.NEXT_PUBLIC_BACKEND_PROVIDER ?? env.BACKEND_PROVIDER ?? '').trim().toLowerCase();
-  return explicit === 'postgres';
+export function isPostgresBackendMode(env?: NodeJS.ProcessEnv): boolean {
+  // Use literal process.env.NEXT_PUBLIC_BACKEND_PROVIDER when no env object is passed
+  // so Next.js/Turbopack statically inlines it into browser client bundles.
+  const explicit = env
+    ? (env.NEXT_PUBLIC_BACKEND_PROVIDER ?? env.BACKEND_PROVIDER ?? '')
+    : (process.env.NEXT_PUBLIC_BACKEND_PROVIDER ?? process.env.BACKEND_PROVIDER ?? '');
+  return explicit.trim().toLowerCase() === 'postgres';
 }
 
 export function getPublicEnvironment(): PublicEnvironmentConfig {
@@ -172,7 +176,10 @@ export function getPublicEnvironment(): PublicEnvironmentConfig {
   const backendProvider = resolveBackendProvider(appEnv);
   const authProvider = resolveAuthProvider(appEnv, backendProvider);
   const storageProvider = resolveStorageProvider(appEnv);
-  const usePostgresApi = isPostgresBackendMode();
+  const usePostgresApi =
+    (process.env.NEXT_PUBLIC_BACKEND_PROVIDER ?? process.env.BACKEND_PROVIDER ?? '')
+      .trim()
+      .toLowerCase() === 'postgres';
 
   return {
     appEnv,
