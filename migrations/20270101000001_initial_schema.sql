@@ -15,22 +15,22 @@ returns jsonb
 language sql
 stable
 set search_path = public, pg_temp
-as $
+as $$
   select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
-$;
+$$;
 
 create or replace function public.current_jwt_role()
 returns text
 language sql
 stable
 set search_path = public, pg_temp
-as $
+as $$
   select coalesce(
     nullif(current_setting('request.jwt.claim.role', true), ''),
     public.current_jwt() ->> 'role',
     current_user::text
   );
-$;
+$$;
 
 -- Helper: read role from JWT app_metadata (never trust client-editable user_metadata)
 create or replace function public.current_app_role()

@@ -78,10 +78,11 @@ function transformSql(filename, sql) {
   out = out.replace(/auth\.uid\(\)::text/gi, '(select auth.uid())');
 
   // 5. Inject compatibility helpers right after the first extension line in 0001
+  // Use a function replacement so JS does not collapse $$ -> $ in PL/pgSQL bodies.
   if (filename.startsWith('0001_')) {
     out = out.replace(
       'create extension if not exists "pgcrypto" with schema extensions cascade;',
-      HELPER_BLOCK.trim()
+      () => HELPER_BLOCK.trim()
     );
   }
 
