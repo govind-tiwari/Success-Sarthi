@@ -13,7 +13,7 @@ import {
   type RecipientType,
 } from '@/lib/notifications/eventMatrix';
 import type { SchoolClass, StaffRecord, StudentRecord } from '@/types/erp';
-import { isFcmConfigured, sendFcmHttpV1Message } from './fcmClient';
+import { resolveFcmServiceAccount, sendFcmHttpV1Message } from './fcmClient';
 import {
   buildNotificationDedupeKey,
   dispatchResendEmail,
@@ -233,15 +233,14 @@ export async function dispatchBusinessNotification(
     const tokenResults = await Promise.all(tokenQueries);
     const allTokens = tokenResults.flatMap((res) => (res.error ? [] : res.data ?? []));
 
+    const hasFcmCreds = (await resolveFcmServiceAccount(supabase)) !== null;
     if (allTokens.length === 0) {
       // Record skipped status honestly only when FCM isn't configured; no tokens just means user hasn't registered a device yet
-      if (!isFcmConfigured()) {
+      if (!hasFcmCreds) {
         summary.pushSkippedUnconfigured += filteredRecipients.length;
       }
       return summary;
     }
-
-    const hasFcmCreds = isFcmConfigured();
     const outboxInserts: Record<string, unknown>[] = [];
     const invalidTokenIds: string[] = [];
 
@@ -292,18 +291,21 @@ export async function dispatchBusinessNotification(
             return;
           }
 
-          const delivery = await sendFcmHttpV1Message({
-            token: tok.token,
-            platform: tok.platform,
-            title: cleanTitle,
-            body: cleanBody,
-            channelId: spec.androidChannelId,
-            priority: spec.priority,
-            actionRoute,
-            notificationId: relatedNotifId,
-            eventType: input.eventType,
-            data: cleanData,
-          });
+          const delivery = await sendFcmHttpV1Message(
+            {
+              token: tok.token,
+              platform: tok.platform,
+              title: cleanTitle,
+              body: cleanBody,
+              channelId: spec.androidChannelId,
+              priority: spec.priority,
+              actionRoute,
+              notificationId: relatedNotifId,
+              eventType: input.eventType,
+              data: cleanData,
+            },
+            supabase
+          );
 
           if (delivery.status === 'sent') {
             summary.pushSent += 1;
@@ -382,7 +384,7 @@ export async function processPendingFcmOutbox(
   schoolId: string,
   limit = 25
 ): Promise<{ processed: number; sent: number; failed: number; disabledTokens: number; skippedUnconfigured: boolean }> {
-  if (!isFcmConfigured()) {
+  if ((await resolveFcmServiceAccount(supabase)) === null) {
     return { processed: 0, sent: 0, failed: 0, disabledTokens: 0, skippedUnconfigured: true };
   }
 
@@ -416,18 +418,21 @@ export async function processPendingFcmOutbox(
       continue;
     }
 
-    const delivery = await sendFcmHttpV1Message({
-      token,
-      platform: String(payload.platform || 'android'),
-      title: String(payload.title || row.subject || 'Success Sarthi'),
-      body: String(payload.body || ''),
-      channelId: String(payload.channelId || 'sarthi_notices'),
-      priority: payload.priority === 'high' ? 'high' : 'normal',
-      actionRoute: String(payload.actionRoute || 'overview'),
-      notificationId: payload.notificationId ? String(payload.notificationId) : undefined,
-      eventType: String(payload.eventType || row.event_type || ''),
-      data: (payload.data as Record<string, unknown>) ?? {},
-    });
+    const delivery = await sendFcmHttpV1Message(
+      {
+        token,
+        platform: String(payload.platform || 'android'),
+        title: String(payload.title || row.subject || 'Success Sarthi'),
+        body: String(payload.body || ''),
+        channelId: String(payload.channelId || 'sarthi_notices'),
+        priority: payload.priority === 'high' ? 'high' : 'normal',
+        actionRoute: String(payload.actionRoute || 'overview'),
+        notificationId: payload.notificationId ? String(payload.notificationId) : undefined,
+        eventType: String(payload.eventType || row.event_type || ''),
+        data: (payload.data as Record<string, unknown>) ?? {},
+      },
+      supabase
+    );
 
     const attempts = Number(row.attempts ?? 0) + 1;
     const nextRetryAt =
@@ -755,18 +760,21 @@ export async function retryNotificationById(
     if (!token) {
       return { ok: false, status: 'failed', error: 'No FCM device token stored for this outbox item.' };
     }
-    const delivery = await sendFcmHttpV1Message({
-      token,
-      platform: String(payload.platform || 'android'),
-      title: String(payload.title || row.subject || 'Success Sarthi'),
-      body: String(payload.body || ''),
-      channelId: String(payload.channelId || 'sarthi_notices'),
-      priority: payload.priority === 'high' ? 'high' : 'normal',
-      actionRoute: String(payload.actionRoute || 'overview'),
-      notificationId: payload.notificationId ? String(payload.notificationId) : undefined,
-      eventType: String(payload.eventType || row.event_type || ''),
-      data: (payload.data as Record<string, unknown>) ?? {},
-    });
+    const delivery = await sendFcmHttpV1Message(
+      {
+        token,
+        platform: String(payload.platform || 'android'),
+        title: String(payload.title || row.subject || 'Success Sarthi'),
+        body: String(payload.body || ''),
+        channelId: String(payload.channelId || 'sarthi_notices'),
+        priority: payload.priority === 'high' ? 'high' : 'normal',
+        actionRoute: String(payload.actionRoute || 'overview'),
+        notificationId: payload.notificationId ? String(payload.notificationId) : undefined,
+        eventType: String(payload.eventType || row.event_type || ''),
+        data: (payload.data as Record<string, unknown>) ?? {},
+      },
+      supabase
+    );
 
     await supabase
       .from('notification_outbox')

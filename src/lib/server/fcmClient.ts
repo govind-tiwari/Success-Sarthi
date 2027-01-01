@@ -1,6 +1,9 @@
 import 'server-only';
 import crypto from 'node:crypto';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { classifyFcmError, sanitizePushData } from '@/lib/notifications/eventMatrix';
+import { resolveAppEnvironment } from '@/lib/config/environment';
+import { decryptSecret } from './devCrypto';
 
 interface ServiceAccountJson {
   project_id: string;
@@ -12,31 +15,80 @@ interface ServiceAccountJson {
 let cachedServiceAccount: ServiceAccountJson | null | undefined;
 let cachedAccessToken: { token: string; expiresAtMs: number; projectId: string } | null = null;
 
-function loadServiceAccount(): ServiceAccountJson | null {
-  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
-  const raw = process.env.FCM_SERVICE_ACCOUNT_JSON?.trim();
-  if (!raw) {
-    cachedServiceAccount = null;
-    return null;
-  }
+function parseServiceAccountRaw(raw: string | null | undefined): ServiceAccountJson | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
   try {
-    const jsonStr = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8');
+    const jsonStr = trimmed.startsWith('{') ? trimmed : Buffer.from(trimmed, 'base64').toString('utf8');
     const parsed = JSON.parse(jsonStr) as Partial<ServiceAccountJson>;
     if (!parsed.project_id || !parsed.client_email || !parsed.private_key) {
-      cachedServiceAccount = null;
       return null;
     }
-    cachedServiceAccount = {
+    return {
       project_id: parsed.project_id,
       client_email: parsed.client_email,
       private_key: parsed.private_key.replace(/\\n/g, '\n'),
       token_uri: parsed.token_uri || 'https://oauth2.googleapis.com/token',
     };
-    return cachedServiceAccount;
   } catch {
-    cachedServiceAccount = null;
     return null;
   }
+}
+
+function loadServiceAccount(): ServiceAccountJson | null {
+  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
+  const parsed = parseServiceAccountRaw(process.env.FCM_SERVICE_ACCOUNT_JSON);
+  if (parsed) {
+    cachedServiceAccount = parsed;
+    return parsed;
+  }
+  return null;
+}
+
+/**
+ * Resolves FCM service account credentials from the encrypted `developer_config_entries`
+ * table (when `FCM_SERVICE_ACCOUNT_JSON` is stored in the DB to stay within Amplify Gen 3's
+ * 4 KB environment variable limit) or `process.env.FCM_SERVICE_ACCOUNT_JSON`.
+ */
+export async function resolveFcmServiceAccount(
+  supabase?: SupabaseClient
+): Promise<ServiceAccountJson | null> {
+  const syncSa = loadServiceAccount();
+  if (syncSa) return syncSa;
+  if (!supabase) return null;
+
+  const currentEnv = resolveAppEnvironment() === 'production' ? 'production' : 'uat';
+  try {
+    const { data } = await supabase
+      .from('developer_config_entries')
+      .select('environment, encrypted_value, iv, auth_tag, is_enabled')
+      .eq('config_key', 'FCM_SERVICE_ACCOUNT_JSON')
+      .in('environment', [currentEnv, 'shared'])
+      .eq('is_enabled', true)
+      .order('updated_at', { ascending: false });
+
+    const rows = Array.isArray(data) ? data : [];
+    const selected =
+      rows.find((row) => row.environment === currentEnv) ??
+      rows.find((row) => row.environment === 'shared') ??
+      null;
+
+    if (selected?.encrypted_value && selected?.iv && selected?.auth_tag) {
+      const plaintext = decryptSecret({
+        ciphertext: selected.encrypted_value,
+        iv: selected.iv,
+        authTag: selected.auth_tag,
+      });
+      const parsed = parseServiceAccountRaw(plaintext);
+      if (parsed) {
+        cachedServiceAccount = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function isFcmConfigured(): boolean {
@@ -122,8 +174,11 @@ export interface FcmSendResult {
  * Zero-dependency FCM HTTP v1 sender using Node crypto RS256 service-account JWT.
  * Never throws: returns honest 'skipped_unconfigured' when FCM_SERVICE_ACCOUNT_JSON is absent.
  */
-export async function sendFcmHttpV1Message(input: FcmSendMessageInput): Promise<FcmSendResult> {
-  const sa = loadServiceAccount();
+export async function sendFcmHttpV1Message(
+  input: FcmSendMessageInput,
+  supabase?: SupabaseClient
+): Promise<FcmSendResult> {
+  const sa = await resolveFcmServiceAccount(supabase);
   if (!sa) {
     return {
       status: 'skipped_unconfigured',
