@@ -74,6 +74,12 @@ data class StudentRecord(
     val enrollmentType: String? = "school",
     val dateOfBirth: String? = null,
     val address: String? = null,
+    val admissionType: String = "new",
+    val joiningDate: String? = null,
+    val pendingFromMonth: String? = null,
+    val openingBalancePaise: Long = 0L,
+    val guardianPhones: List<String> = emptyList(),
+    val guardianEmail: String? = null,
 )
 
 @Serializable
@@ -239,6 +245,9 @@ data class AcademicItem(
     val description: String = "",
     val dueDate: String = "",
     val attachments: List<AcademicAttachment> = emptyList(),
+    val tableColumns: List<String> = emptyList(),
+    val tableRows: List<List<String>> = emptyList(),
+    val publishedAt: String? = null,
 )
 
 @Serializable
@@ -746,5 +755,59 @@ fun splitClassTag(tag: String?, sectionsEnabled: Boolean = true): Pair<String, S
     }
     if (idx <= 0) return raw to ""
     return raw.substring(0, idx).trim() to raw.substring(idx + 1).trim()
+}
+
+private val ISO_DATE_RE = Regex("""^\d{4}-\d{2}-\d{2}$""")
+private val SIMPLE_EMAIL_RE = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]+$""")
+
+fun todayIsoDateLocal(): String {
+    val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    return sdf.format(java.util.Date())
+}
+
+fun tomorrowIsoDate(): String {
+    val cal = java.util.Calendar.getInstance()
+    cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+    val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    return sdf.format(cal.time)
+}
+
+fun currentMonthIso(): String {
+    val sdf = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US)
+    return sdf.format(java.util.Date())
+}
+
+fun isAcademicPastDue(dueDate: String?, today: String = todayIsoDateLocal()): Boolean {
+    val clean = dueDate?.trim().orEmpty()
+    if (!ISO_DATE_RE.matches(clean)) return false
+    return clean < today
+}
+
+fun isValidGuardianPhone(raw: String): Boolean {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return false
+    val digits = clean.filter { it.isDigit() }
+    return digits.length in 7..15 && clean.all { it.isDigit() || it in "+-() " }
+}
+
+fun normalizeGuardianPhones(primary: String, extras: List<String>): List<String> {
+    val out = mutableListOf<String>()
+    val seenDigits = mutableSetOf<String>()
+    (listOf(primary) + extras).forEach { raw ->
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            val digits = trimmed.filter { it.isDigit() }
+            val key = if (digits.isNotEmpty()) digits else trimmed.lowercase(java.util.Locale.US)
+            if (seenDigits.add(key)) {
+                out.add(trimmed)
+            }
+        }
+    }
+    return out
+}
+
+fun isValidEmailAddress(raw: String): Boolean {
+    val clean = raw.trim()
+    return clean.isEmpty() || SIMPLE_EMAIL_RE.matches(clean)
 }
 

@@ -1,6 +1,8 @@
 package com.successsarthi.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Assignment
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -37,6 +41,7 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Undo
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
@@ -101,7 +106,10 @@ import com.successsarthi.app.data.model.SubmitMarksEntry
 import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.model.areSectionsEnabled
 import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.isAcademicPastDue
 import com.successsarthi.app.data.model.splitClassTag
+import com.successsarthi.app.data.model.todayIsoDateLocal
+import com.successsarthi.app.data.model.tomorrowIsoDate
 import com.successsarthi.app.ui.components.AttendanceResultCard
 import com.successsarthi.app.ui.components.DEFAULT_EXAMS
 import com.successsarthi.app.ui.components.DEFAULT_SECTIONS
@@ -1016,10 +1024,13 @@ fun AcademicsModule(
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var slot by remember { mutableStateOf("") }
-    var dueDate by remember { mutableStateOf("") }
+    var dueDate by remember { mutableStateOf(tomorrowIsoDate()) }
     var published by remember { mutableStateOf(true) }
     var attachments by remember { mutableStateOf<List<AcademicAttachment>>(emptyList()) }
     var pendingDeletedAttachmentKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var tableColumns by remember { mutableStateOf<List<String>>(emptyList()) }
+    var tableRows by remember { mutableStateOf<List<List<String>>>(emptyList()) }
+    val todayDateKey = remember { todayIsoDateLocal() }
 
     // Exam marks entry state
     var examName by remember { mutableStateOf(DEFAULT_EXAMS.first()) }
@@ -1044,24 +1055,39 @@ fun AcademicsModule(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (canWrite) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = subTab == 0,
-                    onClick = { subTab = 0 },
-                    label = { Text("Submit Exam Marks") },
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White),
-                )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canWrite) {
+                item {
+                    FilterChip(
+                        selected = subTab == 0,
+                        onClick = { subTab = 0 },
+                        label = { Text("Submit Exam Marks") },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White),
+                    )
+                }
+            }
+            item {
                 FilterChip(
                     selected = subTab == 1,
                     onClick = { subTab = 1 },
-                    label = { Text("Homework & Exams") },
+                    label = { Text("Homework & Timetables") },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White),
+                )
+            }
+            item {
+                FilterChip(
+                    selected = subTab == 2,
+                    onClick = { subTab = 2 },
+                    label = { Text("Holidays & Events (${snapshot.holidays.size})") },
+                    leadingIcon = { Icon(Icons.Outlined.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = SarthiColors.Navy, selectedLabelColor = Color.White, selectedLeadingIconColor = Color.White),
                 )
             }
         }
 
-        if (canWrite && subTab == 0) {
+        if (subTab == 2) {
+            StaffHolidaysModule(snapshot = snapshot, canWrite = canWrite)
+        } else if (canWrite && subTab == 0) {
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
@@ -1246,18 +1272,44 @@ fun AcademicsModule(
                                     title = ""
                                     description = ""
                                     slot = ""
-                                    dueDate = ""
+                                    dueDate = if (kind == "homework") tomorrowIsoDate() else ""
                                     published = true
                                     attachments = emptyList()
                                     pendingDeletedAttachmentKeys = emptyList()
+                                    tableColumns = emptyList()
+                                    tableRows = emptyList()
                                 }) {
                                     Text("Cancel Edit")
                                 }
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf("homework", "timetable", "exam")) { k ->
-                                FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.replaceFirstChar { it.uppercase() }) })
+                            val kindOptions = listOf(
+                                "homework" to "Homework",
+                                "timetable" to "Class Timetable",
+                                "exam" to "Exam Timetable",
+                            )
+                            items(kindOptions) { (k, label) ->
+                                FilterChip(
+                                    selected = kind == k,
+                                    onClick = {
+                                        kind = k
+                                        if (editingAcademic == null) {
+                                            if (k == "homework" && dueDate.isBlank()) {
+                                                dueDate = tomorrowIsoDate()
+                                            }
+                                            if (k == "homework") {
+                                                tableColumns = emptyList()
+                                                tableRows = emptyList()
+                                            }
+                                        }
+                                    },
+                                    label = { Text(label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                    ),
+                                )
                             }
                         }
                         SarthiDropdown(
@@ -1379,6 +1431,24 @@ fun AcademicsModule(
                             }
                         }
 
+                        if (kind == "timetable" || kind == "exam") {
+                            SpreadsheetTableEditorCard(
+                                kind = kind,
+                                columns = tableColumns,
+                                rows = tableRows,
+                                onColumnsChange = { newCols ->
+                                    val oldSize = tableColumns.size
+                                    tableColumns = newCols
+                                    if (newCols.size > oldSize) {
+                                        tableRows = tableRows.map { r -> r + List(newCols.size - oldSize) { "" } }
+                                    } else if (newCols.size < oldSize) {
+                                        tableRows = tableRows.map { r -> r.take(newCols.size) }
+                                    }
+                                },
+                                onRowsChange = { tableRows = it },
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1416,9 +1486,11 @@ fun AcademicsModule(
                                             title = title,
                                             description = description,
                                             dateOrSlot = slot,
-                                            dueDate = dueDate,
+                                            dueDate = dueDate.trim().ifBlank { if (kind == "homework") tomorrowIsoDate() else "" },
                                             published = published,
                                             attachments = attachments,
+                                            tableColumns = if (kind == "timetable" || kind == "exam") tableColumns else emptyList(),
+                                            tableRows = if (kind == "timetable" || kind == "exam") tableRows else emptyList(),
                                         )
                                     ) { ok ->
                                         if (ok) {
@@ -1428,9 +1500,11 @@ fun AcademicsModule(
                                             title = ""
                                             description = ""
                                             slot = ""
-                                            dueDate = ""
+                                            dueDate = if (kind == "homework") tomorrowIsoDate() else ""
                                             published = true
                                             attachments = emptyList()
+                                            tableColumns = emptyList()
+                                            tableRows = emptyList()
                                         }
                                     }
                                 } else {
@@ -1488,9 +1562,19 @@ fun AcademicsModule(
                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(ac.kind.uppercase(), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                                val kindLabel = when (ac.kind.lowercase()) {
+                                    "timetable" -> "TIMETABLE"
+                                    "exam" -> "EXAM TIMETABLE"
+                                    else -> "HOMEWORK"
+                                }
+                                StatusPill(kindLabel, SarthiColors.GoldSoft, SarthiColors.GoldDark)
                                 if (!ac.published) {
                                     StatusPill("DRAFT", SarthiColors.WarningBg, SarthiColors.WarningText)
+                                } else if (ac.kind.equals("homework", ignoreCase = true) && isAcademicPastDue(ac.dueDate, todayDateKey)) {
+                                    StatusPill("Past Due", SarthiColors.DangerBg, SarthiColors.DangerText)
+                                }
+                                if (ac.tableColumns.isNotEmpty() && ac.tableRows.isNotEmpty()) {
+                                    StatusPill("Table ${ac.tableColumns.size}×${ac.tableRows.size}", SarthiColors.InfoBg, SarthiColors.InfoText)
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1513,6 +1597,8 @@ fun AcademicsModule(
                                             published = ac.published
                                             attachments = ac.attachments
                                             pendingDeletedAttachmentKeys = emptyList()
+                                            tableColumns = ac.tableColumns
+                                            tableRows = ac.tableRows
                                         },
                                     ) {
                                         Icon(Icons.Outlined.Edit, contentDescription = "Edit academic entry", tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
@@ -1545,6 +1631,13 @@ fun AcademicsModule(
                                 color = SarthiColors.GoldDark,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (ac.tableColumns.isNotEmpty() && ac.tableRows.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            AcademicSpreadsheetTable(
+                                columns = ac.tableColumns,
+                                rows = ac.tableRows,
                             )
                         }
                     }
@@ -1582,6 +1675,250 @@ fun AcademicsModule(
                 }
             },
         )
+    }
+}
+
+@Composable
+internal fun AcademicSpreadsheetTable(
+    columns: List<String>,
+    rows: List<List<String>>,
+    modifier: Modifier = Modifier,
+) {
+    val cleanCols = columns.map { it.ifBlank { "Column" } }
+    if (cleanCols.isEmpty()) return
+    val scrollState = rememberScrollState()
+    Surface(
+        color = SarthiColors.SurfaceWhite,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, SarthiColors.Border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.horizontalScroll(scrollState)) {
+            Row(modifier = Modifier.background(SarthiColors.Navy)) {
+                cleanCols.forEach { header ->
+                    Text(
+                        text = header,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            if (rows.isEmpty()) {
+                Text(
+                    text = "No rows added yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.InkSubtle,
+                    modifier = Modifier.padding(10.dp),
+                )
+            } else {
+                rows.forEachIndexed { rowIdx, row ->
+                    val rowBg = if (rowIdx % 2 == 0) SarthiColors.SurfaceWhite else SarthiColors.SurfaceSubtle
+                    Row(modifier = Modifier.background(rowBg)) {
+                        cleanCols.indices.forEach { colIdx ->
+                            Text(
+                                text = row.getOrNull(colIdx).orEmpty().ifBlank { "—" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.Ink,
+                                modifier = Modifier
+                                    .width(120.dp)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    if (rowIdx < rows.lastIndex) {
+                        HorizontalDivider(color = SarthiColors.Border)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpreadsheetTableEditorCard(
+    kind: String,
+    columns: List<String>,
+    rows: List<List<String>>,
+    onColumnsChange: (List<String>) -> Unit,
+    onRowsChange: (List<List<String>>) -> Unit,
+) {
+    val defaultCols = if (kind == "exam") listOf("Date", "Time", "Subject") else listOf("Day", "Time", "Subject")
+    val hasTable = columns.isNotEmpty()
+    val scrollState = rememberScrollState()
+
+    Surface(
+        color = SarthiColors.SurfaceSubtle,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, SarthiColors.Border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.TableChart, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (kind == "exam") "Exam Timetable Grid" else "Timetable Spreadsheet Grid",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SarthiColors.Navy,
+                    )
+                }
+                if (!hasTable) {
+                    OutlinedButton(
+                        onClick = {
+                            onColumnsChange(defaultCols)
+                            onRowsChange(listOf(List(defaultCols.size) { "" }, List(defaultCols.size) { "" }))
+                        },
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Table")
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            onColumnsChange(emptyList())
+                            onRowsChange(emptyList())
+                        },
+                    ) {
+                        Text("Clear Table", color = SarthiColors.DangerText)
+                    }
+                }
+            }
+
+            if (!hasTable) {
+                Text(
+                    text = "Optional: add an interactive spreadsheet table alongside PDF/image attachments.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SarthiColors.InkSubtle,
+                )
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                if (columns.size < 8) {
+                                    onColumnsChange(columns + "Col ${columns.size + 1}")
+                                }
+                            },
+                            enabled = columns.size < 8,
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Column")
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                if (columns.size > 1) {
+                                    onColumnsChange(columns.dropLast(1))
+                                }
+                            },
+                            enabled = columns.size > 1,
+                        ) {
+                            Icon(Icons.Outlined.Remove, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Column")
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                onRowsChange(rows + listOf(List(columns.size) { "" }))
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Row")
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.horizontalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Editable header row
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        columns.forEachIndexed { colIdx, colTitle ->
+                            OutlinedTextField(
+                                value = colTitle,
+                                onValueChange = { updated ->
+                                    onColumnsChange(columns.toMutableList().also { list -> list[colIdx] = updated })
+                                },
+                                label = { Text("Header ${colIdx + 1}") },
+                                singleLine = true,
+                                modifier = Modifier.width(128.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(40.dp))
+                    }
+                    // Editable data rows
+                    rows.forEachIndexed { rowIdx, row ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            columns.indices.forEach { colIdx ->
+                                val cellVal = row.getOrNull(colIdx).orEmpty()
+                                OutlinedTextField(
+                                    value = cellVal,
+                                    onValueChange = { updated ->
+                                        val nextRows = rows.toMutableList()
+                                        val nextRow = columns.indices.map { c ->
+                                            if (c == colIdx) updated else row.getOrNull(c).orEmpty()
+                                        }
+                                        nextRows[rowIdx] = nextRow
+                                        onRowsChange(nextRows)
+                                    },
+                                    placeholder = { Text(columns[colIdx], maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(128.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    onRowsChange(rows.filterIndexed { i, _ -> i != rowIdx })
+                                },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Remove row ${rowIdx + 1}",
+                                    tint = SarthiColors.DangerText,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Live Preview",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.Navy,
+                )
+                AcademicSpreadsheetTable(
+                    columns = columns,
+                    rows = rows,
+                )
+            }
+        }
     }
 }
 

@@ -5,15 +5,18 @@ import {
   Bell,
   BookOpen,
   Calendar,
+  Clock,
   Download,
   FileSpreadsheet,
   FileText,
   Globe,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   LogOut,
   Nfc,
   Receipt,
+  Table2,
   UserCheck,
 } from 'lucide-react';
 import { SafeImage } from './SafeImage';
@@ -125,6 +128,27 @@ function attendanceStatusInfo(evt: AttendanceEvent): { label: string; badgeClass
     return { label: 'LATE', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' };
   }
   return { label: 'PRESENT', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+}
+
+type AcademicItemCompat = AcademicItem & {
+  tableColumns?: string[];
+  tableRows?: string[][];
+  publishedAt?: string | null;
+};
+
+function isHomeworkPastDue(item: AcademicItemCompat, todayKey: string): boolean {
+  if (item.kind !== 'homework' || !item.dueDate) return false;
+  const normalized = item.dueDate.trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(normalized) && normalized < todayKey;
+}
+
+function hasSpreadsheetTable(item: AcademicItemCompat): boolean {
+  return (
+    Array.isArray(item.tableColumns) &&
+    item.tableColumns.length > 0 &&
+    Array.isArray(item.tableRows) &&
+    item.tableRows.length > 0
+  );
 }
 
 function noticeAudienceLabel(n: NoticeRecord, sectionsEnabled: boolean): string {
@@ -301,16 +325,184 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
     [myBills]
   );
 
-  const myAcademics = useMemo(
+  const myAcademics = useMemo<AcademicItemCompat[]>(
     () =>
-      academics.filter(
+      (academics as AcademicItemCompat[]).filter(
         (ac) =>
-          ac.published !== false &&
-          (ac.className || '').trim().toLowerCase() === studentClass &&
-          (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
+          ac.published === true || (ac.published !== false && ac.published == null)
+            ? (ac.className || '').trim().toLowerCase() === studentClass &&
+              (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
+            : false
       ),
     [academics, studentClass, studentSection, sectionsEnabled]
   );
+
+  const homeworkItems = useMemo(
+    () => myAcademics.filter((i) => i.kind === 'homework'),
+    [myAcademics]
+  );
+  const timetableItems = useMemo(
+    () => myAcademics.filter((i) => i.kind === 'timetable'),
+    [myAcademics]
+  );
+  const examItems = useMemo(
+    () => myAcademics.filter((i) => i.kind === 'exam'),
+    [myAcademics]
+  );
+
+  const renderAcademicCard = (item: AcademicItemCompat) => {
+    const pastDue = isHomeworkPastDue(item, todayKey);
+    const showTable = hasSpreadsheetTable(item);
+    const hasAttachments = Boolean(item.attachments && item.attachments.length > 0);
+    const tableCols = showTable
+      ? (() => {
+          const base = item.tableColumns || [];
+          const rows = item.tableRows || [];
+          const maxLen = Math.max(
+            base.length,
+            ...rows.map((r) => (Array.isArray(r) ? r.length : 0))
+          );
+          return Array.from({ length: maxLen }, (_, idx) => base[idx] ?? '');
+        })()
+      : [];
+    const tableRows = showTable ? item.tableRows || [] : [];
+    const kindBadge =
+      item.kind === 'timetable'
+        ? { label: 'Timetable', cls: 'bg-sky-50 text-sky-800 border-sky-200' }
+        : item.kind === 'exam'
+          ? { label: 'Exam Timetable', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' }
+          : { label: 'Homework', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+
+    return (
+      <div key={item.id} className="space-y-2.5 py-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-flex rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${kindBadge.cls}`}
+              >
+                {kindBadge.label}
+              </span>
+              {item.dueDate && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                    pastDue
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  Due: {item.dueDate}
+                </span>
+              )}
+              {pastDue && (
+                <span className="inline-flex rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-800">
+                  Past Due
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-sm font-semibold text-slate-900">{item.title}</p>
+            <p className="text-[11px] text-slate-500">
+              {item.subject}
+              {item.teacherName ? ` · ${item.teacherName}` : ''}
+              {item.publishedAt ? ` · Published ${item.publishedAt.slice(0, 10)}` : ''}
+            </p>
+          </div>
+          {item.dateOrSlot && (
+            <span className="shrink-0 font-mono text-[11px] text-[#0F2942]">{item.dateOrSlot}</span>
+          )}
+        </div>
+
+        {item.description && (
+          <p className="rounded-md bg-slate-50 px-3 py-2 text-slate-700 whitespace-pre-line">
+            {item.description}
+          </p>
+        )}
+
+        {showTable && (
+          <div className="space-y-1.5 pt-0.5">
+            <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              <Table2 className="h-3 w-3" aria-hidden="true" />
+              Schedule Table
+            </p>
+            <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+              <table className="w-full min-w-[360px] border-collapse text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[#0F2942]">
+                  <tr>
+                    {tableCols.map((col, colIdx) => (
+                      <th
+                        key={`${item.id}-col-${colIdx}`}
+                        className="border-r border-slate-200 px-3 py-2 font-semibold whitespace-nowrap last:border-r-0"
+                      >
+                        {col || `Column ${colIdx + 1}`}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {tableRows.map((row, rowIdx) => (
+                    <tr
+                      key={`${item.id}-row-${rowIdx}`}
+                      className={rowIdx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'}
+                    >
+                      {tableCols.map((_, colIdx) => (
+                        <td
+                          key={`${item.id}-cell-${rowIdx}-${colIdx}`}
+                          className="border-r border-slate-100 px-3 py-2 align-top text-slate-700 last:border-r-0"
+                        >
+                          {Array.isArray(row) && row[colIdx] !== undefined && row[colIdx] !== ''
+                            ? row[colIdx]
+                            : '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {hasAttachments && (
+          <div className="space-y-1.5 pt-0.5">
+            {showTable && (
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                Downloadable Attachments
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {(item.attachments || []).map((att) => {
+                const isLoading = downloadingKey === att.key;
+                const isPdf = att.contentType === 'application/pdf';
+                const isImage = (att.contentType || '').startsWith('image/');
+                return (
+                  <button
+                    key={att.key}
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => void handleOpenAttachment(att)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#0F2942] hover:border-[#0F2942] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : isPdf ? (
+                      <FileText className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+                    ) : isImage ? (
+                      <ImageIcon className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5 text-[#0F2942]" aria-hidden="true" />
+                    )}
+                    <span className="max-w-[200px] truncate">{att.name}</span>
+                    <Download className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const myNotices = useMemo(
     () =>
@@ -729,18 +921,18 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                 showAchievements
               />
             ) : (
-              <div className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-4">
+                <div className="rounded-lg border border-slate-200 bg-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
-                    <BookOpen className="h-4 w-4" />
-                    Homework, Timetable &amp; Exams ({classLabel})
+                    <BookOpen className="h-4 w-4" aria-hidden="true" />
+                    Study Material, Timetables &amp; Exams ({classLabel})
                   </h2>
                   <div className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1 text-[11px] font-medium">
                     {([
                       ['all', 'All'],
-                      ['homework', `Homework (${myAcademics.filter((i) => i.kind === 'homework').length})`],
-                      ['timetable', 'Timetable'],
-                      ['exam', 'Exams'],
+                      ['homework', `Homework (${homeworkItems.length})`],
+                      ['timetable', `Timetable (${timetableItems.length})`],
+                      ['exam', `Examination Timetable (${examItems.length})`],
                     ] as const).map(([key, label]) => (
                       <button
                         key={key}
@@ -757,95 +949,112 @@ export const StudentPortalView: React.FC<StudentPortalViewProps> = ({
                     ))}
                   </div>
                 </div>
+
                 {attachmentError && (
                   <p className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
                     {attachmentError}
                   </p>
                 )}
-                <div className="divide-y divide-slate-100 text-xs">
-                  {myAcademics.filter((i) => studyKindFilter === 'all' || i.kind === studyKindFilter).length === 0 ? (
-                    <div className="py-4">
-                      <EmptyStateCard
-                        compact
-                        icon={BookOpen}
-                        title={
-                          studyKindFilter === 'homework'
-                            ? 'No homework right now'
-                            : studyKindFilter === 'timetable'
-                              ? 'Timetable coming soon'
-                              : studyKindFilter === 'exam'
-                                ? 'No upcoming exams posted'
-                                : "You're all caught up"
-                        }
-                        subtitle={
-                          studyKindFilter === 'homework'
-                            ? 'New homework assignments for your class will appear here as soon as teachers publish them.'
-                            : studyKindFilter === 'timetable'
-                              ? 'Your class timetable will show up here once published by the school office.'
-                              : studyKindFilter === 'exam'
-                                ? 'Exam schedules and syllabi will appear here when announced.'
-                                : 'Homework, class timetables, and exam schedules will appear right here.'
-                        }
-                      />
-                    </div>
-                  ) : (
-                    myAcademics
-                      .filter((i) => studyKindFilter === 'all' || i.kind === studyKindFilter)
-                      .map((item) => (
-                        <div key={item.id} className="space-y-2 py-3.5">
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-800 border border-amber-200">
-                                  {item.kind}
-                                </span>
-                                {item.dueDate && (
-                                  <span className="inline-flex rounded-full bg-rose-50 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-700 border border-rose-200">
-                                    Due: {item.dueDate}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-1.5 font-semibold text-slate-900">{item.title}</p>
-                              <p className="text-slate-500">
-                                {item.subject} · {item.teacherName}
-                              </p>
-                            </div>
-                            <span className="font-mono text-[11px] text-[#0F2942]">{item.dateOrSlot}</span>
+
+                {studyKindFilter === 'all' && myAcademics.length === 0 ? (
+                  <div className="rounded-lg border border-slate-200 bg-white p-5">
+                    <EmptyStateCard
+                      compact
+                      icon={BookOpen}
+                      title="You're all caught up"
+                      subtitle="Homework, class timetables, and examination timetables will appear right here."
+                    />
+                  </div>
+                ) : (
+                  <>
+                    {(studyKindFilter === 'all' || studyKindFilter === 'homework') &&
+                      (studyKindFilter === 'homework' || homeworkItems.length > 0) && (
+                        <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
+                              <BookOpen className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                              Homework ({homeworkItems.length})
+                            </h3>
+                            <span className="text-[11px] text-slate-500">
+                              Published &amp; past-due assignments remain visible
+                            </span>
                           </div>
-                          {item.description && (
-                            <p className="rounded-md bg-slate-50 px-3 py-2 text-slate-700 whitespace-pre-line">
-                              {item.description}
-                            </p>
-                          )}
-                          {item.attachments && item.attachments.length > 0 && (
-                            <div className="flex flex-wrap gap-2 pt-1">
-                              {item.attachments.map((att) => {
-                                const isLoading = downloadingKey === att.key;
-                                return (
-                                  <button
-                                    key={att.key}
-                                    type="button"
-                                    disabled={isLoading}
-                                    onClick={() => void handleOpenAttachment(att)}
-                                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#0F2942] hover:border-[#0F2942] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-                                  >
-                                    {isLoading ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : att.contentType === 'application/pdf' ? (
-                                      <FileText className="h-3.5 w-3.5 text-rose-600" />
-                                    ) : (
-                                      <Download className="h-3.5 w-3.5 text-[#0F2942]" />
-                                    )}
-                                    <span className="max-w-[180px] truncate">{att.name}</span>
-                                  </button>
-                                );
-                              })}
+                          {homeworkItems.length === 0 ? (
+                            <div className="py-3">
+                              <EmptyStateCard
+                                compact
+                                icon={BookOpen}
+                                title="No homework right now"
+                                subtitle="New homework assignments for your class will appear here as soon as teachers publish them."
+                              />
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100 text-xs">
+                              {homeworkItems.map(renderAcademicCard)}
                             </div>
                           )}
-                        </div>
-                      ))
-                  )}
-                </div>
+                        </section>
+                      )}
+
+                    {(studyKindFilter === 'all' || studyKindFilter === 'timetable') &&
+                      (studyKindFilter === 'timetable' || timetableItems.length > 0) && (
+                        <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
+                              <Calendar className="h-4 w-4 text-sky-600" aria-hidden="true" />
+                              Timetable ({timetableItems.length})
+                            </h3>
+                            <span className="text-[11px] text-slate-500">
+                              Visible until removed by the school admin
+                            </span>
+                          </div>
+                          {timetableItems.length === 0 ? (
+                            <div className="py-3">
+                              <EmptyStateCard
+                                compact
+                                icon={Calendar}
+                                title="Timetable coming soon"
+                                subtitle="Your class timetable table and downloadable files will show up here once published."
+                              />
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100 text-xs">
+                              {timetableItems.map(renderAcademicCard)}
+                            </div>
+                          )}
+                        </section>
+                      )}
+
+                    {(studyKindFilter === 'all' || studyKindFilter === 'exam') &&
+                      (studyKindFilter === 'exam' || examItems.length > 0) && (
+                        <section className="rounded-lg border border-slate-200 bg-white p-5 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                            <h3 className="flex items-center gap-2 text-sm font-semibold text-[#0F2942]">
+                              <FileSpreadsheet className="h-4 w-4 text-indigo-600" aria-hidden="true" />
+                              Examination Timetable ({examItems.length})
+                            </h3>
+                            <span className="text-[11px] text-slate-500">
+                              Visible until removed by the school admin
+                            </span>
+                          </div>
+                          {examItems.length === 0 ? (
+                            <div className="py-3">
+                              <EmptyStateCard
+                                compact
+                                icon={FileSpreadsheet}
+                                title="No examination timetable posted"
+                                subtitle="Examination schedules, tables, and downloadable PDFs will appear here when announced."
+                              />
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-slate-100 text-xs">
+                              {examItems.map(renderAcademicCard)}
+                            </div>
+                          )}
+                        </section>
+                      )}
+                  </>
+                )}
               </div>
             )}
           </div>

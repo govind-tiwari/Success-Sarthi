@@ -78,8 +78,15 @@ import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.currentMonthIso
 import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.formatPaiseInr
+import com.successsarthi.app.data.model.isValidEmailAddress
+import com.successsarthi.app.data.model.isValidGuardianPhone
+import com.successsarthi.app.data.model.normalizeGuardianPhones
+import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.data.model.splitClassTag
+import com.successsarthi.app.data.model.todayIsoDateLocal
 import com.successsarthi.app.nfc.models.CardReadResult
 import com.successsarthi.app.nfc.protocol.ApduProtocol
 import com.successsarthi.app.nfc.reader.NfcHardwareStatus
@@ -317,6 +324,13 @@ private fun StudentsSubSection(
     var section by remember { mutableStateOf("A") }
     var guardian by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var extraPhones by remember { mutableStateOf<List<String>>(emptyList()) }
+    var guardianEmail by remember { mutableStateOf("") }
+    var admissionType by remember { mutableStateOf("new") }
+    var joiningDate by remember { mutableStateOf(todayIsoDateLocal()) }
+    var pendingFromMonth by remember { mutableStateOf("") }
+    var monthlyFeeText by remember { mutableStateOf("") }
+    var openingBalanceText by remember { mutableStateOf("") }
     var customStudentId by remember { mutableStateOf("") }
     var customRollNo by remember { mutableStateOf("") }
     var dateOfBirth by remember { mutableStateOf("") }
@@ -365,6 +379,13 @@ private fun StudentsSubSection(
         section = if (sectionsEnabled) snapshot.classes.firstOrNull()?.section ?: "A" else ""
         guardian = ""
         phone = ""
+        extraPhones = emptyList()
+        guardianEmail = ""
+        admissionType = "new"
+        joiningDate = todayIsoDateLocal()
+        pendingFromMonth = ""
+        monthlyFeeText = ""
+        openingBalanceText = ""
         customStudentId = ""
         customRollNo = ""
         dateOfBirth = ""
@@ -528,17 +549,189 @@ private fun StudentsSubSection(
                             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        val allPhoneDrafts = listOf(phone) + extraPhones
+                        val hasInvalidPhone = allPhoneDrafts.any { it.isNotBlank() && !isValidGuardianPhone(it) }
+                        val normalizedPreviewPhones = normalizeGuardianPhones(phone, extraPhones)
+                        val hasDuplicatePhone = allPhoneDrafts.count { it.isNotBlank() } > normalizedPreviewPhones.size
+                        val isEmailInvalid = !isValidEmailAddress(guardianEmail)
+                        val parsedOpeningPaise = if (openingBalanceText.isBlank()) 0L else rupeesTextToPaise(openingBalanceText)
+                        val isOpeningInvalid = openingBalanceText.isNotBlank() && parsedOpeningPaise == null
+                        val parsedMonthlyPaise = if (monthlyFeeText.isBlank()) 0L else rupeesTextToPaise(monthlyFeeText)
+                        val isMonthlyInvalid = monthlyFeeText.isNotBlank() && parsedMonthlyPaise == null
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Guardian Phone Numbers (${normalizedPreviewPhones.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SarthiColors.Navy,
+                                )
+                                TextButton(
+                                    onClick = { extraPhones = extraPhones + "" },
+                                    enabled = extraPhones.size < 4,
+                                ) {
+                                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Add Phone")
+                                }
+                            }
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                label = { Text("Primary Guardian Phone *") },
+                                singleLine = true,
+                                isError = phone.isNotBlank() && !isValidGuardianPhone(phone),
+                                supportingText = if (phone.isNotBlank() && !isValidGuardianPhone(phone)) {
+                                    { Text("Enter 7–15 digits.", color = SarthiColors.DangerText) }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Phone,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            extraPhones.forEachIndexed { idx, extraVal ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = extraVal,
+                                        onValueChange = { updated ->
+                                            extraPhones = extraPhones.toMutableList().also { list -> list[idx] = updated }
+                                        },
+                                        label = { Text("Additional Phone #${idx + 2}") },
+                                        singleLine = true,
+                                        isError = extraVal.isNotBlank() && !isValidGuardianPhone(extraVal),
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Phone,
+                                            imeAction = ImeAction.Next,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            extraPhones = extraPhones.filterIndexed { i, _ -> i != idx }
+                                        },
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = "Remove phone", tint = SarthiColors.DangerText)
+                                    }
+                                }
+                            }
+                            if (hasDuplicatePhone) {
+                                Text(
+                                    text = "Duplicate numbers will be merged automatically on save.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SarthiColors.GoldDark,
+                                )
+                            }
+                        }
+
                         OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it },
-                            label = { Text("Guardian Phone") },
+                            value = guardianEmail,
+                            onValueChange = { guardianEmail = it },
+                            label = { Text("Guardian Email (optional)") },
                             singleLine = true,
+                            isError = isEmailInvalid,
+                            supportingText = if (isEmailInvalid) {
+                                { Text("Enter a valid email address.", color = SarthiColors.DangerText) }
+                            } else null,
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Phone,
+                                keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next,
                             ),
                             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                             modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        HorizontalDivider(color = SarthiColors.Border)
+                        Text("Admission Type & Fee Profile", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = admissionType != "old",
+                                onClick = {
+                                    admissionType = "new"
+                                    if (joiningDate.isBlank()) joiningDate = todayIsoDateLocal()
+                                },
+                                label = { Text("New Student") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SarthiColors.Navy,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                            FilterChip(
+                                selected = admissionType == "old",
+                                onClick = {
+                                    admissionType = "old"
+                                    if (pendingFromMonth.isBlank()) pendingFromMonth = currentMonthIso()
+                                },
+                                label = { Text("Old Student") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SarthiColors.Navy,
+                                    selectedLabelColor = Color.White,
+                                ),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = joiningDate,
+                                onValueChange = { joiningDate = it.trim() },
+                                label = { Text("Joining Date") },
+                                placeholder = { Text("YYYY-MM-DD") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = pendingFromMonth,
+                                onValueChange = { pendingFromMonth = it.trim() },
+                                label = { Text("Pending From") },
+                                placeholder = { Text("YYYY-MM") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = monthlyFeeText,
+                                onValueChange = { monthlyFeeText = it },
+                                label = { Text("Monthly Fee (₹)") },
+                                placeholder = { Text("e.g. 2000") },
+                                singleLine = true,
+                                isError = isMonthlyInvalid,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = openingBalanceText,
+                                onValueChange = { openingBalanceText = it },
+                                label = { Text("Lump-Sum / Opening (₹)") },
+                                placeholder = { Text("0") },
+                                singleLine = true,
+                                isError = isOpeningInvalid,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text(
+                            text = if (admissionType == "old") {
+                                "Old Student: track prior pending dues via Pending From Month and/or Lump-Sum Opening Balance."
+                            } else {
+                                "New Student (default): monthly fee starts from Joining Date; opening balance stays ₹0 unless specified."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SarthiColors.InkSubtle,
                         )
                         if (snapshot.settings.hasCoaching == true) {
                             SarthiDropdown(
@@ -663,6 +856,13 @@ private fun StudentsSubSection(
                             onClick = {
                                 val editing = editingStudent
                                 val normUid = ApduProtocol.normalizeNfcIdentifier(cardUid)
+                                val mergedPhones = normalizeGuardianPhones(phone, extraPhones)
+                                val primaryPhone = mergedPhones.firstOrNull().orEmpty()
+                                val openingPaise = rupeesTextToPaise(openingBalanceText) ?: 0L
+                                val cleanedAdmissionType = if (admissionType == "old") "old" else "new"
+                                val cleanedJoinDate = joiningDate.trim().ifBlank { todayIsoDateLocal() }
+                                val cleanedPendingMonth = pendingFromMonth.trim().ifBlank { "" }
+                                val cleanedEmail = guardianEmail.trim().ifBlank { null }
                                 if (editing != null) {
                                     onUpdateStudent(
                                         editing.copy(
@@ -675,7 +875,13 @@ private fun StudentsSubSection(
                                             dateOfBirth = dateOfBirth.trim().ifBlank { null },
                                             address = address.trim().ifBlank { null },
                                             guardianName = guardian.trim(),
-                                            guardianPhone = phone.trim(),
+                                            guardianPhone = primaryPhone,
+                                            guardianPhones = mergedPhones,
+                                            guardianEmail = cleanedEmail,
+                                            admissionType = cleanedAdmissionType,
+                                            joiningDate = cleanedJoinDate.ifBlank { null },
+                                            pendingFromMonth = cleanedPendingMonth.ifBlank { null },
+                                            openingBalancePaise = openingPaise,
                                             cardCode = cardCode.trim(),
                                             cardUid = normUid.ifBlank { null },
                                             cardStatus = cardStatus,
@@ -693,9 +899,29 @@ private fun StudentsSubSection(
                                 } else {
                                     if (vm != null) {
                                         vm.addStudentWithPhotoKey(
-                                            name, className, if (sectionsEnabled) section else "", guardian, phone,
-                                            cardCode, normUid, cardStatus, photoUrl, photoR2Key, parentalConsent,
-                                            enrollmentType, customStudentId, customRollNo, dateOfBirth, address
+                                            name = name,
+                                            className = className,
+                                            section = if (sectionsEnabled) section else "",
+                                            guardianName = guardian,
+                                            guardianPhone = primaryPhone,
+                                            cardCode = cardCode,
+                                            cardUid = normUid,
+                                            cardStatus = cardStatus,
+                                            photoUrl = photoUrl,
+                                            photoR2Key = photoR2Key,
+                                            parentalConsent = parentalConsent,
+                                            enrollmentType = enrollmentType,
+                                            customStudentId = customStudentId,
+                                            customRollNo = customRollNo,
+                                            dateOfBirth = dateOfBirth,
+                                            address = address,
+                                            admissionType = cleanedAdmissionType,
+                                            joiningDate = cleanedJoinDate,
+                                            pendingFromMonth = cleanedPendingMonth,
+                                            monthlyFeeRupees = monthlyFeeText,
+                                            openingBalancePaise = openingPaise,
+                                            guardianPhones = mergedPhones,
+                                            guardianEmail = guardianEmail,
                                         ) { ok ->
                                             if (ok) {
                                                 resetForm()
@@ -704,7 +930,7 @@ private fun StudentsSubSection(
                                         }
                                     } else {
                                         onAddStudent(
-                                            name, className, if (sectionsEnabled) section else "", guardian, phone,
+                                            name, className, if (sectionsEnabled) section else "", guardian, primaryPhone,
                                             cardCode, normUid, cardStatus, photoUrl, parentalConsent,
                                             enrollmentType, customStudentId, customRollNo, dateOfBirth, address
                                         ) { ok ->
@@ -716,7 +942,8 @@ private fun StudentsSubSection(
                                     }
                                 }
                             },
-                            enabled = !isSavingStudent && duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() && phone.isNotBlank(),
+                            enabled = !isSavingStudent && duplicateOwner == null && name.isNotBlank() && guardian.isNotBlank() &&
+                                phone.isNotBlank() && !hasInvalidPhone && !isEmailInvalid && !isOpeningInvalid && !isMonthlyInvalid,
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
@@ -770,7 +997,19 @@ private fun StudentsSubSection(
                         className = stu.className
                         section = stu.section
                         guardian = stu.guardianName
-                        phone = stu.guardianPhone
+                        val existingPhones = normalizeGuardianPhones(stu.guardianPhone, stu.guardianPhones)
+                        phone = existingPhones.firstOrNull() ?: stu.guardianPhone
+                        extraPhones = if (existingPhones.size > 1) existingPhones.drop(1) else emptyList()
+                        guardianEmail = stu.guardianEmail.orEmpty()
+                        admissionType = if (stu.admissionType.equals("old", ignoreCase = true)) "old" else "new"
+                        joiningDate = stu.joiningDate?.takeIf { it.isNotBlank() } ?: todayIsoDateLocal()
+                        pendingFromMonth = stu.pendingFromMonth.orEmpty()
+                        monthlyFeeText = ""
+                        openingBalanceText = if (stu.openingBalancePaise > 0L) {
+                            val rs = stu.openingBalancePaise / 100L
+                            val ps = stu.openingBalancePaise % 100L
+                            if (ps == 0L) rs.toString() else "$rs.${ps.toString().padStart(2, '0')}"
+                        } else ""
                         customStudentId = stu.loginId
                         customRollNo = stu.rollNo
                         dateOfBirth = stu.dateOfBirth.orEmpty()
@@ -825,6 +1064,11 @@ private fun StudentsSubSection(
                                     if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
                                         StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
                                     }
+                                    StatusPill(
+                                        if (stu.admissionType.equals("old", ignoreCase = true)) "Old" else "New",
+                                        if (stu.admissionType.equals("old", ignoreCase = true)) SarthiColors.WarningBg else SarthiColors.InfoBg,
+                                        if (stu.admissionType.equals("old", ignoreCase = true)) SarthiColors.WarningText else SarthiColors.InfoText,
+                                    )
                                 }
                                 Text(
                                     "${stu.loginId} · Roll #${stu.rollNo} · ${formatClassLabel(stu.className, stu.section, sectionsEnabled)}",
@@ -833,6 +1077,21 @@ private fun StudentsSubSection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val phoneCount = normalizeGuardianPhones(stu.guardianPhone, stu.guardianPhones).size
+                                val extraMeta = buildList {
+                                    if (stu.openingBalancePaise > 0L) add("Opening ${formatPaiseInr(stu.openingBalancePaise)}")
+                                    if (phoneCount > 1) add("$phoneCount phones")
+                                    if (!stu.guardianEmail.isNullOrBlank()) add(stu.guardianEmail)
+                                }
+                                if (extraMeta.isNotEmpty()) {
+                                    Text(
+                                        extraMeta.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SarthiColors.InkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
                                     stu.cardUid?.let { "Card: $it" } ?: stu.cardCode,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),

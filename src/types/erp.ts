@@ -72,9 +72,15 @@ export interface StudentRecord {
   photoR2Key?: string;
   guardianName: string;
   guardianPhone: string;
+  guardianPhones?: string[];
+  guardianEmail?: string;
   parentalConsent: boolean;
   status: 'active' | 'promoted' | 'transferred';
   feeDue: number;
+  admissionType?: 'new' | 'old';
+  joiningDate?: string; // YYYY-MM-DD
+  pendingFromMonth?: string; // YYYY-MM
+  openingBalancePaise?: number;
   attendancePct: number;
   lastRemarks: string;
   achievements: string[];
@@ -225,7 +231,11 @@ export interface AcademicItem {
   published: boolean;
   description?: string;
   dueDate?: string;
+  publishedAt?: string;
+  pastDue?: boolean;
   attachments?: AcademicAttachment[];
+  tableColumns?: string[];
+  tableRows?: string[][];
 }
 
 export interface HolidayEvent {
@@ -364,7 +374,7 @@ export interface UserProfileRecord {
 export interface NotificationOutboxRecord {
   id: string;
   schoolId: string;
-  channel: 'email_resend' | 'push_fcm';
+  channel: 'email_resend' | 'push_fcm' | 'sms';
   eventType: string;
   recipient: string;
   subject: string;

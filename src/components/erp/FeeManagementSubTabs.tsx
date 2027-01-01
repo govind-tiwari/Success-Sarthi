@@ -333,9 +333,9 @@ const FeedbackAlert: React.FC<{ feedback: FeedbackBanner | null; onDismiss?: () 
 // =============================================================================
 
 interface StudentOverviewResponse {
-  student?: Partial<StudentRecord>;
+  student?: Partial<StudentRecord> & { openingBalancePaise?: number };
   enrollment?: StudentFeeEnrollment | null;
-  summary?: StudentFinancialSummary;
+  summary?: StudentFinancialSummary & { openingBalancePaise?: number };
   invoices?: FeeInvoice[];
   submissions?: Record<string, unknown>[];
   ledgerEntries?: FeeLedgerEntry[];
@@ -346,14 +346,61 @@ interface StudentOverviewResponse {
   auditLogs?: BillingAuditLog[];
 }
 
+const REMIND_PHONE_CHAR_RE = /^[+]?[\d\s()-]{7,20}$/;
+const REMIND_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizeRemindPhoneKey(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function isValidRemindPhone(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!REMIND_PHONE_CHAR_RE.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+function dedupeRemindPhones(phones: (string | undefined | null)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of phones) {
+    const trimmed = (p || '').trim();
+    if (!trimmed) continue;
+    const key = normalizeRemindPhoneKey(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+type ReminderDeliverySummary = {
+  portalSent?: boolean;
+  portalLabel: string;
+  emailQueued?: boolean;
+  emailLabel: string;
+  smsStatus?: string;
+  smsLabel: string;
+  outstandingPaise?: number;
+  periods?: string[];
+  recipientPhones: string[];
+  recipientEmail?: string;
+};
+
 type HistoryFilter = 'all' | 'paid' | 'unpaid' | 'pending_verification' | 'rejected' | 'partial' | 'advance';
 
 const StudentBillingOverviewTab: React.FC<{
   schoolId: string;
+  schoolName?: string;
   students: StudentRecord[];
   sectionsEnabled: boolean;
+  currentUserRole?: string;
   onAddAudit?: (action: string, entityType: string, entityId: string, reason: string) => void;
-}> = ({ schoolId, students, sectionsEnabled, onAddAudit }) => {
+}> = ({ schoolId, schoolName, students, sectionsEnabled, currentUserRole, onAddAudit }) => {
+  const canEditJoining = isOwnerRole(currentUserRole) || isSuperAdminRole(currentUserRole);
   const [search, setSearch] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState(students[0]?.id || '');
   const [loading, setLoading] = useState(false);
@@ -366,11 +413,33 @@ const StudentBillingOverviewTab: React.FC<{
   const [activeReceipt, setActiveReceipt] = useState<FeeReceipt | null>(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
 
-  // Reminder modal
+  // Edit Joining Details & Fee Adjustment modal (owner/super_admin only)
+  const [editJoinOpen, setEditJoinOpen] = useState(false);
+  const [ejAdmissionType, setEjAdmissionType] = useState<'new' | 'old'>('new');
+  const [ejJoiningDate, setEjJoiningDate] = useState('');
+  const [ejPendingFromMonth, setEjPendingFromMonth] = useState('');
+  const [ejMonthlyFeeRupees, setEjMonthlyFeeRupees] = useState('0');
+  const [ejAdjustMode, setEjAdjustMode] = useState<'none' | 'charge' | 'credit'>('none');
+  const [ejAdjustRupees, setEjAdjustRupees] = useState('');
+  const [ejReason, setEjReason] = useState('');
+  const [ejError, setEjError] = useState<string | null>(null);
+  const [ejSaving, setEjSaving] = useState(false);
+
+  // Custom SMS + Email + Portal Reminder modal
   const [remindOpen, setRemindOpen] = useState(false);
   const [remindPeriods, setRemindPeriods] = useState<string[]>([]);
   const [remindMessage, setRemindMessage] = useState('');
+  const [remindAvailablePhones, setRemindAvailablePhones] = useState<string[]>([]);
+  const [remindSelectedPhones, setRemindSelectedPhones] = useState<string[]>([]);
+  const [remindExtraPhone, setRemindExtraPhone] = useState('');
+  const [remindPhoneErr, setRemindPhoneErr] = useState<string | null>(null);
+  const [remindUseEmail, setRemindUseEmail] = useState(false);
+  const [remindChannelSms, setRemindChannelSms] = useState(true);
+  const [remindChannelEmail, setRemindChannelEmail] = useState(true);
+  const [remindChannelPortal, setRemindChannelPortal] = useState(true);
   const [sendingReminder, setSendingReminder] = useState(false);
+  const [remindError, setRemindError] = useState<string | null>(null);
+  const [remindResult, setRemindResult] = useState<ReminderDeliverySummary | null>(null);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -530,43 +599,264 @@ const StudentBillingOverviewTab: React.FC<{
     }
   };
 
+  const studentAdmissionType: 'new' | 'old' =
+    data?.student?.admissionType || selectedStudent?.admissionType || 'new';
+  const studentJoiningDate =
+    data?.student?.joiningDate || selectedStudent?.joiningDate || data?.enrollment?.enrollmentDate || '';
+  const studentPendingFromMonth =
+    data?.student?.pendingFromMonth ||
+    selectedStudent?.pendingFromMonth ||
+    data?.enrollment?.startPeriod ||
+    '';
+  const studentOpeningBalancePaise = useMemo(() => {
+    if (typeof data?.summary?.openingBalancePaise === 'number') {
+      return data.summary.openingBalancePaise;
+    }
+    if (typeof data?.student?.openingBalancePaise === 'number') {
+      return data.student.openingBalancePaise;
+    }
+    if (typeof selectedStudent?.openingBalancePaise === 'number') {
+      return selectedStudent.openingBalancePaise;
+    }
+    let fromLedger = 0;
+    for (const entry of ledger) {
+      if (entry.entryType === 'adjustment') {
+        fromLedger += entry.direction === 'debit' ? entry.amountPaise : -entry.amountPaise;
+      }
+    }
+    return Math.max(0, fromLedger);
+  }, [data?.summary?.openingBalancePaise, data?.student?.openingBalancePaise, selectedStudent?.openingBalancePaise, ledger]);
+
+  const studentPhones = useMemo(
+    () =>
+      dedupeRemindPhones([
+        ...(data?.student?.guardianPhones || []),
+        ...(selectedStudent?.guardianPhones || []),
+        data?.student?.guardianPhone,
+        selectedStudent?.guardianPhone,
+      ]),
+    [
+      data?.student?.guardianPhones,
+      data?.student?.guardianPhone,
+      selectedStudent?.guardianPhones,
+      selectedStudent?.guardianPhone,
+    ]
+  );
+
+  const studentGuardianEmail = useMemo(() => {
+    const candidate = (data?.student?.guardianEmail || selectedStudent?.guardianEmail || '').trim();
+    return candidate;
+  }, [data?.student?.guardianEmail, selectedStudent?.guardianEmail]);
+  const hasValidGuardianEmail = REMIND_EMAIL_RE.test(studentGuardianEmail);
+
+  const openEditJoiningModal = () => {
+    setEjAdmissionType(studentAdmissionType);
+    setEjJoiningDate(studentJoiningDate || todayIsoDate());
+    setEjPendingFromMonth(studentPendingFromMonth || currentYearMonth());
+    setEjMonthlyFeeRupees(String(paiseToRupees(data?.enrollment?.monthlyFeePaise ?? 0)));
+    setEjAdjustMode('none');
+    setEjAdjustRupees('');
+    setEjReason('');
+    setEjError(null);
+    setEditJoinOpen(true);
+  };
+
+  const handleSaveJoiningDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedStudentId || ejSaving) return;
+    setEjError(null);
+
+    const parsedMonthly = Number(ejMonthlyFeeRupees);
+    if (!Number.isFinite(parsedMonthly) || parsedMonthly < 0) {
+      setEjError('Monthly fee must be a non-negative amount.');
+      return;
+    }
+
+    let adjustmentPaise = 0;
+    if (ejAdjustMode !== 'none') {
+      const parsedAdj = Number(ejAdjustRupees);
+      if (!Number.isFinite(parsedAdj) || parsedAdj <= 0) {
+        setEjError('Enter a positive rupee amount for the balance adjustment.');
+        return;
+      }
+      if (!ejReason.trim()) {
+        setEjError('A reason is required whenever adjusting student fee balance.');
+        return;
+      }
+      adjustmentPaise =
+        ejAdjustMode === 'charge' ? rupeesToPaise(parsedAdj) : -rupeesToPaise(parsedAdj);
+    }
+
+    setEjSaving(true);
+    setFeedback(null);
+    try {
+      await feeApiFetch(`/api/fees/admin/students/${encodeURIComponent(selectedStudentId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          schoolId,
+          admissionType: ejAdmissionType,
+          joiningDate: ejJoiningDate || undefined,
+          pendingFromMonth: ejPendingFromMonth || undefined,
+          monthlyFeePaise: rupeesToPaise(parsedMonthly),
+          adjustmentPaise: adjustmentPaise !== 0 ? adjustmentPaise : undefined,
+          reason: ejReason.trim() || undefined,
+        }),
+      });
+      onAddAudit?.(
+        'UPDATE_JOINING_FEE_DETAILS',
+        'student',
+        selectedStudent?.loginId || selectedStudentId,
+        ejReason.trim() ||
+          `Updated joining (${ejAdmissionType}), monthly ₹${parsedMonthly}, pending from ${ejPendingFromMonth}`
+      );
+      setEditJoinOpen(false);
+      setFeedback({
+        tone: 'ok',
+        text:
+          adjustmentPaise !== 0
+            ? `Updated joining details and recorded ${formatPaiseInr(adjustmentPaise)} ledger adjustment.`
+            : 'Joining & fee details updated successfully.',
+      });
+      await loadOverview(selectedStudentId);
+    } catch (err) {
+      setEjError(err instanceof Error ? err.message : 'Unable to update joining details.');
+    } finally {
+      setEjSaving(false);
+    }
+  };
+
+  const buildPrefilledReminderMessage = (periods: string[]) => {
+    const resolvedSchool = schoolName?.trim() || 'Success Sarthi';
+    const matchingOutstanding = unpaidInvoices
+      .filter((inv) => periods.includes(inv.billingPeriod))
+      .reduce((acc, inv) => acc + Math.max(0, inv.amountDuePaise - inv.amountPaidPaise), 0);
+    const effectiveDuePaise = matchingOutstanding > 0 ? matchingOutstanding : summary.outstandingPaise;
+    const periodText = periods.length > 0 ? periods.join(', ') : studentPendingFromMonth || 'current dues';
+    return `Dear Parent, this is a fee payment reminder from ${resolvedSchool} for ${studentDisplayName}. Pending Period: ${periodText}. Outstanding Amount: ${formatPaiseInr(effectiveDuePaise)}. Kindly clear the dues at your earliest convenience via the Student Portal or school office. Thank you.`;
+  };
+
   const openReminderModal = () => {
-    setRemindPeriods(unpaidInvoices.map((i) => i.billingPeriod));
-    setRemindMessage('');
+    const defaultPeriods = unpaidInvoices.map((i) => i.billingPeriod);
+    setRemindPeriods(defaultPeriods);
+    setRemindAvailablePhones(studentPhones);
+    setRemindSelectedPhones(studentPhones);
+    setRemindExtraPhone('');
+    setRemindPhoneErr(null);
+    setRemindUseEmail(hasValidGuardianEmail);
+    setRemindChannelEmail(hasValidGuardianEmail);
+    setRemindChannelPortal(true);
+    setRemindChannelSms(studentPhones.length > 0);
+    setRemindError(null);
+    setRemindResult(null);
+    setRemindMessage(buildPrefilledReminderMessage(defaultPeriods));
     setRemindOpen(true);
+  };
+
+  const handleAddRemindExtraPhone = () => {
+    const candidate = remindExtraPhone.trim();
+    if (!candidate) return;
+    if (!isValidRemindPhone(candidate)) {
+      setRemindPhoneErr('Enter a valid phone number (7–15 digits).');
+      return;
+    }
+    const existingKeys = new Set(remindAvailablePhones.map(normalizeRemindPhoneKey));
+    if (existingKeys.has(normalizeRemindPhoneKey(candidate))) {
+      setRemindPhoneErr('This phone number is already in the list.');
+      return;
+    }
+    setRemindPhoneErr(null);
+    setRemindAvailablePhones((prev) => [...prev, candidate]);
+    setRemindSelectedPhones((prev) => [...prev, candidate]);
+    setRemindExtraPhone('');
   };
 
   const handleSendReminder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudentId || remindPeriods.length === 0 || sendingReminder) return;
+    if (!selectedStudentId || sendingReminder) return;
+    setRemindError(null);
+
+    const effectivePhones = dedupeRemindPhones(remindSelectedPhones);
+    const willSendEmail = remindChannelEmail && remindUseEmail && hasValidGuardianEmail;
+    const willSendSms = remindChannelSms && effectivePhones.length > 0;
+    const willSendPortal = remindChannelPortal;
+
+    if (!willSendPortal && !willSendEmail && !willSendSms) {
+      setRemindError('Select at least one active delivery channel and recipient.');
+      return;
+    }
+    if (remindPeriods.length === 0) {
+      setRemindError('Select or enter at least one pending billing period.');
+      return;
+    }
+
     setSendingReminder(true);
     setFeedback(null);
     try {
-      await feeApiFetch('/api/fees/admin/remind', {
+      const apiRes = await feeApiFetch<Record<string, unknown>>('/api/fees/admin/remind', {
         method: 'POST',
         body: JSON.stringify({
           schoolId,
           studentId: selectedStudentId,
           billingPeriods: remindPeriods,
           message: remindMessage.trim() || undefined,
+          customMessage: remindMessage.trim() || undefined,
+          selectedPhones: effectivePhones,
+          selectedEmail: willSendEmail ? studentGuardianEmail : undefined,
+          channels: {
+            sms: willSendSms,
+            email: willSendEmail,
+            portal: willSendPortal,
+          },
         }),
       });
+
+      const emailQueued = Boolean(apiRes.emailQueued);
+      const portalStatus = typeof apiRes.portalStatus === 'string' ? apiRes.portalStatus : willSendPortal ? 'sent' : 'skipped';
+      const smsStatusRaw =
+        typeof apiRes.smsStatus === 'string'
+          ? apiRes.smsStatus
+          : willSendSms
+            ? 'skipped_unconfigured'
+            : 'not_selected';
+      const smsLabel =
+        smsStatusRaw === 'sent'
+          ? `Sent to ${effectivePhones.length} number(s)`
+          : smsStatusRaw === 'skipped_unconfigured'
+            ? `Recorded as skipped_unconfigured (${effectivePhones.length} number(s) — SMS gateway not yet configured)`
+            : smsStatusRaw === 'not_selected'
+              ? 'Not selected'
+              : smsStatusRaw;
+
+      const summaryObj: ReminderDeliverySummary = {
+        portalSent: willSendPortal && portalStatus !== 'failed',
+        portalLabel: willSendPortal ? (portalStatus === 'sent' ? 'Sent to Student/Parent Portal' : portalStatus) : 'Not selected',
+        emailQueued,
+        emailLabel: willSendEmail
+          ? emailQueued
+            ? `Queued / sent to ${studentGuardianEmail}`
+            : 'Skipped (email provider unavailable)'
+          : 'Not selected',
+        smsStatus: smsStatusRaw,
+        smsLabel,
+        outstandingPaise: typeof apiRes.outstandingPaise === 'number' ? apiRes.outstandingPaise : undefined,
+        periods: Array.isArray(apiRes.periods) ? (apiRes.periods as string[]) : remindPeriods,
+        recipientPhones: effectivePhones,
+        recipientEmail: willSendEmail ? studentGuardianEmail : undefined,
+      };
+      setRemindResult(summaryObj);
+
       onAddAudit?.(
         'SEND_FEE_REMINDER',
         'student',
         selectedStudent?.loginId || selectedStudentId,
-        `Sent fee reminder for ${remindPeriods.join(', ')}`
+        `Sent fee reminder for ${remindPeriods.join(', ')} (portal=${portalStatus}, email=${emailQueued ? 'queued' : 'no'}, sms=${smsStatusRaw})`
       );
       setFeedback({
         tone: 'ok',
-        text: `Payment reminder queued for ${selectedStudent?.name || 'student'} (${remindPeriods.join(', ')}).`,
+        text: `Payment reminder processed for ${studentDisplayName} · Portal: ${summaryObj.portalLabel} · Email: ${summaryObj.emailLabel} · SMS: ${smsStatusRaw}.`,
       });
-      setRemindOpen(false);
     } catch (err) {
-      setFeedback({
-        tone: 'err',
-        text: err instanceof Error ? err.message : 'Unable to send payment reminder.',
-      });
+      setRemindError(err instanceof Error ? err.message : 'Unable to send payment reminder.');
     } finally {
       setSendingReminder(false);
     }
@@ -617,7 +907,7 @@ const StudentBillingOverviewTab: React.FC<{
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void loadOverview(selectedStudentId)}
@@ -627,6 +917,17 @@ const StudentBillingOverviewTab: React.FC<{
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               Refresh
             </button>
+            {canEditJoining && (
+              <button
+                type="button"
+                onClick={openEditJoiningModal}
+                disabled={!selectedStudentId || loading}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942]/30 bg-white px-3 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                Edit Joining &amp; Adjustment
+              </button>
+            )}
             <button
               type="button"
               onClick={openReminderModal}
@@ -656,7 +957,7 @@ const StudentBillingOverviewTab: React.FC<{
       ) : (
         <>
           {/* Student Details Card */}
-          <div className="rounded-lg border border-slate-200 bg-white p-4">
+          <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -666,40 +967,83 @@ const StudentBillingOverviewTab: React.FC<{
                       {selectedStudent.loginId}
                     </span>
                   )}
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                      studentAdmissionType === 'old'
+                        ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                        : 'border-sky-200 bg-sky-50 text-sky-800'
+                    }`}
+                  >
+                    {studentAdmissionType === 'old' ? 'Old Student' : 'New Student'}
+                  </span>
                   {data?.enrollment && <StatusBadge status={data.enrollment.status} />}
                 </div>
                 <p className="text-xs text-slate-600">
                   Class: <strong className="text-slate-900">{studentClassLabel}</strong>
                   {' · '}
-                  Parent: <strong className="text-slate-900">{selectedStudent?.guardianName || '—'}</strong>
-                  {selectedStudent?.guardianPhone ? ` (${selectedStudent.guardianPhone})` : ''}
+                  Parent: <strong className="text-slate-900">{selectedStudent?.guardianName || data?.student?.guardianName || '—'}</strong>
                 </p>
               </div>
-              {data?.enrollment ? (
-                <div className="flex flex-wrap gap-3 text-xs text-slate-600">
-                  <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
-                    <span className="text-slate-500">Enrolled:</span>{' '}
-                    <span className="font-mono font-medium text-slate-900">{data.enrollment.enrollmentDate}</span>
-                  </div>
-                  <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
-                    <span className="text-slate-500">Start Period:</span>{' '}
-                    <span className="font-mono font-medium text-slate-900">{data.enrollment.startPeriod}</span>
-                  </div>
+              <div className="flex flex-wrap gap-2 text-xs text-slate-600">
+                <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
+                  <span className="text-slate-500">Joining Date:</span>{' '}
+                  <span className="font-mono font-medium text-slate-900">{studentJoiningDate || '—'}</span>
                 </div>
-              ) : (
-                <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
-                  No fee enrollment configured yet
-                </span>
-              )}
+                <div className="rounded-md bg-slate-50 px-3 py-1.5 border border-slate-200">
+                  <span className="text-slate-500">Pending From:</span>{' '}
+                  <span className="font-mono font-medium text-slate-900">{studentPendingFromMonth || '—'}</span>
+                </div>
+                {!data?.enrollment && (
+                  <span className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                    No fee enrollment configured yet
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-500">Contacts:</span>
+                {studentPhones.length > 0 ? (
+                  studentPhones.map((ph, idx) => (
+                    <span
+                      key={ph}
+                      className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-800"
+                    >
+                      {idx === 0 && (
+                        <span className="rounded bg-[#0F2942] px-1 text-[9px] font-sans font-semibold text-white">
+                          Primary
+                        </span>
+                      )}
+                      {ph}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-slate-400">No phone registered</span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Email:</span>
+                {hasValidGuardianEmail ? (
+                  <span className="font-mono text-[11px] text-slate-800">{studentGuardianEmail}</span>
+                ) : (
+                  <span className="text-slate-400">No email registered</span>
+                )}
+              </div>
             </div>
           </div>
 
           {/* KPI Strip */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
             <div className="rounded-lg border border-slate-200 bg-white p-3.5">
               <p className="text-[11px] text-slate-500">Monthly Fee</p>
               <p className="mt-1 font-mono text-base font-semibold tabular-nums text-[#0F2942]">
                 {formatPaiseInr(monthlyFeePaise)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+              <p className="text-[11px] text-slate-500">Opening / Lump-Sum</p>
+              <p className="mt-1 font-mono text-base font-semibold tabular-nums text-violet-700">
+                {formatPaiseInr(studentOpeningBalancePaise)}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-white p-3.5">
@@ -1006,100 +1350,454 @@ const StudentBillingOverviewTab: React.FC<{
         )}
       </ModalDialog>
 
-      {/* Send Reminder Modal */}
+      {/* Edit Joining Details & Fee Adjustment Modal (owner/super_admin only) */}
       <ModalDialog
-        open={remindOpen}
-        onClose={() => setRemindOpen(false)}
-        title="Send Payment Reminder"
+        open={editJoinOpen}
+        onClose={() => setEditJoinOpen(false)}
+        title="Edit Joining Details & Fee Adjustment"
         showCloseButton
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-lg"
       >
-        <form onSubmit={(e) => void handleSendReminder(e)} className="space-y-4 text-xs">
-          <p className="text-slate-600">
-            Queue a payment reminder notification for <strong>{studentDisplayName}</strong>.
-          </p>
+        <form onSubmit={(e) => void handleSaveJoiningDetails(e)} className="space-y-4 text-xs">
+          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            Student: <strong className="text-[#0F2942]">{studentDisplayName}</strong> ({studentClassLabel}).
+            Paid invoices are never modified. Balance adjustments are appended as immutable ledger entries.
+          </div>
+
           <div className="space-y-1.5">
-            <p className="font-medium text-slate-700">Select Billing Period(s)</p>
-            {unpaidInvoices.length > 0 ? (
-              <div className="flex flex-wrap gap-2">
-                {unpaidInvoices.map((inv) => {
-                  const checked = remindPeriods.includes(inv.billingPeriod);
-                  const remaining = Math.max(0, inv.amountDuePaise - inv.amountPaidPaise);
-                  return (
-                    <label
-                      key={inv.id}
-                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 cursor-pointer ${
-                        checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          setRemindPeriods((prev) =>
-                            e.target.checked
-                              ? [...prev, inv.billingPeriod]
-                              : prev.filter((p) => p !== inv.billingPeriod)
-                          );
-                        }}
-                      />
-                      <span className="font-mono">{inv.billingPeriod}</span>
-                      <span className="text-slate-500">({formatPaiseInr(remaining)})</span>
-                    </label>
-                  );
-                })}
-              </div>
-            ) : (
-              <div>
-                <input
-                  type="text"
-                  value={remindPeriods.join(', ')}
-                  onChange={(e) =>
-                    setRemindPeriods(
-                      e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean)
-                    )
-                  }
-                  placeholder="e.g. 2026-04, 2026-05"
-                  className="w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
-                />
-                <p className="mt-1 text-[11px] text-slate-500">No unpaid invoices found. Enter period(s) manually if needed.</p>
+            <span className="block font-medium text-slate-700">Admission Type</span>
+            <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5">
+              <button
+                type="button"
+                onClick={() => setEjAdmissionType('new')}
+                aria-pressed={ejAdmissionType === 'new'}
+                className={`rounded px-3 py-1 font-medium cursor-pointer ${
+                  ejAdmissionType === 'new' ? 'bg-[#0F2942] text-white' : 'text-slate-600 hover:text-[#0F2942]'
+                }`}
+              >
+                New Student
+              </button>
+              <button
+                type="button"
+                onClick={() => setEjAdmissionType('old')}
+                aria-pressed={ejAdmissionType === 'old'}
+                className={`rounded px-3 py-1 font-medium cursor-pointer ${
+                  ejAdmissionType === 'old' ? 'bg-[#0F2942] text-white' : 'text-slate-600 hover:text-[#0F2942]'
+                }`}
+              >
+                Old Student
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="ej-joining-date" className="block font-medium text-slate-700">
+                Joining Date
+              </label>
+              <input
+                id="ej-joining-date"
+                type="date"
+                value={ejJoiningDate}
+                onChange={(e) => setEjJoiningDate(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="ej-pending-month" className="block font-medium text-slate-700">
+                Pending From Month
+              </label>
+              <input
+                id="ej-pending-month"
+                type="month"
+                value={ejPendingFromMonth}
+                onChange={(e) => setEjPendingFromMonth(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label htmlFor="ej-monthly-fee" className="block font-medium text-slate-700">
+                Monthly Fee (₹)
+              </label>
+              <input
+                id="ej-monthly-fee"
+                type="number"
+                min={0}
+                step="1"
+                value={ejMonthlyFeeRupees}
+                onChange={(e) => setEjMonthlyFeeRupees(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <span className="block font-semibold text-[#0F2942]">
+              Optional Balance / Lump-Sum Adjustment
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {([
+                ['none', 'No adjustment'],
+                ['charge', 'Add Charge (+₹)'],
+                ['credit', 'Credit / Waiver (−₹)'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setEjAdjustMode(key)}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                    ejAdjustMode === key
+                      ? 'border-[#0F2942] bg-[#0F2942] text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {ejAdjustMode !== 'none' && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="ej-adj-amount" className="block text-[11px] font-medium text-slate-700">
+                    Amount (₹) *
+                  </label>
+                  <input
+                    id="ej-adj-amount"
+                    type="number"
+                    min={1}
+                    step="0.01"
+                    required
+                    value={ejAdjustRupees}
+                    onChange={(e) => setEjAdjustRupees(e.target.value)}
+                    placeholder="e.g. 500"
+                    className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="ej-adj-reason" className="block text-[11px] font-medium text-slate-700">
+                    Adjustment Reason (Required) *
+                  </label>
+                  <input
+                    id="ej-adj-reason"
+                    type="text"
+                    required
+                    value={ejReason}
+                    onChange={(e) => setEjReason(e.target.value)}
+                    placeholder="e.g. Previous session opening balance correction"
+                    className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </div>
               </div>
             )}
           </div>
-          <div>
-            <label htmlFor="remind-message" className="block font-medium text-slate-700">
-              Optional Message
-            </label>
-            <textarea
-              id="remind-message"
-              rows={3}
-              value={remindMessage}
-              onChange={(e) => setRemindMessage(e.target.value)}
-              placeholder="Friendly reminder: please clear pending dues by the due date."
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
+
+          {ejError && <FeedbackAlert feedback={{ tone: 'err', text: ejError }} />}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setRemindOpen(false)}
+              onClick={() => setEditJoinOpen(false)}
               className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={sendingReminder || remindPeriods.length === 0}
+              disabled={ejSaving}
               className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
             >
-              {sendingReminder ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Send className="h-3.5 w-3.5" aria-hidden="true" />}
-              Send Reminder
+              {ejSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              Save Changes
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Custom SMS + Email + Portal Reminder Modal */}
+      <ModalDialog
+        open={remindOpen}
+        onClose={() => setRemindOpen(false)}
+        title="Send Custom Payment Reminder"
+        showCloseButton
+        maxWidthClass="max-w-xl"
+      >
+        {remindResult ? (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">Reminder Processed for {studentDisplayName}</p>
+                <p className="mt-0.5 text-[11px] opacity-90">
+                  Periods: {remindResult.periods?.join(', ') || '—'}
+                  {typeof remindResult.outstandingPaise === 'number'
+                    ? ` · Outstanding: ${formatPaiseInr(remindResult.outstandingPaise)}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <span className="font-medium text-slate-700">Portal / Push</span>
+                <span className="text-right font-mono text-[11px] text-slate-900">
+                  {remindResult.portalLabel}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <span className="font-medium text-slate-700">Email (Resend)</span>
+                <span className="text-right font-mono text-[11px] text-slate-900">
+                  {remindResult.emailLabel}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-medium text-slate-700">SMS Gateway</span>
+                <span
+                  className={`text-right font-mono text-[11px] ${
+                    remindResult.smsStatus === 'skipped_unconfigured'
+                      ? 'text-amber-800'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {remindResult.smsLabel}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setRemindOpen(false)}
+                className="rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleSendReminder(e)} className="space-y-4 text-xs">
+            <p className="text-slate-600">
+              Send a custom SMS, Email, and/or Portal payment reminder for <strong>{studentDisplayName}</strong>.
+            </p>
+
+            {/* Billing periods */}
+            <div className="space-y-1.5">
+              <p className="font-medium text-slate-700">Select Pending Billing Period(s)</p>
+              {unpaidInvoices.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {unpaidInvoices.map((inv) => {
+                    const checked = remindPeriods.includes(inv.billingPeriod);
+                    const remaining = Math.max(0, inv.amountDuePaise - inv.amountPaidPaise);
+                    return (
+                      <label
+                        key={inv.id}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 cursor-pointer ${
+                          checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...remindPeriods, inv.billingPeriod]
+                              : remindPeriods.filter((p) => p !== inv.billingPeriod);
+                            setRemindPeriods(next);
+                            setRemindMessage(buildPrefilledReminderMessage(next));
+                          }}
+                        />
+                        <span className="font-mono">{inv.billingPeriod}</span>
+                        <span className="text-slate-500">({formatPaiseInr(remaining)})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div>
+                  <input
+                    type="text"
+                    value={remindPeriods.join(', ')}
+                    onChange={(e) =>
+                      setRemindPeriods(
+                        e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                      )
+                    }
+                    placeholder="e.g. 2026-04, 2026-05"
+                    className="w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">No unpaid invoices found. Enter period(s) manually if needed.</p>
+                </div>
+              )}
+            </div>
+
+            {/* Channel toggles */}
+            <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/70 p-3">
+              <p className="font-semibold text-[#0F2942]">Delivery Channels</p>
+              <div className="flex flex-wrap gap-4">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={remindChannelPortal}
+                    onChange={(e) => setRemindChannelPortal(e.target.checked)}
+                  />
+                  <span className="font-medium text-slate-800">Portal / Push</span>
+                </label>
+                <label className={`inline-flex items-center gap-1.5 ${hasValidGuardianEmail ? 'cursor-pointer' : 'opacity-50 cursor-not-allowed'}`}>
+                  <input
+                    type="checkbox"
+                    checked={remindChannelEmail && hasValidGuardianEmail}
+                    disabled={!hasValidGuardianEmail}
+                    onChange={(e) => {
+                      setRemindChannelEmail(e.target.checked);
+                      setRemindUseEmail(e.target.checked);
+                    }}
+                  />
+                  <span className="font-medium text-slate-800">Email</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={remindChannelSms}
+                    onChange={(e) => setRemindChannelSms(e.target.checked)}
+                  />
+                  <span className="font-medium text-slate-800">SMS</span>
+                </label>
+              </div>
+              {remindChannelSms && (
+                <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                  Note: SMS gateway is not configured yet (MSG91/Twilio/Fast2SMS/AWS SNS). SMS reminders are honestly queued as{' '}
+                  <span className="font-mono font-semibold">skipped_unconfigured</span> until configured — never faked as sent.
+                </p>
+              )}
+            </div>
+
+            {/* Phone recipient selection */}
+            <div className="space-y-2">
+              <p className="font-medium text-slate-700">SMS / Contact Phone Recipients</p>
+              {remindAvailablePhones.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {remindAvailablePhones.map((ph, idx) => {
+                    const checked = remindSelectedPhones.includes(ph);
+                    return (
+                      <label
+                        key={ph}
+                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] cursor-pointer ${
+                          checked ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942]' : 'border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            setRemindSelectedPhones((prev) =>
+                              e.target.checked ? [...prev, ph] : prev.filter((item) => item !== ph)
+                            );
+                          }}
+                        />
+                        {ph}
+                        {idx === 0 && (
+                          <span className="font-sans text-[9px] text-slate-500">(Primary)</span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500">No phone numbers on file. Add one below.</p>
+              )}
+              <div className="flex gap-1.5">
+                <input
+                  type="tel"
+                  aria-label="Add extra phone number for reminder"
+                  value={remindExtraPhone}
+                  onChange={(e) => {
+                    setRemindExtraPhone(e.target.value);
+                    if (remindPhoneErr) setRemindPhoneErr(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddRemindExtraPhone();
+                    }
+                  }}
+                  placeholder="Add extra phone (+91 98765 43210)"
+                  className="flex-1 rounded-md border border-slate-300 px-2.5 py-1 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddRemindExtraPhone}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Add
+                </button>
+              </div>
+              {remindPhoneErr && (
+                <p role="alert" className="text-[10px] font-medium text-rose-700">{remindPhoneErr}</p>
+              )}
+            </div>
+
+            {/* Email recipient checkbox */}
+            <div className="space-y-1">
+              <p className="font-medium text-slate-700">Guardian Email Recipient</p>
+              <label
+                className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-[11px] ${
+                  hasValidGuardianEmail
+                    ? remindUseEmail && remindChannelEmail
+                      ? 'border-[#0F2942] bg-[#0F2942]/5 text-[#0F2942] cursor-pointer'
+                      : 'border-slate-200 text-slate-700 cursor-pointer'
+                    : 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={hasValidGuardianEmail && remindUseEmail && remindChannelEmail}
+                  disabled={!hasValidGuardianEmail || !remindChannelEmail}
+                  onChange={(e) => setRemindUseEmail(e.target.checked)}
+                />
+                {hasValidGuardianEmail ? (
+                  <span className="font-mono">{studentGuardianEmail}</span>
+                ) : (
+                  <span>No valid guardian email registered (add email in People &amp; Admissions)</span>
+                )}
+              </label>
+            </div>
+
+            {/* Editable pre-filled message */}
+            <div>
+              <label htmlFor="remind-message" className="block font-medium text-slate-700">
+                Custom Message (Editable)
+              </label>
+              <textarea
+                id="remind-message"
+                rows={4}
+                value={remindMessage}
+                onChange={(e) => setRemindMessage(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs leading-relaxed"
+              />
+            </div>
+
+            {remindError && <FeedbackAlert feedback={{ tone: 'err', text: remindError }} />}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRemindOpen(false)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingReminder || remindPeriods.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+              >
+                {sendingReminder ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Send className="h-3.5 w-3.5" aria-hidden="true" />}
+                Send Reminder
+              </button>
+            </div>
+          </form>
+        )}
       </ModalDialog>
     </div>
   );
@@ -2865,6 +3563,7 @@ const QrAndBillingSettingsTab: React.FC<{
 
 export interface FeeManagementSubTabsProps {
   schoolId: string;
+  schoolName?: string;
   students: StudentRecord[];
   classes: SchoolClass[];
   sectionsEnabled?: boolean;
@@ -2876,6 +3575,7 @@ export interface FeeManagementSubTabsProps {
 
 export const FeeManagementSubTabs: React.FC<FeeManagementSubTabsProps> = ({
   schoolId,
+  schoolName,
   students,
   classes,
   sectionsEnabled = true,
@@ -2888,8 +3588,10 @@ export const FeeManagementSubTabs: React.FC<FeeManagementSubTabsProps> = ({
     return (
       <StudentBillingOverviewTab
         schoolId={schoolId}
+        schoolName={schoolName}
         students={students}
         sectionsEnabled={sectionsEnabled}
+        currentUserRole={currentUserRole}
         onAddAudit={onAddAudit}
       />
     );

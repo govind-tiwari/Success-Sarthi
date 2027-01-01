@@ -20,6 +20,7 @@ import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
 import com.successsarthi.app.data.model.FeeQuoteDto
 import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
@@ -475,7 +476,7 @@ class ProductionAwsRepository(
     override suspend fun sendFeeReminder(
         idToken: String,
         request: SendFeeReminderRequest,
-    ) {
+    ): FeeReminderResponse {
         throw ApiException(503, "AWS Amplify fee reminder dispatch is pending AppSync wiring.")
     }
 

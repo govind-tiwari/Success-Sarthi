@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
+import { isHomeworkPastDue } from '@/lib/fees/engine';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
+import { todayDateIso } from '@/lib/server/fees';
 import { resolveStudentAccessContext } from '@/lib/server/studentAuth';
 import type {
   AcademicItem,
@@ -149,12 +151,19 @@ export async function GET(request: Request) {
     })
     .sort((a, b) => (b.scheduledAt || '').localeCompare(a.scheduledAt || ''));
 
-  const academics = ((grouped.academics ?? []) as AcademicItem[]).filter(
-    (ac) =>
-      ac.published !== false &&
-      (ac.className || '').trim().toLowerCase() === studentClass &&
-      (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
-  );
+  const todayIso = todayDateIso();
+  // Never auto-hide or auto-delete past-due homework; only hide unpublished drafts.
+  const academics = ((grouped.academics ?? []) as AcademicItem[])
+    .filter(
+      (ac) =>
+        ac.published !== false &&
+        (ac.className || '').trim().toLowerCase() === studentClass &&
+        (!sectionsEnabled || !ac.section || ac.section.trim().toLowerCase() === studentSection)
+    )
+    .map((ac) => ({
+      ...ac,
+      ...(ac.kind === 'homework' ? { pastDue: isHomeworkPastDue(ac, todayIso) } : {}),
+    }));
 
   const holidays = ((grouped.holidays ?? []) as HolidayEvent[]).toSorted((a, b) =>
     (a.date || '').localeCompare(b.date || '')

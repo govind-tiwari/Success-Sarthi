@@ -42,6 +42,267 @@ import type {
   UserRole,
 } from '../../types/erp';
 
+function todayLocalDateKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function tomorrowLocalDateKey(fromIso?: string): string {
+  const base = fromIso && /^\d{4}-\d{2}-\d{2}/.test(fromIso)
+    ? new Date(`${fromIso.slice(0, 10)}T00:00:00`)
+    : new Date();
+  if (Number.isNaN(base.getTime())) {
+    const fallback = new Date();
+    fallback.setDate(fallback.getDate() + 1);
+    return `${fallback.getFullYear()}-${String(fallback.getMonth() + 1).padStart(2, '0')}-${String(fallback.getDate()).padStart(2, '0')}`;
+  }
+  base.setDate(base.getDate() + 1);
+  return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+}
+
+function isPastDueHomework(item: AcademicItem): boolean {
+  return (
+    item.kind === 'homework' &&
+    item.published &&
+    Boolean(item.dueDate) &&
+    (item.dueDate || '').slice(0, 10) < todayLocalDateKey()
+  );
+}
+
+function defaultColumnsForKind(kind: AcademicItem['kind']): string[] {
+  return kind === 'exam' ? ['Date', 'Time', 'Subject'] : ['Day', 'Time', 'Subject'];
+}
+
+function defaultRowsForColumns(colCount: number): string[][] {
+  return [
+    Array.from({ length: colCount }, () => ''),
+    Array.from({ length: colCount }, () => ''),
+  ];
+}
+
+function normalizeTablePayload(
+  columns: string[],
+  rows: string[][]
+): { tableColumns?: string[]; tableRows?: string[][] } {
+  const cleanCols = columns.map((c, idx) => c.trim() || `Column ${idx + 1}`);
+  if (cleanCols.length === 0) return {};
+  const cleanRows = rows
+    .map((r) => cleanCols.map((_, idx) => (r[idx] ?? '').trim()))
+    .filter((r) => r.some((cell) => cell.length > 0));
+  if (cleanRows.length === 0) return {};
+  return { tableColumns: cleanCols, tableRows: cleanRows };
+}
+
+const AcademicTablePreview: React.FC<{
+  columns: string[];
+  rows: string[][];
+  title?: string;
+}> = ({ columns, rows, title }) => {
+  if (!columns.length || !rows.length) return null;
+  return (
+    <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+      <table className="w-full min-w-[360px] text-left text-xs">
+        <thead className="border-b border-slate-200 bg-slate-50 text-[#0F2942]">
+          <tr>
+            {columns.map((col, idx) => (
+              <th key={idx} className="px-3 py-2 font-semibold whitespace-nowrap">
+                {col || `Column ${idx + 1}`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {rows.map((row, rIdx) => (
+            <tr key={rIdx} className={rIdx % 2 === 1 ? 'bg-slate-50/40' : ''}>
+              {columns.map((_, cIdx) => (
+                <td key={cIdx} className="px-3 py-2 text-slate-700 align-top">
+                  {row[cIdx] || '—'}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {title && (
+        <p className="sr-only">Table preview for {title}</p>
+      )}
+    </div>
+  );
+};
+
+interface SpreadsheetTableEditorProps {
+  kindLabel: string;
+  columns: string[];
+  rows: string[][];
+  onChange: (nextColumns: string[], nextRows: string[][]) => void;
+}
+
+const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
+  kindLabel,
+  columns,
+  rows,
+  onChange,
+}) => {
+  const [showPreview, setShowPreview] = useState(true);
+  const safeCols = columns.length > 0 ? columns : ['Day', 'Time', 'Subject'];
+  const normalizedPreview = normalizeTablePayload(safeCols, rows);
+
+  const handleHeaderChange = (cIdx: number, val: string) => {
+    const nextCols = safeCols.map((c, i) => (i === cIdx ? val : c));
+    onChange(nextCols, rows);
+  };
+
+  const handleCellChange = (rIdx: number, cIdx: number, val: string) => {
+    const nextRows = rows.map((row, ri) =>
+      ri === rIdx ? safeCols.map((_, ci) => (ci === cIdx ? val : row[ci] ?? '')) : row
+    );
+    onChange(safeCols, nextRows);
+  };
+
+  const handleAddRow = () => {
+    onChange(safeCols, [...rows, Array.from({ length: safeCols.length }, () => '')]);
+  };
+
+  const handleDeleteRow = (rIdx: number) => {
+    const next = rows.filter((_, i) => i !== rIdx);
+    onChange(safeCols, next.length > 0 ? next : [Array.from({ length: safeCols.length }, () => '')]);
+  };
+
+  const handleAddColumn = () => {
+    const nextCols = [...safeCols, `Column ${safeCols.length + 1}`];
+    const nextRows = rows.map((row) => [...row, '']);
+    onChange(nextCols, nextRows);
+  };
+
+  const handleRemoveColumn = (cIdx: number) => {
+    if (safeCols.length <= 1) return;
+    const nextCols = safeCols.filter((_, i) => i !== cIdx);
+    const nextRows = rows.map((row) => row.filter((_, i) => i !== cIdx));
+    onChange(nextCols, nextRows);
+  };
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="font-semibold text-[#0F2942]">
+            Option B: Spreadsheet-Style Editor ({kindLabel})
+          </p>
+          <p className="text-[11px] text-slate-500">
+            Edit headers and cells inline, add/remove rows or columns. Visible to students until you delete this entry.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleAddRow}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            Add Row
+          </button>
+          <button
+            type="button"
+            onClick={handleAddColumn}
+            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            Add Column
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPreview((p) => !p)}
+            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            {showPreview ? 'Hide Preview' : 'Live Preview'}
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+        <table className="w-full min-w-[460px] text-left text-xs">
+          <thead className="border-b border-slate-200 bg-slate-100/80">
+            <tr>
+              {safeCols.map((col, cIdx) => (
+                <th key={cIdx} className="p-2 align-middle">
+                  <div className="flex items-center gap-1">
+                    <input
+                      aria-label={`Column ${cIdx + 1} header`}
+                      value={col}
+                      onChange={(e) => handleHeaderChange(cIdx, e.target.value)}
+                      placeholder={`Column ${cIdx + 1}`}
+                      className="w-full min-w-[90px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-[#0F2942]"
+                    />
+                    {safeCols.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveColumn(cIdx)}
+                        aria-label={`Remove column ${col || cIdx + 1}`}
+                        title="Remove column"
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </th>
+              ))}
+              <th className="w-12 p-2 text-center text-[10px] font-medium text-slate-500">Row</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((row, rIdx) => (
+              <tr key={rIdx}>
+                {safeCols.map((col, cIdx) => (
+                  <td key={cIdx} className="p-1.5">
+                    <input
+                      aria-label={`Row ${rIdx + 1}, ${col || `Column ${cIdx + 1}`}`}
+                      value={row[cIdx] ?? ''}
+                      onChange={(e) => handleCellChange(rIdx, cIdx, e.target.value)}
+                      placeholder={`Enter ${col || 'value'}`}
+                      className="w-full min-w-[90px] rounded border border-slate-200 px-2 py-1 text-xs focus:border-[#0F2942] focus:outline-none"
+                    />
+                  </td>
+                ))}
+                <td className="p-1.5 text-center">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRow(rIdx)}
+                    aria-label={`Delete row ${rIdx + 1}`}
+                    title="Delete row"
+                    className="inline-flex items-center justify-center rounded p-1 text-rose-500 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {showPreview && (
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium text-slate-600">
+            Live Preview Table (student portal view)
+          </p>
+          {normalizedPreview.tableColumns && normalizedPreview.tableRows ? (
+            <AcademicTablePreview
+              columns={normalizedPreview.tableColumns}
+              rows={normalizedPreview.tableRows}
+              title={kindLabel}
+            />
+          ) : (
+            <p className="rounded-md border border-dashed border-slate-300 bg-white px-3 py-2.5 text-[11px] text-slate-500">
+              Fill at least one cell above to preview the formatted table.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface Props {
   section: 'academics' | 'notices' | 'operations' | 'audit';
   schoolId?: string;
@@ -127,7 +388,10 @@ export const OperationsModule: React.FC<Props> = ({
   const [acSubject, setAcSubject] = useState('Mathematics');
   const [acTitle, setAcTitle] = useState('');
   const [acDescription, setAcDescription] = useState('');
-  const [acDueDate, setAcDueDate] = useState('');
+  const [acDueDate, setAcDueDate] = useState(() => tomorrowLocalDateKey());
+  const [acPublished, setAcPublished] = useState(true);
+  const [acTableColumns, setAcTableColumns] = useState<string[]>(() => defaultColumnsForKind('timetable'));
+  const [acTableRows, setAcTableRows] = useState<string[][]>(() => defaultRowsForColumns(3));
   const [acAttachments, setAcAttachments] = useState<AcademicAttachment[]>([]);
   const [acSlot, setAcSlot] = useState('Due next working day');
   const [acTeacher, setAcTeacher] = useState(staff[0]?.name || 'Teacher');
@@ -756,12 +1020,24 @@ export const OperationsModule: React.FC<Props> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const isTabularKind = acKind === 'timetable' || acKind === 'exam';
+              const tablePayload = isTabularKind
+                ? normalizeTablePayload(acTableColumns, acTableRows)
+                : {};
+              const hasTable = Boolean(tablePayload.tableColumns && tablePayload.tableRows);
               const resolvedTitle =
                 acTitle.trim() ||
                 (acAttachments.length > 0
                   ? `${acSubject} ${acKind} (${acAttachments.length} attachment${acAttachments.length > 1 ? 's' : ''})`
-                  : acDescription.trim().slice(0, 60));
+                  : hasTable
+                    ? `${acClass} ${acKind === 'exam' ? 'Exam Timetable' : 'Timetable'}`
+                    : acDescription.trim().slice(0, 60));
               if (!resolvedTitle) return;
+              const nowIso = new Date().toISOString();
+              const effectiveDueDate =
+                acKind === 'homework'
+                  ? acDueDate || tomorrowLocalDateKey()
+                  : acDueDate || undefined;
               const item: AcademicItem = {
                 id: `ac-${Date.now()}`,
                 kind: acKind,
@@ -769,28 +1045,61 @@ export const OperationsModule: React.FC<Props> = ({
                 section: sectionsEnabled ? (acSection || 'A') : '',
                 subject: acSubject.trim() || 'General',
                 title: resolvedTitle,
-                dateOrSlot: acSlot.trim() || (acDueDate ? `Due ${acDueDate}` : 'Scheduled'),
+                dateOrSlot: acSlot.trim() || (effectiveDueDate ? `Due ${effectiveDueDate}` : 'Scheduled'),
                 teacherName: acTeacher || staff[0]?.name || 'Teacher',
-                published: true,
+                published: acPublished,
+                publishedAt: acPublished ? nowIso : undefined,
                 description: acDescription.trim() || undefined,
-                dueDate: acDueDate || undefined,
+                dueDate: effectiveDueDate,
                 attachments: acAttachments.length > 0 ? acAttachments : undefined,
+                ...tablePayload,
               };
               onAddAcademic(item);
-              onAddAudit('ADD_ACADEMIC', item.kind, item.id, `Added ${item.title} (${formatClassLabel(item.className, item.section, sectionsEnabled)})`);
+              onAddAudit(
+                'ADD_ACADEMIC',
+                item.kind,
+                item.id,
+                `${item.published ? 'Published' : 'Saved draft'} ${item.title} (${formatClassLabel(item.className, item.section, sectionsEnabled)})`
+              );
               setAcTitle('');
               setAcDescription('');
-              setAcDueDate('');
+              setAcDueDate(acKind === 'homework' ? tomorrowLocalDateKey() : '');
               setAcAttachments([]);
-              setFeedback(`Published ${item.kind} item.`);
+              if (isTabularKind) {
+                const cols = defaultColumnsForKind(acKind);
+                setAcTableColumns(cols);
+                setAcTableRows(defaultRowsForColumns(cols.length));
+              }
+              setFeedback(
+                `${item.published ? 'Published' : 'Saved draft'} ${item.kind} item${hasTable ? ' with spreadsheet table' : ''}.`
+              );
             }}
             className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
           >
             <div className={`grid grid-cols-2 gap-3 sm:grid-cols-3 ${sectionsEnabled ? 'lg:grid-cols-6' : 'lg:grid-cols-5'}`}>
-              <select aria-label="Academic item type" value={acKind} onChange={(e) => setAcKind(e.target.value as AcademicItem['kind'])} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
+              <select
+                aria-label="Academic item type"
+                value={acKind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as AcademicItem['kind'];
+                  setAcKind(nextKind);
+                  if (nextKind === 'homework' && !acDueDate) {
+                    setAcDueDate(tomorrowLocalDateKey());
+                  }
+                  if (nextKind === 'timetable' || nextKind === 'exam') {
+                    const hasContent = acTableRows.some((r) => r.some((cell) => cell.trim().length > 0));
+                    if (!hasContent) {
+                      const cols = defaultColumnsForKind(nextKind);
+                      setAcTableColumns(cols);
+                      setAcTableRows(defaultRowsForColumns(cols.length));
+                    }
+                  }
+                }}
+                className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              >
                 <option value="homework">Homework</option>
                 <option value="timetable">Timetable</option>
-                <option value="exam">Exam</option>
+                <option value="exam">Exam Timetable</option>
               </select>
               <select aria-label="Target class" value={acClass} onChange={(e) => setAcClass(e.target.value)} className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs">
                 {uniqueClassNames.map((name) => (
@@ -843,36 +1152,114 @@ export const OperationsModule: React.FC<Props> = ({
               placeholder="Homework instructions, chapter details, or exam syllabus notes (optional)..."
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
             />
-            <UnifiedFileUploader
-              folder="homework"
-              schoolId={schoolId}
-              multiple
-              allowCamera
-              enableCrop
-              accept="image/*,.pdf,application/pdf"
-              maxSizeMb={10}
-              schoolLogoUrl={schoolLogoUrl}
-              schoolName={schoolName}
-              label="Attachments (Worksheets, Photos, or PDFs — optional)"
-              hint="Images or PDFs up to 10 MB each. Type text only, attach files only, or combine both."
-              value={toUploadedAssets(acAttachments)}
-              onUploaded={(assets) => {
-                const list = Array.isArray(assets) ? assets : [assets];
-                setAcAttachments(toAcademicAttachments(list));
-              }}
-              onRemove={(removed) => {
-                setAcAttachments((prev) => prev.filter((a) => a.key !== removed.key));
-              }}
-            />
+            <div className="space-y-3">
+              {(acKind === 'timetable' || acKind === 'exam') && (
+                <p className="text-[11px] font-medium text-slate-600">
+                  Option A: PDF / Image Upload — attach a printed schedule photo or PDF (you can also fill the spreadsheet editor below, or both).
+                </p>
+              )}
+              <UnifiedFileUploader
+                folder="homework"
+                schoolId={schoolId}
+                multiple
+                allowCamera
+                enableCrop
+                accept="image/*,.pdf,application/pdf"
+                maxSizeMb={10}
+                schoolLogoUrl={schoolLogoUrl}
+                schoolName={schoolName}
+                label={
+                  acKind === 'timetable'
+                    ? 'Option A: Timetable PDF / Image (optional)'
+                    : acKind === 'exam'
+                      ? 'Option A: Exam Timetable PDF / Image (optional)'
+                      : 'Attachments (Worksheets, Photos, or PDFs — optional)'
+                }
+                hint="Images or PDFs up to 10 MB each. Type text only, attach files only, or combine both."
+                value={toUploadedAssets(acAttachments)}
+                onUploaded={(assets) => {
+                  const list = Array.isArray(assets) ? assets : [assets];
+                  setAcAttachments(toAcademicAttachments(list));
+                }}
+                onRemove={(removed) => {
+                  setAcAttachments((prev) => prev.filter((a) => a.key !== removed.key));
+                }}
+              />
+              {(acKind === 'timetable' || acKind === 'exam') && (
+                <SpreadsheetTableEditor
+                  kindLabel={acKind === 'exam' ? 'Exam Timetable' : 'Class Timetable'}
+                  columns={acTableColumns}
+                  rows={acTableRows}
+                  onChange={(cols, rows) => {
+                    setAcTableColumns(cols);
+                    setAcTableRows(rows);
+                  }}
+                />
+              )}
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback}</span>
-              <button
-                type="submit"
-                disabled={!acTitle.trim() && !acDescription.trim() && acAttachments.length === 0}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add Item
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <div
+                  role="group"
+                  aria-label="Publication status"
+                  className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setAcPublished(false)}
+                    aria-pressed={!acPublished}
+                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                      !acPublished ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAcPublished(true)}
+                    aria-pressed={acPublished}
+                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                      acPublished ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Published
+                  </button>
+                </div>
+                {acKind === 'homework' && (
+                  <span className="text-[11px] text-slate-500">
+                    Defaults due date to +1 day ({tomorrowLocalDateKey()}). Past-due homework stays visible with a Past Due pill.
+                  </span>
+                )}
+                <span role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  onClick={() => setAcPublished(false)}
+                  disabled={
+                    !acTitle.trim() &&
+                    !acDescription.trim() &&
+                    acAttachments.length === 0 &&
+                    !acTableRows.some((r) => r.some((cell) => cell.trim().length > 0))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  Save Draft
+                </button>
+                <button
+                  type="submit"
+                  onClick={() => setAcPublished(true)}
+                  disabled={
+                    !acTitle.trim() &&
+                    !acDescription.trim() &&
+                    acAttachments.length === 0 &&
+                    !acTableRows.some((r) => r.some((cell) => cell.trim().length > 0))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Publish
+                </button>
+              </div>
             </div>
           </form>
 
@@ -885,16 +1272,28 @@ export const OperationsModule: React.FC<Props> = ({
         <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
           {filteredAcademics.map((ac) => {
             const delKey = `ac:${ac.id}`;
+            const pastDue = isPastDueHomework(ac);
             return (
               <div key={ac.id} className="flex flex-wrap items-start justify-between gap-3 p-4 text-xs">
-                <div className="space-y-1 min-w-0 flex-1">
+                <div className="space-y-2 min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-slate-500 capitalize">
-                      {ac.kind} · {formatClassLabel(ac.className, ac.section, sectionsEnabled)} · {ac.subject}
+                      {ac.kind === 'exam' ? 'Exam Timetable' : ac.kind} · {formatClassLabel(ac.className, ac.section, sectionsEnabled)} · {ac.subject}
                     </p>
                     {ac.dueDate && (
-                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-800">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${
+                          pastDue
+                            ? 'border-rose-200 bg-rose-50 text-rose-800'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
                         Due: {ac.dueDate}
+                      </span>
+                    )}
+                    {pastDue && (
+                      <span className="rounded-full border border-rose-300 bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-900">
+                        Past Due
                       </span>
                     )}
                   </div>
@@ -903,6 +1302,13 @@ export const OperationsModule: React.FC<Props> = ({
                     <p className="text-slate-600 whitespace-pre-line">{ac.description}</p>
                   )}
                   <p className="text-slate-500">{ac.dateOrSlot} · {ac.teacherName}</p>
+                  {ac.tableColumns && ac.tableColumns.length > 0 && ac.tableRows && ac.tableRows.length > 0 && (
+                    <AcademicTablePreview
+                      columns={ac.tableColumns}
+                      rows={ac.tableRows}
+                      title={ac.title}
+                    />
+                  )}
                   {ac.attachments && ac.attachments.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {ac.attachments.map((att) => {
@@ -932,7 +1338,14 @@ export const OperationsModule: React.FC<Props> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onUpdateAcademic({ ...ac, published: !ac.published })}
+                    onClick={() => {
+                      const nextPublished = !ac.published;
+                      onUpdateAcademic({
+                        ...ac,
+                        published: nextPublished,
+                        publishedAt: nextPublished ? ac.publishedAt || new Date().toISOString() : ac.publishedAt,
+                      });
+                    }}
                     className={`rounded border px-2 py-1 text-[11px] font-medium cursor-pointer ${
                       ac.published
                         ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -941,7 +1354,27 @@ export const OperationsModule: React.FC<Props> = ({
                   >
                     {ac.published ? 'Published' : 'Draft'}
                   </button>
-                  <button type="button" aria-label={`Edit ${ac.title}`} onClick={() => setEditingAc({ ...ac })} className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer">
+                  <button
+                    type="button"
+                    aria-label={`Edit ${ac.title}`}
+                    onClick={() => {
+                      const cols =
+                        ac.tableColumns && ac.tableColumns.length > 0
+                          ? [...ac.tableColumns]
+                          : defaultColumnsForKind(ac.kind);
+                      const rows =
+                        ac.tableRows && ac.tableRows.length > 0
+                          ? ac.tableRows.map((r) => [...r])
+                          : defaultRowsForColumns(cols.length);
+                      setEditingAc({
+                        ...ac,
+                        ...(ac.kind === 'timetable' || ac.kind === 'exam'
+                          ? { tableColumns: cols, tableRows: rows }
+                          : {}),
+                      });
+                    }}
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
                     <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   {confirmDeleteKey === delKey ? (
@@ -983,7 +1416,7 @@ export const OperationsModule: React.FC<Props> = ({
           title="Edit Academic Item"
           showCloseButton
           closeButtonLabel="Close"
-          maxWidthClass="max-w-lg"
+          maxWidthClass="max-w-3xl"
           panelClassName="max-h-[90vh] w-full overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-3 text-xs"
         >
           {editingAc && (
@@ -1017,7 +1450,7 @@ export const OperationsModule: React.FC<Props> = ({
                 maxSizeMb={10}
                 schoolLogoUrl={schoolLogoUrl}
                 schoolName={schoolName}
-                label="Attachments"
+                label={editingAc.kind === 'timetable' || editingAc.kind === 'exam' ? 'Option A: PDF / Image Attachments' : 'Attachments'}
                 hint="Add or remove worksheets, images, or PDFs"
                 value={toUploadedAssets(editingAc.attachments)}
                 onUploaded={(assets) => {
@@ -1037,19 +1470,90 @@ export const OperationsModule: React.FC<Props> = ({
                   );
                 }}
               />
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setEditingAc(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUpdateAcademic(editingAc);
-                    onAddAudit('UPDATE_ACADEMIC', editingAc.kind, editingAc.id, `Updated ${editingAc.title}`);
-                    setEditingAc(null);
-                  }}
-                  className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+              {(editingAc.kind === 'timetable' || editingAc.kind === 'exam') && (
+                <SpreadsheetTableEditor
+                  kindLabel={editingAc.kind === 'exam' ? 'Exam Timetable' : 'Class Timetable'}
+                  columns={
+                    editingAc.tableColumns && editingAc.tableColumns.length > 0
+                      ? editingAc.tableColumns
+                      : defaultColumnsForKind(editingAc.kind)
+                  }
+                  rows={
+                    editingAc.tableRows && editingAc.tableRows.length > 0
+                      ? editingAc.tableRows
+                      : defaultRowsForColumns(
+                          (editingAc.tableColumns && editingAc.tableColumns.length > 0
+                            ? editingAc.tableColumns
+                            : defaultColumnsForKind(editingAc.kind)
+                          ).length
+                        )
+                  }
+                  onChange={(cols, rows) =>
+                    setEditingAc((prev) =>
+                      prev ? { ...prev, tableColumns: cols, tableRows: rows } : prev
+                    )
+                  }
+                />
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div
+                  role="group"
+                  aria-label="Edit publication status"
+                  className="inline-flex rounded-md border border-slate-300 bg-slate-50 p-0.5 text-[11px]"
                 >
-                  Save
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingAc({ ...editingAc, published: false })}
+                    aria-pressed={!editingAc.published}
+                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                      !editingAc.published ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingAc({
+                        ...editingAc,
+                        published: true,
+                        publishedAt: editingAc.publishedAt || new Date().toISOString(),
+                      })
+                    }
+                    aria-pressed={editingAc.published}
+                    className={`rounded px-2.5 py-1 font-medium cursor-pointer ${
+                      editingAc.published ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    Published
+                  </button>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setEditingAc(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isTabular = editingAc.kind === 'timetable' || editingAc.kind === 'exam';
+                      const normalizedTable = isTabular
+                        ? normalizeTablePayload(editingAc.tableColumns || [], editingAc.tableRows || [])
+                        : {};
+                      const payload: AcademicItem = {
+                        ...editingAc,
+                        tableColumns: isTabular ? normalizedTable.tableColumns : editingAc.tableColumns,
+                        tableRows: isTabular ? normalizedTable.tableRows : editingAc.tableRows,
+                        publishedAt: editingAc.published
+                          ? editingAc.publishedAt || new Date().toISOString()
+                          : editingAc.publishedAt,
+                      };
+                      onUpdateAcademic(payload);
+                      onAddAudit('UPDATE_ACADEMIC', payload.kind, payload.id, `Updated ${payload.title}`);
+                      setEditingAc(null);
+                    }}
+                    className="rounded bg-[#0F2942] px-4 py-1.5 text-white cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
               </div>
             </>
           )}

@@ -25,6 +25,7 @@ import com.successsarthi.app.data.model.FeeQuoteEnvelope
 import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
 import com.successsarthi.app.data.model.FeeReceiptEnvelope
+import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.FeeSubmissionEnvelope
 import com.successsarthi.app.data.model.FeeSubmissionsEnvelope
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
@@ -621,12 +622,17 @@ class UatApiRepository(
     override suspend fun sendFeeReminder(
         idToken: String,
         request: SendFeeReminderRequest,
-    ) {
+    ): FeeReminderResponse {
         val payload = api.json.encodeToString(
             SendFeeReminderRequest.serializer(),
             request.copy(schoolId = request.schoolId.ifBlank { schoolId }),
         )
-        api.post("/api/fees/admin/remind", payload, bearerToken = idToken)
+        val raw = api.post("/api/fees/admin/remind", payload, bearerToken = idToken)
+        return runCatching {
+            api.json.decodeFromString(FeeReminderResponse.serializer(), raw)
+        }.getOrElse {
+            FeeReminderResponse(ok = true, studentId = request.studentId, periods = request.billingPeriods)
+        }
     }
 
     override suspend fun loadFeeReceipt(

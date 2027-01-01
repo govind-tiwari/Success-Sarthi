@@ -19,6 +19,7 @@ import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
 import com.successsarthi.app.data.model.FeeQuoteDto
 import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
@@ -231,7 +232,7 @@ interface SchoolRepository {
     suspend fun sendFeeReminder(
         idToken: String,
         request: SendFeeReminderRequest,
-    )
+    ): FeeReminderResponse
 
     suspend fun loadFeeReceipt(
         bearerToken: String,

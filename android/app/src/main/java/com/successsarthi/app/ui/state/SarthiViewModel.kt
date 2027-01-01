@@ -34,6 +34,7 @@ import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
 import com.successsarthi.app.data.model.FeeQuoteDto
 import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
@@ -53,8 +54,13 @@ import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksRequest
 import com.successsarthi.app.data.model.WebsiteConfig
 import com.successsarthi.app.data.model.areSectionsEnabled
+import com.successsarthi.app.data.model.currentMonthIso
 import com.successsarthi.app.data.model.formatClassLabel
+import com.successsarthi.app.data.model.normalizeGuardianPhones
+import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.data.model.splitClassTag
+import com.successsarthi.app.data.model.todayIsoDateLocal
+import com.successsarthi.app.data.model.tomorrowIsoDate
 import com.successsarthi.app.data.session.StoredStaffSession
 import com.successsarthi.app.data.session.StoredStudentSession
 import com.successsarthi.app.nfc.hce.VirtualCardStateHolder
@@ -1483,16 +1489,33 @@ class SarthiViewModel(
         customRollNo: String = "",
         dateOfBirth: String = "",
         address: String = "",
+        admissionType: String = "new",
+        joiningDate: String = "",
+        pendingFromMonth: String = "",
+        monthlyFeeRupees: String = "",
+        openingBalancePaise: Long = 0L,
+        guardianPhones: List<String> = emptyList(),
+        guardianEmail: String = "",
         onResult: (Boolean) -> Unit = {},
     ) {
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("student_save")) return
-        if (name.isBlank() || guardianName.isBlank() || guardianPhone.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and phone.") }
+        val mergedPhones = normalizeGuardianPhones(guardianPhone, guardianPhones)
+        val primaryPhone = mergedPhones.firstOrNull().orEmpty()
+        if (name.isBlank() || guardianName.isBlank() || primaryPhone.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Enter student name, guardian name, and at least one phone.") }
             onResult(false)
             return
         }
+        val cleanedAdmissionType = if (admissionType.equals("old", ignoreCase = true)) "old" else "new"
+        val cleanedJoiningDate = joiningDate.trim().ifBlank { todayIsoDateLocal() }
+        val cleanedPendingFrom = pendingFromMonth.trim().ifBlank {
+            if (cleanedAdmissionType == "old") cleanedJoiningDate.take(7) else ""
+        }
+        val cleanedOpeningPaise = openingBalancePaise.coerceAtLeast(0L)
+        val cleanedMonthlyPaise = rupeesTextToPaise(monthlyFeeRupees) ?: 0L
+        val cleanedEmail = guardianEmail.trim().ifBlank { null }
         val cleanedCustomId = customStudentId.trim()
         if (cleanedCustomId.isNotBlank()) {
             val dupLogin = snapshot.students.firstOrNull {
@@ -1556,13 +1579,39 @@ class SarthiViewModel(
                     photoUrl = photoUrl?.takeIf { it.isNotBlank() },
                     photoR2Key = photoR2Key?.takeIf { it.isNotBlank() },
                     guardianName = guardianName.trim(),
-                    guardianPhone = guardianPhone.trim(),
+                    guardianPhone = primaryPhone,
+                    guardianPhones = mergedPhones,
+                    guardianEmail = cleanedEmail,
+                    admissionType = cleanedAdmissionType,
+                    joiningDate = cleanedJoiningDate.ifBlank { null },
+                    pendingFromMonth = cleanedPendingFrom.ifBlank { null },
+                    openingBalancePaise = cleanedOpeningPaise,
+                    feeDue = cleanedOpeningPaise / 100.0,
                     parentalConsent = parentalConsent,
                     status = "active",
                     attendancePct = 100.0,
                     mustChangePassword = true,
                 )
                 repo.upsertRecords(session.idToken, "students", listOf(student), StudentRecord.serializer())
+                if (cleanedMonthlyPaise > 0L || cleanedOpeningPaise > 0L) {
+                    runCatching {
+                        repo.enrollStudentFee(
+                            idToken = session.idToken,
+                            request = AdminEnrollFeeRequest(
+                                schoolId = _uiState.value.envConfig.schoolId,
+                                studentId = student.id,
+                                className = student.className,
+                                section = student.section.ifBlank { null },
+                                enrollmentDate = cleanedJoiningDate,
+                                monthlyFeePaise = cleanedMonthlyPaise,
+                                admissionType = cleanedAdmissionType,
+                                joiningDate = cleanedJoiningDate,
+                                pendingFromMonth = cleanedPendingFrom.ifBlank { currentMonthIso() },
+                                openingBalancePaise = cleanedOpeningPaise,
+                            ),
+                        )
+                    }
+                }
                 _uiState.update {
                     val currentSnapshot = it.erpSnapshot ?: snapshot
                     val nextSettings = if (allocated != null) {
@@ -1629,6 +1678,9 @@ class SarthiViewModel(
                 return
             }
         }
+        val mergedPhones = normalizeGuardianPhones(student.guardianPhone, student.guardianPhones)
+        val primaryPhone = mergedPhones.firstOrNull() ?: student.guardianPhone.trim()
+        val cleanedAdmissionType = if (student.admissionType.equals("old", ignoreCase = true)) "old" else "new"
         val cleaned = student.copy(
             loginId = trimmedLogin,
             rollNo = student.rollNo.trim(),
@@ -1636,6 +1688,13 @@ class SarthiViewModel(
             dateOfBirth = student.dateOfBirth?.trim()?.ifBlank { null },
             address = student.address?.trim()?.ifBlank { null },
             cardUid = normalizedUid.ifBlank { null },
+            admissionType = cleanedAdmissionType,
+            joiningDate = student.joiningDate?.trim()?.ifBlank { null },
+            pendingFromMonth = student.pendingFromMonth?.trim()?.ifBlank { null },
+            openingBalancePaise = student.openingBalancePaise.coerceAtLeast(0L),
+            guardianPhone = primaryPhone,
+            guardianPhones = mergedPhones,
+            guardianEmail = student.guardianEmail?.trim()?.ifBlank { null },
         )
         viewModelScope.launch {
             setBusy("student_save", true)
@@ -2137,8 +2196,26 @@ class SarthiViewModel(
             return
         }
         val sectionsEnabled = snapshot.settings.areSectionsEnabled()
+        val normalizedKind = draft.kind.trim().lowercase(Locale.US).ifBlank { "homework" }
+        val resolvedDueDate = draft.dueDate.trim().ifBlank {
+            if (normalizedKind == "homework") tomorrowIsoDate() else ""
+        }
+        val cleanedCols = draft.tableColumns.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanedRows = if (cleanedCols.isNotEmpty()) {
+            draft.tableRows.map { row ->
+                cleanedCols.indices.map { idx -> row.getOrNull(idx)?.trim().orEmpty() }
+            }.filter { row -> row.any { it.isNotBlank() } }
+        } else {
+            emptyList()
+        }
+        val resolvedPublishedAt = if (draft.published) {
+            draft.publishedAt?.takeIf { it.isNotBlank() } ?: todayIsoDateLocal()
+        } else {
+            draft.publishedAt
+        }
         val item = draft.copy(
             id = draft.id.ifBlank { "acd_${System.currentTimeMillis()}" },
+            kind = normalizedKind,
             className = draft.className.trim().ifBlank { "Grade 5" },
             section = if (sectionsEnabled) draft.section.trim().ifBlank { "A" } else "",
             subject = draft.subject.trim(),
@@ -2146,8 +2223,11 @@ class SarthiViewModel(
             dateOrSlot = draft.dateOrSlot.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) },
             teacherName = draft.teacherName.ifBlank { session.displayName.ifBlank { "Faculty" } },
             description = draft.description.trim(),
-            dueDate = draft.dueDate.trim(),
+            dueDate = resolvedDueDate,
             published = draft.published,
+            publishedAt = resolvedPublishedAt,
+            tableColumns = cleanedCols,
+            tableRows = cleanedRows,
         )
         viewModelScope.launch {
             setBusy("academic_publish", true)
@@ -2967,27 +3047,65 @@ class SarthiViewModel(
         studentId: String,
         billingPeriods: List<String>,
         message: String? = null,
+        selectedPhones: List<String> = emptyList(),
+        selectedEmail: String? = null,
+        channels: List<String> = listOf("portal"),
+        onResponse: ((FeeReminderResponse?) -> Unit)? = null,
         onResult: (Boolean) -> Unit = {},
     ) {
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("fee_remind")) return
+        val cleanedMsg = message?.trim()?.takeIf { it.isNotBlank() }
+        val cleanedEmail = selectedEmail?.trim()?.takeIf { it.isNotBlank() }
+        val cleanedPhones = selectedPhones.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         viewModelScope.launch {
             setBusy("fee_remind", true)
             try {
                 val token = maybeRefreshStaffToken(session).idToken
-                repo.sendFeeReminder(
+                val response = repo.sendFeeReminder(
                     token,
                     SendFeeReminderRequest(
                         schoolId = _uiState.value.envConfig.schoolId,
                         studentId = studentId,
                         billingPeriods = billingPeriods,
-                        message = message?.takeIf { it.isNotBlank() },
+                        message = cleanedMsg,
+                        customMessage = cleanedMsg,
+                        selectedPhones = cleanedPhones.takeIf { it.isNotEmpty() },
+                        selectedEmail = cleanedEmail,
+                        channels = channels.takeIf { it.isNotEmpty() },
                     ),
                 )
-                _uiState.update { it.copy(statusMessage = "Fee reminder sent to parent.", adminFeeError = null) }
+                val statusParts = buildList {
+                    if ("portal" in channels) add("Portal notified")
+                    if ("email" in channels) {
+                        add(
+                            when {
+                                response.emailQueued || response.emailStatus == "sent" || response.emailStatus == "queued" -> "Email queued"
+                                response.emailStatus == "skipped_unconfigured" -> "Email skipped (unconfigured)"
+                                cleanedEmail.isNullOrBlank() -> "Email skipped (no email)"
+                                else -> "Email ${response.emailStatus ?: "pending"}"
+                            }
+                        )
+                    }
+                    if ("sms" in channels) {
+                        add(
+                            when (response.smsStatus) {
+                                "sent", "queued" -> "SMS ${response.smsStatus}"
+                                "skipped_unconfigured" -> "SMS skipped_unconfigured"
+                                null, "" -> "SMS skipped_unconfigured (provider not configured)"
+                                else -> "SMS ${response.smsStatus}"
+                            }
+                        )
+                    }
+                }
+                val summaryMsg = response.message?.takeIf { it.isNotBlank() }
+                    ?: if (statusParts.isNotEmpty()) statusParts.joinToString(" · ") else "Fee reminder sent."
+                _uiState.update { it.copy(statusMessage = summaryMsg, adminFeeError = null) }
+                onResponse?.invoke(response)
                 onResult(true)
             } catch (e: Exception) {
                 _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to send reminder.") }
+                onResponse?.invoke(null)
                 onResult(false)
             } finally {
                 setBusy("fee_remind", false)

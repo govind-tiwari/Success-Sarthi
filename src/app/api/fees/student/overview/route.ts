@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { computeOpeningAndAdjustmentBalancePaise } from '@/lib/fees/engine';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   getBillingSettings,
@@ -64,6 +65,12 @@ export async function GET(req: Request) {
     })
     .map(sanitizeOfferForStudentOrPublic);
 
+  const adjustmentBalancePaise = computeOpeningAndAdjustmentBalancePaise(snapshot.ledgerEntries);
+  const openingBalancePaise =
+    typeof snapshot.student?.openingBalancePaise === 'number' && snapshot.student.openingBalancePaise >= 0
+      ? snapshot.student.openingBalancePaise
+      : Math.max(0, adjustmentBalancePaise);
+
   return NextResponse.json({
     student: snapshot.student
       ? {
@@ -72,6 +79,10 @@ export async function GET(req: Request) {
           className: snapshot.student.className,
           section: snapshot.student.section,
           guardianName: snapshot.student.guardianName,
+          admissionType: snapshot.student.admissionType || 'new',
+          joiningDate: snapshot.student.joiningDate || snapshot.enrollment?.enrollmentDate || '',
+          pendingFromMonth: snapshot.student.pendingFromMonth || snapshot.enrollment?.startPeriod || '',
+          openingBalancePaise,
         }
       : {
           id: studentCtx.studentId,
@@ -79,7 +90,13 @@ export async function GET(req: Request) {
           className: snapshot.enrollment?.className || '',
           section: snapshot.enrollment?.section || '',
           guardianName: '',
+          admissionType: 'new' as const,
+          joiningDate: snapshot.enrollment?.enrollmentDate || '',
+          pendingFromMonth: snapshot.enrollment?.startPeriod || '',
+          openingBalancePaise,
         },
+    openingBalancePaise,
+    adjustmentBalancePaise,
     enrollment: snapshot.enrollment,
     summary: snapshot.summary,
     invoices: snapshot.invoices,

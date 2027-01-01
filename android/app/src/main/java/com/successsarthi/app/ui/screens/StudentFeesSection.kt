@@ -358,6 +358,70 @@ private fun StudentFeesDashboardCard(
             }
         }
 
+        // Admission & Fee Structure card (monthly + lump-sum/opening balance)
+        val enrollment = overview?.enrollment
+        val resolvedAdmissionType = (enrollment?.admissionType ?: overview?.admissionType ?: student.admissionType)
+        val resolvedJoiningDate = enrollment?.joiningDate?.takeIf { it.isNotBlank() }
+            ?: overview?.joiningDate?.takeIf { it.isNotBlank() }
+            ?: student.joiningDate?.takeIf { it.isNotBlank() }
+            ?: enrollment?.enrollmentDate?.takeIf { it.isNotBlank() }
+        val resolvedPendingFrom = enrollment?.pendingFromMonth?.takeIf { it.isNotBlank() }
+            ?: overview?.pendingFromMonth?.takeIf { it.isNotBlank() }
+            ?: student.pendingFromMonth?.takeIf { it.isNotBlank() }
+            ?: enrollment?.startPeriod?.takeIf { it.isNotBlank() }
+        val resolvedMonthlyPaise = enrollment?.monthlyFeePaise?.takeIf { it > 0L }
+            ?: overview?.monthlyFeePaise?.takeIf { it > 0L }
+            ?: summary?.monthlyFeePaise?.takeIf { it > 0L }
+            ?: 0L
+        val resolvedOpeningPaise = enrollment?.openingBalancePaise?.takeIf { it > 0L }
+            ?: overview?.openingBalancePaise?.takeIf { it > 0L }
+            ?: summary?.openingBalancePaise?.takeIf { it > 0L }
+            ?: student.openingBalancePaise.takeIf { it > 0L }
+            ?: 0L
+        if (!resolvedJoiningDate.isNullOrBlank() || !resolvedPendingFrom.isNullOrBlank() || resolvedMonthlyPaise > 0L || resolvedOpeningPaise > 0L) {
+            Surface(
+                color = SarthiColors.SurfaceWhite,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, SarthiColors.Border),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Admission & Fee Structure", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                        StatusPill(
+                            if (resolvedAdmissionType.equals("old", ignoreCase = true)) "Old Student" else "New Student",
+                            if (resolvedAdmissionType.equals("old", ignoreCase = true)) SarthiColors.WarningBg else SarthiColors.InfoBg,
+                            if (resolvedAdmissionType.equals("old", ignoreCase = true)) SarthiColors.WarningText else SarthiColors.InfoText,
+                        )
+                    }
+                    if (!resolvedJoiningDate.isNullOrBlank()) {
+                        ReceiptRow("Joining Date", resolvedJoiningDate)
+                    }
+                    if (!resolvedPendingFrom.isNullOrBlank()) {
+                        ReceiptRow("Pending From", formatPeriodLabel(resolvedPendingFrom))
+                    }
+                    if (resolvedMonthlyPaise > 0L) {
+                        ReceiptRow("Monthly Fee", formatPaiseInr(resolvedMonthlyPaise))
+                    }
+                    if (resolvedOpeningPaise > 0L) {
+                        ReceiptRow("Lump-Sum / Opening Balance", formatPaiseInr(resolvedOpeningPaise))
+                    }
+                    if ((summary?.monthlyDuePaise ?: 0L) > 0L) {
+                        ReceiptRow("Monthly Due", formatPaiseInr(summary!!.monthlyDuePaise))
+                    }
+                    if ((summary?.lumpSumDuePaise ?: 0L) > 0L) {
+                        ReceiptRow("Lump-Sum Due", formatPaiseInr(summary!!.lumpSumDuePaise))
+                    }
+                }
+            }
+        }
+
         // Confirmation card after submitting payment proof
         state.lastFeeSubmission?.let { sub ->
             Surface(

@@ -1,4 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
+import {
+  buildSkippedSmsOutboxRecord,
+  normalizeAndDedupePhones,
+  SMS_UNCONFIGURED_ERROR,
+} from '@/lib/fees/engine';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   getStudentRecordFromErp,
@@ -29,6 +35,27 @@ function extractRecipientEmail(student: unknown): string | null {
     if (candidate && EMAIL_RE.test(candidate)) return candidate;
   }
   return null;
+}
+
+function extractStudentPhones(student: unknown): string[] {
+  if (!student || typeof student !== 'object') return [];
+  const record = student as Record<string, unknown>;
+  const raw: string[] = [];
+  if (Array.isArray(record.guardianPhones)) {
+    for (const p of record.guardianPhones) {
+      if (typeof p === 'string') raw.push(p);
+    }
+  }
+  if (typeof record.guardianPhone === 'string') {
+    raw.push(record.guardianPhone);
+  }
+  return normalizeAndDedupePhones(raw);
+}
+
+function isChannelCheckConstraintError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '23514') return true;
+  return /check constraint|notification_outbox_channel_check/i.test(err.message || '');
 }
 
 export async function POST(req: Request) {
@@ -66,7 +93,39 @@ export async function POST(req: Request) {
     );
   }
 
-  const customMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 400) : '';
+  const rawCustomMessage =
+    typeof body.customMessage === 'string'
+      ? body.customMessage
+      : typeof body.message === 'string'
+        ? body.message
+        : '';
+  const customMessage = rawCustomMessage.trim().slice(0, 1000);
+
+  const channelsObj =
+    body.channels && typeof body.channels === 'object'
+      ? (body.channels as Record<string, unknown>)
+      : {};
+  const channels = {
+    sms: channelsObj.sms === true,
+    email: channelsObj.email !== undefined ? Boolean(channelsObj.email) : true,
+    portal: channelsObj.portal !== undefined ? Boolean(channelsObj.portal) : true,
+  };
+
+  if (!channels.sms && !channels.email && !channels.portal) {
+    return NextResponse.json(
+      { error: 'At least one reminder channel (sms, email, or portal) must be enabled.' },
+      { status: 400 }
+    );
+  }
+
+  let selectedEmailOverride: string | null = null;
+  if (body.selectedEmail !== undefined && body.selectedEmail !== null && String(body.selectedEmail).trim() !== '') {
+    const candidate = String(body.selectedEmail).trim();
+    if (!EMAIL_RE.test(candidate)) {
+      return NextResponse.json({ error: 'selectedEmail must be a valid email address.' }, { status: 400 });
+    }
+    selectedEmailOverride = candidate;
+  }
 
   let invoiceQuery = supabase
     .from('fee_invoices')
@@ -110,68 +169,148 @@ export async function POST(req: Request) {
 
   const dedupeBucket = todayDateIso();
   const studentName = student?.name || studentId;
-  const recipientEmail = extractRecipientEmail(student);
+  const recipientEmail = selectedEmailOverride || extractRecipientEmail(student);
+  const targetPhones =
+    Array.isArray(body.selectedPhones) && body.selectedPhones.length > 0
+      ? normalizeAndDedupePhones(body.selectedPhones.map((p) => String(p ?? '')))
+      : extractStudentPhones(student);
+
   const outstandingRupees = Math.round(outstandingPaise / 100);
   const periodsLabel = periods.join(', ');
-  const emailBodyText =
+  const finalMessage =
     customMessage ||
     `Fee reminder for ${studentName}: ₹${outstandingRupees.toLocaleString('en-IN')} pending for ${periodsLabel}. Please pay via the Student Portal.`;
 
-  await notifyPaymentReminder(supabase, {
-    schoolId: effectiveSchoolId,
-    studentId,
-    studentName,
-    outstandingPaise,
-    periods,
-    customMessage: customMessage || undefined,
-    actorId: user.internalUserId,
-    actorName,
-    dedupeBucket,
-  });
+  // Dispatch portal/FCM notification when enabled
+  let portalSent = false;
+  if (channels.portal) {
+    await notifyPaymentReminder(supabase, {
+      schoolId: effectiveSchoolId,
+      studentId,
+      studentName,
+      outstandingPaise,
+      periods,
+      customMessage: finalMessage,
+      actorId: user.internalUserId,
+      actorName,
+      dedupeBucket,
+    });
+    portalSent = true;
+  }
+
+  // Send real HTML-escaped Resend email when enabled & valid email exists
+  let emailStatus: 'sent' | 'failed' | 'skipped_unconfigured' | 'skipped_no_recipient' | 'disabled' =
+    channels.email ? 'skipped_no_recipient' : 'disabled';
+  let emailError: string | undefined;
+
+  if (channels.email && recipientEmail) {
+    const safeName = escapeHtml(studentName);
+    const safePeriods = escapeHtml(periodsLabel);
+    const safeMessage = escapeHtml(finalMessage);
+    const formattedAmount = `₹${outstandingRupees.toLocaleString('en-IN')}`;
+    const delivery = await dispatchResendEmail({
+      to: recipientEmail,
+      subject: `Fee Payment Reminder — ${formattedAmount} (${studentName})`,
+      text: `${finalMessage}\n\nStudent: ${studentName}\nPending Periods: ${periodsLabel}\nAmount Due: ${formattedAmount}`,
+      html: `<div style="font-family:Arial,sans-serif;line-height:1.5;color:#1e293b">
+        <h2 style="margin:0 0 12px;color:#0f172a">Fee Payment Reminder</h2>
+        <p>${safeMessage}</p>
+        <table style="border-collapse:collapse;margin-top:12px">
+          <tr><td style="padding:4px 12px 4px 0;color:#64748b">Student</td><td style="padding:4px 0"><strong>${safeName}</strong></td></tr>
+          <tr><td style="padding:4px 12px 4px 0;color:#64748b">Periods</td><td style="padding:4px 0">${safePeriods}</td></tr>
+          <tr><td style="padding:4px 12px 4px 0;color:#64748b">Amount Due</td><td style="padding:4px 0"><strong>${formattedAmount}</strong></td></tr>
+        </table>
+      </div>`,
+    });
+    emailStatus = delivery.status;
+    emailError = delivery.error;
+  }
+
+  // Record SMS honestly in notification_outbox as skipped_unconfigured (NEVER fake 'sent'!)
+  let smsResult: {
+    status: 'skipped_unconfigured' | 'disabled';
+    recipients: string[];
+    error?: string;
+    outboxRecorded: boolean;
+    migrationPending?: boolean;
+  } = {
+    status: 'disabled',
+    recipients: targetPhones,
+    outboxRecorded: false,
+  };
+
+  if (channels.sms) {
+    const smsRecipients = targetPhones.length > 0 ? targetPhones : [studentId];
+    const nonce = randomBytes(3).toString('hex');
+    const outboxRows = smsRecipients.map((recipient, idx) => {
+      const base = buildSkippedSmsOutboxRecord({
+        recipient,
+        studentId,
+        studentName,
+        message: finalMessage,
+        periods,
+        outstandingPaise,
+      });
+      return {
+        id: `ntf_${randomBytes(8).toString('hex')}`,
+        school_id: effectiveSchoolId,
+        dedupe_key: `fee_remind_sms:${effectiveSchoolId}:${studentId}:${dedupeBucket}:${nonce}:${idx}`,
+        ...base,
+      };
+    });
+
+    const { error: smsOutboxErr } = await supabase
+      .from('notification_outbox')
+      .insert(outboxRows);
+
+    if (!smsOutboxErr) {
+      smsResult = {
+        status: 'skipped_unconfigured',
+        recipients: targetPhones,
+        error: SMS_UNCONFIGURED_ERROR,
+        outboxRecorded: true,
+      };
+    } else if (isChannelCheckConstraintError(smsOutboxErr)) {
+      // Pre-migration 0014 DB: never disguise SMS as email_resend; keep honest in audit logs
+      smsResult = {
+        status: 'skipped_unconfigured',
+        recipients: targetPhones,
+        error: SMS_UNCONFIGURED_ERROR,
+        outboxRecorded: false,
+        migrationPending: true,
+      };
+    } else {
+      smsResult = {
+        status: 'skipped_unconfigured',
+        recipients: targetPhones,
+        error: `${SMS_UNCONFIGURED_ERROR} (Outbox write warning: ${smsOutboxErr.message})`,
+        outboxRecorded: false,
+      };
+    }
+  }
 
   after(async () => {
-    const tasks: Promise<unknown>[] = [
-      recordBillingAuditLog(supabase, {
-        schoolId: effectiveSchoolId,
-        actorId: user.internalUserId,
-        actorName,
-        actorRole: user.role,
-        action: 'payment.reminder_sent',
-        entityType: 'student',
-        entityId: studentId,
-        metadata: {
-          outstandingPaise,
-          periods,
-          dedupeBucket,
-          emailQueued: Boolean(recipientEmail),
-        },
-      }),
-    ];
-
-    if (recipientEmail) {
-      const safeName = escapeHtml(studentName);
-      const safePeriods = escapeHtml(periodsLabel);
-      const safeMessage = escapeHtml(emailBodyText);
-      const formattedAmount = `₹${outstandingRupees.toLocaleString('en-IN')}`;
-      tasks.push(
-        dispatchResendEmail({
-          to: recipientEmail,
-          subject: `Fee Payment Reminder — ${formattedAmount} (${studentName})`,
-          text: `${emailBodyText}\n\nStudent: ${studentName}\nPending Periods: ${periodsLabel}\nAmount Due: ${formattedAmount}`,
-          html: `<div style="font-family:Arial,sans-serif;line-height:1.5;color:#1e293b">
-            <h2 style="margin:0 0 12px;color:#0f172a">Fee Payment Reminder</h2>
-            <p>${safeMessage}</p>
-            <table style="border-collapse:collapse;margin-top:12px">
-              <tr><td style="padding:4px 12px 4px 0;color:#64748b">Student</td><td style="padding:4px 0"><strong>${safeName}</strong></td></tr>
-              <tr><td style="padding:4px 12px 4px 0;color:#64748b">Periods</td><td style="padding:4px 0">${safePeriods}</td></tr>
-              <tr><td style="padding:4px 12px 4px 0;color:#64748b">Amount Due</td><td style="padding:4px 0"><strong>${formattedAmount}</strong></td></tr>
-            </table>
-          </div>`,
-        })
-      );
-    }
-
-    await Promise.allSettled(tasks);
+    await recordBillingAuditLog(supabase, {
+      schoolId: effectiveSchoolId,
+      actorId: user.internalUserId,
+      actorName,
+      actorRole: user.role,
+      action: 'payment.reminder_sent',
+      entityType: 'student',
+      entityId: studentId,
+      metadata: {
+        outstandingPaise,
+        periods,
+        dedupeBucket,
+        channels,
+        customMessage: finalMessage,
+        recipientEmail: channels.email ? recipientEmail : null,
+        emailStatus,
+        emailError: emailError || null,
+        portalSent,
+        sms: smsResult,
+      },
+    });
   });
 
   return NextResponse.json({
@@ -180,6 +319,14 @@ export async function POST(req: Request) {
     outstandingPaise,
     periods,
     dedupeBucket,
-    emailQueued: Boolean(recipientEmail),
+    message: finalMessage,
+    channels,
+    portalSent,
+    emailQueued: emailStatus === 'sent',
+    emailStatus,
+    emailError: emailError || null,
+    selectedEmail: channels.email ? recipientEmail : null,
+    selectedPhones: targetPhones,
+    sms: smsResult,
   });
 }

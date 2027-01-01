@@ -80,6 +80,51 @@ interface Props {
 
 const OFFICE_MODULES = ['billing', 'admissions', 'attendance', 'academics', 'notices', 'inventory', 'library', 'cms'];
 
+const PHONE_CHAR_RE = /^[+]?[\d\s()-]{7,20}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizePhoneKey(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function isValidGuardianPhone(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!PHONE_CHAR_RE.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+function isValidGuardianEmail(raw: string): boolean {
+  return EMAIL_RE.test(raw.trim());
+}
+
+function dedupeGuardianPhones(phones: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of phones) {
+    const trimmed = p.trim();
+    if (!trimmed) continue;
+    const key = normalizePhoneKey(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function todayLocalIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function monthFromIsoDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})/.exec(isoDate.trim());
+  return match ? `${match[1]}-${match[2]}` : todayLocalIso().slice(0, 7);
+}
+
 export const PeopleClassesModule: React.FC<Props> = ({
   settings,
   classes,
@@ -187,13 +232,21 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuPhotoR2Key, setStuPhotoR2Key] = useState<string>('');
   const [stuGuardian, setStuGuardian] = useState('');
   const [stuPhone, setStuPhone] = useState('');
-  // Optional Enrollment Billing state (gracefully skips if fee API unreachable)
+  const [stuExtraPhones, setStuExtraPhones] = useState<string[]>([]);
+  const [stuNewPhoneInput, setStuNewPhoneInput] = useState('');
+  const [stuPhoneErr, setStuPhoneErr] = useState<string | null>(null);
+  const [stuGuardianEmail, setStuGuardianEmail] = useState('');
+  const [stuEmailErr, setStuEmailErr] = useState<string | null>(null);
+  // Joining & Fee Details state (New / Old Student + Monthly & Lump-Sum / Opening Balance)
   const [enrollFeeEnabled, setEnrollFeeEnabled] = useState(true);
-  const [enrollDate, setEnrollDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [enrollAdmissionType, setEnrollAdmissionType] = useState<'new' | 'old'>('new');
+  const [enrollDate, setEnrollDate] = useState(() => todayLocalIso());
+  const [enrollPendingFromMonth, setEnrollPendingFromMonth] = useState(() => todayLocalIso().slice(0, 7));
   const [enrollMonthlyFeeRupees, setEnrollMonthlyFeeRupees] = useState(() => {
     const initialCls = classes[0];
     return String(initialCls?.monthlyFee ?? 3000);
   });
+  const [enrollOpeningBalanceRupees, setEnrollOpeningBalanceRupees] = useState('0');
   const [enrollInitialNote, setEnrollInitialNote] = useState('');
   const [stuFeedback, setStuFeedback] = useState<string | null>(null);
   const [stuFeedbackTone, setStuFeedbackTone] = useState<'ok' | 'err'>('ok');
@@ -205,6 +258,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
   const [editStudentErr, setEditStudentErr] = useState<string | null>(null);
+  const [editNewPhoneInput, setEditNewPhoneInput] = useState('');
+  const [editPhoneErr, setEditPhoneErr] = useState<string | null>(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [resetPasswordFeedback, setResetPasswordFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [newAchievement, setNewAchievement] = useState('');
@@ -293,12 +348,72 @@ export const PeopleClassesModule: React.FC<Props> = ({
     );
 
   const enrollStartPeriodPreview = useMemo(() => {
+    if (enrollAdmissionType === 'old' && /^\d{4}-\d{2}$/.test(enrollPendingFromMonth)) {
+      return enrollPendingFromMonth;
+    }
     try {
       return computeEnrollmentInitialPeriod(enrollDate);
     } catch {
-      return '';
+      return monthFromIsoDate(enrollDate);
     }
-  }, [enrollDate]);
+  }, [enrollAdmissionType, enrollDate, enrollPendingFromMonth]);
+
+  // Keep New Student pending-from month synced with joining date
+  React.useEffect(() => {
+    if (enrollAdmissionType === 'new') {
+      setEnrollPendingFromMonth(monthFromIsoDate(enrollDate));
+    }
+  }, [enrollAdmissionType, enrollDate]);
+
+  const handleAddStuExtraPhone = () => {
+    const candidate = stuNewPhoneInput.trim();
+    if (!candidate) return;
+    if (!isValidGuardianPhone(candidate)) {
+      setStuPhoneErr('Enter a valid phone number (7–15 digits).');
+      return;
+    }
+    const existingKeys = new Set(
+      [stuPhone, ...stuExtraPhones].filter(Boolean).map(normalizePhoneKey)
+    );
+    if (existingKeys.has(normalizePhoneKey(candidate))) {
+      setStuPhoneErr('This phone number is already added.');
+      return;
+    }
+    setStuPhoneErr(null);
+    if (!stuPhone.trim()) {
+      setStuPhone(candidate);
+    } else {
+      setStuExtraPhones((prev) => [...prev, candidate]);
+    }
+    setStuNewPhoneInput('');
+  };
+
+  const handleAddEditPhone = () => {
+    if (!editingStudent) return;
+    const candidate = editNewPhoneInput.trim();
+    if (!candidate) return;
+    if (!isValidGuardianPhone(candidate)) {
+      setEditPhoneErr('Enter a valid phone number (7–15 digits).');
+      return;
+    }
+    const currentPhones = dedupeGuardianPhones([
+      ...(editingStudent.guardianPhones || []),
+      ...(editingStudent.guardianPhone ? [editingStudent.guardianPhone] : []),
+    ]);
+    const existingKeys = new Set(currentPhones.map(normalizePhoneKey));
+    if (existingKeys.has(normalizePhoneKey(candidate))) {
+      setEditPhoneErr('This phone number is already listed.');
+      return;
+    }
+    const nextPhones = [...currentPhones, candidate];
+    setEditPhoneErr(null);
+    setEditNewPhoneInput('');
+    setEditingStudent({
+      ...editingStudent,
+      guardianPhone: nextPhones[0] || '',
+      guardianPhones: nextPhones,
+    });
+  };
 
   // Keep Enrollment Billing monthly fee prefilled when selected class/section changes
   React.useEffect(() => {
@@ -475,6 +590,32 @@ export const PeopleClassesModule: React.FC<Props> = ({
         return;
       }
     }
+    if (stuGuardianEmail.trim() && !isValidGuardianEmail(stuGuardianEmail)) {
+      setStuEmailErr('Enter a valid guardian email address or leave blank.');
+      setStuFeedbackTone('err');
+      setStuFeedback('Please enter a valid guardian email address.');
+      return;
+    }
+    setStuEmailErr(null);
+    if (stuPhone.trim() && !isValidGuardianPhone(stuPhone)) {
+      setStuPhoneErr('Primary guardian mobile number must be 7–15 digits.');
+      setStuFeedbackTone('err');
+      setStuFeedback('Please enter a valid primary guardian mobile number.');
+      return;
+    }
+    setStuPhoneErr(null);
+    const parsedOpeningRupees = Number(enrollOpeningBalanceRupees || 0);
+    if (enrollFeeEnabled && (!Number.isFinite(parsedOpeningRupees) || parsedOpeningRupees < 0)) {
+      setStuFeedbackTone('err');
+      setStuFeedback('Lump-sum / opening balance must be a non-negative amount.');
+      return;
+    }
+    const parsedMonthlyRupeesCheck = Number(enrollMonthlyFeeRupees || 0);
+    if (enrollFeeEnabled && (!Number.isFinite(parsedMonthlyRupeesCheck) || parsedMonthlyRupeesCheck < 0)) {
+      setStuFeedbackTone('err');
+      setStuFeedback('Monthly fee must be a non-negative amount.');
+      return;
+    }
     setIsSavingStudent(true);
     setStuFeedback(null);
     try {
@@ -492,6 +633,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
         enrollFeeEnabled && Number.isFinite(parsedMonthlyFeeRupees) && parsedMonthlyFeeRupees >= 0
           ? parsedMonthlyFeeRupees
           : clsMatch?.monthlyFee ?? 3000;
+      const effectiveOpeningBalanceRupees =
+        enrollFeeEnabled && Number.isFinite(parsedOpeningRupees) && parsedOpeningRupees > 0
+          ? parsedOpeningRupees
+          : 0;
+      const effectivePendingFromMonth =
+        enrollAdmissionType === 'old' && /^\d{4}-\d{2}$/.test(enrollPendingFromMonth)
+          ? enrollPendingFromMonth
+          : monthFromIsoDate(enrollDate);
+      const combinedPhones = dedupeGuardianPhones([
+        ...(stuPhone.trim() ? [stuPhone.trim()] : []),
+        ...stuExtraPhones,
+      ]);
+      const primaryGuardianPhone = combinedPhones[0] || '+91 98000 00000';
+      const resolvedEmail = stuGuardianEmail.trim() || undefined;
       const resolvedCard =
         stuCard.trim().toUpperCase() ||
         (normalizedUid
@@ -506,6 +661,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
         section: resolvedSection,
         rollNo: stuRollNo.trim() || String(classCount + 1).padStart(2, '0'),
         enrollmentType: resolvedStream,
+        admissionType: enrollAdmissionType,
+        joiningDate: enrollDate,
+        pendingFromMonth: effectivePendingFromMonth,
+        openingBalancePaise: rupeesToPaise(effectiveOpeningBalanceRupees),
         dateOfBirth: stuDob.trim() || undefined,
         address: stuAddress.trim() || undefined,
         cardCode: resolvedCard,
@@ -514,10 +673,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
         photoUrl: stuPhotoUrl && !stuPhotoUrl.startsWith('blob:') ? stuPhotoUrl : undefined,
         photoR2Key: stuPhotoR2Key || undefined,
         guardianName: stuGuardian.trim(),
-        guardianPhone: stuPhone.trim() || '+91 98000 00000',
+        guardianPhone: primaryGuardianPhone,
+        guardianPhones: combinedPhones,
+        guardianEmail: resolvedEmail,
         parentalConsent: false,
         status: 'active',
-        feeDue: effectiveMonthlyFeeRupees,
+        feeDue: effectiveMonthlyFeeRupees + effectiveOpeningBalanceRupees,
         attendancePct: 100,
         lastRemarks: 'New enrolment record created.',
         achievements: [],
@@ -532,10 +693,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
         'ADD_STUDENT',
         'student',
         rec.loginId,
-        `Enrolled ${rec.name} (${resolvedStream}) in ${formatClassLabel(rec.className, rec.section, sectionsEnabled)}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
+        `Enrolled ${rec.name} (${enrollAdmissionType === 'old' ? 'Old' : 'New'} · ${resolvedStream}) in ${formatClassLabel(rec.className, rec.section, sectionsEnabled)}${rec.cardUid ? ` · NFC UID ${rec.cardUid}` : ''}`
       );
       let billingNote = '';
-      if (enrollFeeEnabled && effectiveMonthlyFeeRupees > 0) {
+      let billingFailed = false;
+      if (enrollFeeEnabled && (effectiveMonthlyFeeRupees > 0 || effectiveOpeningBalanceRupees > 0)) {
         try {
           const token = await auth.currentUser?.getIdToken?.().catch(() => undefined);
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -547,25 +709,36 @@ export const PeopleClassesModule: React.FC<Props> = ({
             body: JSON.stringify({
               schoolId: settings.schoolId,
               studentId: rec.id,
+              studentName: rec.name,
               className: rec.className,
               section: rec.section || undefined,
+              admissionType: enrollAdmissionType,
+              joiningDate: enrollDate,
               enrollmentDate: enrollDate,
+              pendingFromMonth: effectivePendingFromMonth,
               monthlyFeePaise: rupeesToPaise(effectiveMonthlyFeeRupees),
+              openingBalancePaise: rupeesToPaise(effectiveOpeningBalanceRupees),
               initialPaymentStatus: enrollInitialNote.trim() ? 'pending_note' : 'unpaid',
               notes: enrollInitialNote.trim() || undefined,
             }),
           });
           if (feeRes.ok) {
-            billingNote = ` · Fee enrolled from ${enrollStartPeriodPreview || enrollDate} (₹${effectiveMonthlyFeeRupees}/mo)`;
+            const parts: string[] = [];
+            if (effectiveMonthlyFeeRupees > 0) parts.push(`₹${effectiveMonthlyFeeRupees}/mo from ${effectivePendingFromMonth}`);
+            if (effectiveOpeningBalanceRupees > 0) parts.push(`Opening ₹${effectiveOpeningBalanceRupees}`);
+            billingNote = ` · Fee enrolled (${parts.join(' + ')})`;
           } else {
-            billingNote = ` · (Fee enrollment pending: API returned HTTP ${feeRes.status})`;
+            const errJson = (await feeRes.json().catch(() => ({}))) as { error?: string };
+            billingFailed = true;
+            billingNote = ` · Fee enrollment failed: ${errJson.error || `HTTP ${feeRes.status}`}. Retry from Billing → Student Billing Overview.`;
           }
-        } catch {
-          billingNote = ' · (Fee enrollment skipped: billing API unreachable)';
+        } catch (feeErr) {
+          billingFailed = true;
+          billingNote = ` · Fee enrollment failed: ${feeErr instanceof Error ? feeErr.message : 'billing API unreachable'}.`;
         }
       }
-      setStuFeedbackTone('ok');
-      setStuFeedback(`Enrolled ${rec.name} (${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''}${billingNote} · Default Password: password (must change on first login)`);
+      setStuFeedbackTone(billingFailed ? 'err' : 'ok');
+      setStuFeedback(`Enrolled ${rec.name} (${enrollAdmissionType === 'old' ? 'Old Student' : 'New Student'} · ${resolvedStream === 'coaching' ? 'Coaching' : 'School'}) · Login ID: ${rec.loginId} · Roll #${rec.rollNo}${rec.cardUid ? ` · NFC UID: ${rec.cardUid}` : ''}${billingNote} · Default Password: password (must change on first login)`);
       setStuName('');
       setStuLoginOverride('');
       setStuRollNo('');
@@ -578,6 +751,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
       setStuPhotoR2Key('');
       setStuGuardian('');
       setStuPhone('');
+      setStuExtraPhones([]);
+      setStuNewPhoneInput('');
+      setStuPhoneErr(null);
+      setStuGuardianEmail('');
+      setStuEmailErr(null);
+      setEnrollAdmissionType('new');
+      setEnrollOpeningBalanceRupees('0');
       setEnrollInitialNote('');
       setNfcStatusMsg(null);
     } catch (err) {
@@ -1138,10 +1318,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
                     />
                     <input
-                      aria-label="Guardian Mobile Number"
+                      aria-label="Primary Guardian Mobile Number"
                       value={stuPhone}
-                      onChange={(e) => setStuPhone(e.target.value)}
-                      placeholder="Mobile"
+                      onChange={(e) => {
+                        setStuPhone(e.target.value);
+                        if (stuPhoneErr) setStuPhoneErr(null);
+                      }}
+                      placeholder="Primary Mobile"
                       className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
                     />
                     <select
@@ -1241,8 +1424,102 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   {nfcStatusMsg && <p role="status" aria-live="polite" className="text-[11px] text-[#0F2942]">{nfcStatusMsg}</p>}
                 </div>
 
-                {/* Optional Enrollment Billing Strip */}
-                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                {/* Multiple Contact Numbers & Guardian Email */}
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#0F2942]">
+                      Guardian Contacts &amp; Email (Multiple Numbers Supported)
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Primary mobile mirrors to guardian phone for SMS/reminders
+                    </span>
+                  </div>
+                  {(stuPhone.trim() || stuExtraPhones.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {stuPhone.trim() && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#0F2942]/20 bg-white px-2.5 py-0.5 font-mono text-[11px] text-[#0F2942]">
+                          <span className="rounded bg-[#0F2942] px-1 py-0.5 font-sans text-[9px] font-semibold text-white">
+                            Primary
+                          </span>
+                          {stuPhone.trim()}
+                        </span>
+                      )}
+                      {stuExtraPhones.map((ph) => (
+                        <span
+                          key={ph}
+                          className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        >
+                          {ph}
+                          <button
+                            type="button"
+                            aria-label={`Remove phone ${ph}`}
+                            onClick={() => setStuExtraPhones((prev) => prev.filter((p) => p !== ph))}
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="tel"
+                          aria-label="Additional Guardian Contact Number"
+                          value={stuNewPhoneInput}
+                          onChange={(e) => {
+                            setStuNewPhoneInput(e.target.value);
+                            if (stuPhoneErr) setStuPhoneErr(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddStuExtraPhone();
+                            }
+                          }}
+                          placeholder="+91 98765 43210 (alternate)"
+                          className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddStuExtraPhone}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                          Add Phone
+                        </button>
+                      </div>
+                      {stuPhoneErr && (
+                        <p role="alert" className="text-[10px] font-medium text-rose-700">
+                          {stuPhoneErr}
+                        </p>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <input
+                        type="email"
+                        aria-label="Guardian Email (optional)"
+                        value={stuGuardianEmail}
+                        onChange={(e) => {
+                          setStuGuardianEmail(e.target.value);
+                          if (stuEmailErr) setStuEmailErr(null);
+                        }}
+                        placeholder="Guardian Email (optional, for fee reminders)"
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                      />
+                      {stuEmailErr && (
+                        <p role="alert" className="text-[10px] font-medium text-rose-700">
+                          {stuEmailErr}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Joining & Fee Details Strip (New / Old Student + Monthly & Lump-Sum Opening Balance) */}
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-[#0F2942] cursor-pointer">
                       <input
@@ -1250,55 +1527,114 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         checked={enrollFeeEnabled}
                         onChange={(e) => setEnrollFeeEnabled(e.target.checked)}
                       />
-                      Enrollment Billing (optional)
+                      Joining &amp; Fee Details (optional)
                     </label>
                     {enrollFeeEnabled && enrollStartPeriodPreview && (
                       <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800">
-                        Start month: {enrollStartPeriodPreview} (Full month)
+                        Pending from: {enrollStartPeriodPreview}{' '}
+                        {enrollAdmissionType === 'new' ? '(Full joining month)' : '(Custom)'}
                       </span>
                     )}
                   </div>
                   {enrollFeeEnabled && (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div>
-                        <label htmlFor="enroll-billing-date" className="block text-[10px] font-medium text-slate-600">
-                          Enrollment Date
-                        </label>
-                        <input
-                          id="enroll-billing-date"
-                          type="date"
-                          value={enrollDate}
-                          onChange={(e) => setEnrollDate(e.target.value)}
-                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                        />
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-medium text-slate-600">Admission Type:</span>
+                        <div
+                          role="group"
+                          aria-label="Admission Type"
+                          className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setEnrollAdmissionType('new')}
+                            aria-pressed={enrollAdmissionType === 'new'}
+                            className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                              enrollAdmissionType === 'new'
+                                ? 'bg-[#0F2942] text-white'
+                                : 'text-slate-600 hover:text-[#0F2942]'
+                            }`}
+                          >
+                            New Student
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEnrollAdmissionType('old')}
+                            aria-pressed={enrollAdmissionType === 'old'}
+                            className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                              enrollAdmissionType === 'old'
+                                ? 'bg-[#0F2942] text-white'
+                                : 'text-slate-600 hover:text-[#0F2942]'
+                            }`}
+                          >
+                            Old Student
+                          </button>
+                        </div>
                       </div>
-                      <div>
-                        <label htmlFor="enroll-monthly-fee" className="block text-[10px] font-medium text-slate-600">
-                          Monthly Fee (₹)
-                        </label>
-                        <input
-                          id="enroll-monthly-fee"
-                          type="number"
-                          min={0}
-                          step="1"
-                          value={enrollMonthlyFeeRupees}
-                          onChange={(e) => setEnrollMonthlyFeeRupees(e.target.value)}
-                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
-                        />
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label htmlFor="enroll-billing-date" className="block text-[10px] font-medium text-slate-600">
+                            Joining Date
+                          </label>
+                          <input
+                            id="enroll-billing-date"
+                            type="date"
+                            value={enrollDate}
+                            onChange={(e) => setEnrollDate(e.target.value)}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="enroll-pending-month" className="block text-[10px] font-medium text-slate-600">
+                            Pending From Month
+                          </label>
+                          <input
+                            id="enroll-pending-month"
+                            type="month"
+                            value={enrollPendingFromMonth}
+                            disabled={enrollAdmissionType === 'new'}
+                            onChange={(e) => setEnrollPendingFromMonth(e.target.value)}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="enroll-monthly-fee" className="block text-[10px] font-medium text-slate-600">
+                            Monthly Fee (₹)
+                          </label>
+                          <input
+                            id="enroll-monthly-fee"
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={enrollMonthlyFeeRupees}
+                            onChange={(e) => setEnrollMonthlyFeeRupees(e.target.value)}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="enroll-opening-balance" className="block text-[10px] font-medium text-slate-600">
+                            Lump-Sum / Opening Dues (₹)
+                          </label>
+                          <input
+                            id="enroll-opening-balance"
+                            type="number"
+                            min={0}
+                            step="1"
+                            value={enrollOpeningBalanceRupees}
+                            onChange={(e) => setEnrollOpeningBalanceRupees(e.target.value)}
+                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label htmlFor="enroll-payment-note" className="block text-[10px] font-medium text-slate-600">
-                          Initial Payment Note (optional)
-                        </label>
-                        <input
-                          id="enroll-payment-note"
-                          type="text"
-                          value={enrollInitialNote}
-                          onChange={(e) => setEnrollInitialNote(e.target.value)}
-                          placeholder="e.g. Admission fee paid"
-                          className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
-                        />
-                      </div>
+                      <input
+                        id="enroll-payment-note"
+                        aria-label="Initial Payment Note (optional)"
+                        type="text"
+                        value={enrollInitialNote}
+                        onChange={(e) => setEnrollInitialNote(e.target.value)}
+                        placeholder="Optional initial fee note (e.g. Admission fee paid, previous session balance carried forward)"
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                      />
                     </div>
                   )}
                 </div>
@@ -1484,7 +1820,23 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   type="button"
                                   onClick={() => {
                                     setEditStudentErr(null);
-                                    setEditingStudent(structuredClone(s));
+                                    setEditPhoneErr(null);
+                                    setEditNewPhoneInput('');
+                                    const cloned = structuredClone(s);
+                                    const normalizedPhones = dedupeGuardianPhones([
+                                      ...(cloned.guardianPhones || []),
+                                      ...(cloned.guardianPhone ? [cloned.guardianPhone] : []),
+                                    ]);
+                                    setEditingStudent({
+                                      ...cloned,
+                                      admissionType: cloned.admissionType || 'new',
+                                      joiningDate: cloned.joiningDate || todayLocalIso(),
+                                      pendingFromMonth:
+                                        cloned.pendingFromMonth ||
+                                        monthFromIsoDate(cloned.joiningDate || todayLocalIso()),
+                                      guardianPhones: normalizedPhones,
+                                      guardianPhone: normalizedPhones[0] || cloned.guardianPhone,
+                                    });
                                   }}
                                   aria-label={`Edit ${s.name}`}
                                   className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
@@ -2053,6 +2405,187 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Joining & Fee Details + Multiple Contacts inside Edit modal */}
+            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-[#0F2942]">Joining &amp; Fee Details</p>
+                <div
+                  role="group"
+                  aria-label="Edit Admission Type"
+                  className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingStudent({
+                        ...editingStudent,
+                        admissionType: 'new',
+                        pendingFromMonth: monthFromIsoDate(editingStudent.joiningDate || todayLocalIso()),
+                      })
+                    }
+                    aria-pressed={(editingStudent.admissionType || 'new') === 'new'}
+                    className={`rounded px-2.5 py-0.5 font-medium cursor-pointer ${
+                      (editingStudent.admissionType || 'new') === 'new'
+                        ? 'bg-[#0F2942] text-white'
+                        : 'text-slate-600 hover:text-[#0F2942]'
+                    }`}
+                  >
+                    New Student
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingStudent({ ...editingStudent, admissionType: 'old' })}
+                    aria-pressed={editingStudent.admissionType === 'old'}
+                    className={`rounded px-2.5 py-0.5 font-medium cursor-pointer ${
+                      editingStudent.admissionType === 'old'
+                        ? 'bg-[#0F2942] text-white'
+                        : 'text-slate-600 hover:text-[#0F2942]'
+                    }`}
+                  >
+                    Old Student
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="edit-stu-joining" className="block font-medium text-slate-600">Joining Date</label>
+                  <input
+                    id="edit-stu-joining"
+                    type="date"
+                    value={editingStudent.joiningDate || ''}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setEditingStudent({
+                        ...editingStudent,
+                        joiningDate: nextDate,
+                        pendingFromMonth:
+                          (editingStudent.admissionType || 'new') === 'new' && nextDate
+                            ? monthFromIsoDate(nextDate)
+                            : editingStudent.pendingFromMonth,
+                      });
+                    }}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-stu-pending-month" className="block font-medium text-slate-600">Pending From Month</label>
+                  <input
+                    id="edit-stu-pending-month"
+                    type="month"
+                    value={editingStudent.pendingFromMonth || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, pendingFromMonth: e.target.value })
+                    }
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-stu-opening-balance" className="block font-medium text-slate-600">
+                    Opening / Lump-Sum Dues (₹)
+                  </label>
+                  <input
+                    id="edit-stu-opening-balance"
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={Math.round((editingStudent.openingBalancePaise || 0) / 100)}
+                    onChange={(e) => {
+                      const val = Math.max(0, Number(e.target.value) || 0);
+                      setEditingStudent({
+                        ...editingStudent,
+                        openingBalancePaise: rupeesToPaise(val),
+                      });
+                    }}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2 border-t border-slate-200 pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700">Guardian Contact Numbers</span>
+                  <span className="text-[10px] text-slate-500">First number is primary</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {dedupeGuardianPhones([
+                    ...(editingStudent.guardianPhones || []),
+                    ...(editingStudent.guardianPhone ? [editingStudent.guardianPhone] : []),
+                  ]).map((ph, idx, arr) => (
+                    <span
+                      key={ph}
+                      className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700"
+                    >
+                      {idx === 0 && (
+                        <span className="rounded bg-[#0F2942] px-1 py-0.5 font-sans text-[9px] font-semibold text-white">
+                          Primary
+                        </span>
+                      )}
+                      {ph}
+                      {arr.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove phone ${ph}`}
+                          onClick={() => {
+                            const nextPhones = arr.filter((item) => item !== ph);
+                            setEditingStudent({
+                              ...editingStudent,
+                              guardianPhones: nextPhones,
+                              guardianPhone: nextPhones[0] || '',
+                            });
+                          }}
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="tel"
+                        aria-label="Add guardian phone number"
+                        value={editNewPhoneInput}
+                        onChange={(e) => {
+                          setEditNewPhoneInput(e.target.value);
+                          if (editPhoneErr) setEditPhoneErr(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddEditPhone();
+                          }
+                        }}
+                        placeholder="Add phone number..."
+                        className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddEditPhone}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" /> Add
+                      </button>
+                    </div>
+                    {editPhoneErr && (
+                      <p role="alert" className="text-[10px] font-medium text-rose-700">{editPhoneErr}</p>
+                    )}
+                  </div>
+                  <input
+                    type="email"
+                    aria-label="Edit guardian email"
+                    value={editingStudent.guardianEmail || ''}
+                    onChange={(e) =>
+                      setEditingStudent({ ...editingStudent, guardianEmail: e.target.value })
+                    }
+                    placeholder="Guardian Email (optional)"
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="text-xs">
               <label htmlFor="edit-stu-remarks" className="block font-medium text-slate-600">Teacher Remarks</label>
               <textarea
@@ -2241,12 +2774,31 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     setEditStudentErr(`Student ID "${trimmedLogin}" is already assigned to ${dupLogin.name}.`);
                     return;
                   }
+                  if (editingStudent.guardianEmail?.trim() && !isValidGuardianEmail(editingStudent.guardianEmail)) {
+                    setEditStudentErr('Guardian email address is invalid.');
+                    return;
+                  }
+                  const normalizedPhones = dedupeGuardianPhones([
+                    ...(editingStudent.guardianPhone?.trim() ? [editingStudent.guardianPhone.trim()] : []),
+                    ...(editingStudent.guardianPhones || []),
+                  ]);
+                  if (normalizedPhones.some((p) => !isValidGuardianPhone(p))) {
+                    setEditStudentErr('One or more guardian phone numbers are invalid (use 7–15 digits).');
+                    return;
+                  }
                   setEditStudentErr(null);
                   const normalizedEdit: StudentRecord = {
                     ...editingStudent,
                     loginId: trimmedLogin,
                     rollNo: editingStudent.rollNo.trim(),
                     enrollmentType: normalizeEnrollmentType(editingStudent.enrollmentType),
+                    admissionType: editingStudent.admissionType || 'new',
+                    joiningDate: editingStudent.joiningDate?.trim() || undefined,
+                    pendingFromMonth: editingStudent.pendingFromMonth?.trim() || undefined,
+                    openingBalancePaise: Math.max(0, Math.round(editingStudent.openingBalancePaise || 0)),
+                    guardianPhone: normalizedPhones[0] || editingStudent.guardianPhone,
+                    guardianPhones: normalizedPhones,
+                    guardianEmail: editingStudent.guardianEmail?.trim() || undefined,
                     dateOfBirth: editingStudent.dateOfBirth?.trim() || undefined,
                     address: editingStudent.address?.trim() || undefined,
                     photoUrl:

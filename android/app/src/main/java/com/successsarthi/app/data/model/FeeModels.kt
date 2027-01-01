@@ -133,6 +133,10 @@ data class StudentFeeEnrollmentDto(
     val monthlyFeePaise: Long = 0L,
     val status: String = "active",
     val initialPaymentStatus: String = "unpaid",
+    val admissionType: String = "new",
+    val joiningDate: String? = null,
+    val pendingFromMonth: String? = null,
+    val openingBalancePaise: Long = 0L,
     val updatedAt: String? = null,
 )
 
@@ -277,10 +281,15 @@ data class StudentFinancialSummaryDto(
     val outstandingPaise: Long = 0L,
     val pendingVerificationPaise: Long = 0L,
     val advanceBalancePaise: Long = 0L,
+    val monthlyFeePaise: Long = 0L,
+    val openingBalancePaise: Long = 0L,
+    val monthlyDuePaise: Long = 0L,
+    val lumpSumDuePaise: Long = 0L,
 )
 
 @Serializable
 data class StudentFeeOverviewResponse(
+    val enrollment: StudentFeeEnrollmentDto? = null,
     val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
     val invoices: List<FeeInvoiceDto> = emptyList(),
     val submissions: List<FeePaymentSubmissionDto> = emptyList(),
@@ -288,6 +297,11 @@ data class StudentFeeOverviewResponse(
     val receipts: List<FeeReceiptDto> = emptyList(),
     val offers: List<FeeOfferDto> = emptyList(),
     val settings: BillingSettingsDto = BillingSettingsDto(),
+    val admissionType: String? = null,
+    val joiningDate: String? = null,
+    val pendingFromMonth: String? = null,
+    val monthlyFeePaise: Long? = null,
+    val openingBalancePaise: Long? = null,
 )
 
 @Serializable
@@ -335,6 +349,10 @@ data class AdminEnrollFeeRequest(
     val enrollmentDate: String,
     val monthlyFeePaise: Long,
     val initialPaymentStatus: String? = null,
+    val admissionType: String = "new",
+    val joiningDate: String? = null,
+    val pendingFromMonth: String? = null,
+    val openingBalancePaise: Long = 0L,
 )
 
 @Serializable
@@ -363,6 +381,38 @@ data class SendFeeReminderRequest(
     val studentId: String,
     val billingPeriods: List<String>,
     val message: String? = null,
+    val customMessage: String? = null,
+    val selectedPhones: List<String>? = null,
+    val selectedEmail: String? = null,
+    val channels: List<String>? = null,
+)
+
+@Serializable
+data class FeeReminderResponse(
+    val ok: Boolean = true,
+    val studentId: String = "",
+    val outstandingPaise: Long = 0L,
+    val periods: List<String> = emptyList(),
+    val emailQueued: Boolean = false,
+    val smsStatus: String? = null,
+    val smsReason: String? = null,
+    val emailStatus: String? = null,
+    val portalNotified: Boolean = false,
+    val warnings: List<String> = emptyList(),
+    val message: String? = null,
+    val channels: JsonElement? = null,
+)
+
+@Serializable
+data class StudentFeeUpdateRequest(
+    val schoolId: String,
+    val admissionType: String? = null,
+    val joiningDate: String? = null,
+    val pendingFromMonth: String? = null,
+    val monthlyFeePaise: Long? = null,
+    val openingBalancePaise: Long? = null,
+    val guardianPhones: List<String>? = null,
+    val guardianEmail: String? = null,
 )
 
 @Serializable

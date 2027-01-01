@@ -14,16 +14,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocalOffer
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -52,10 +58,14 @@ import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionDto
+import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.areSectionsEnabled
 import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.data.model.formatPaiseInr
 import com.successsarthi.app.data.model.formatPeriodLabel
+import com.successsarthi.app.data.model.isValidEmailAddress
+import com.successsarthi.app.data.model.isValidGuardianPhone
+import com.successsarthi.app.data.model.normalizeGuardianPhones
 import com.successsarthi.app.data.model.rupeesTextToPaise
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
@@ -87,7 +97,8 @@ fun AdminStudentFeeOverviewTab(
     var selectedStudentId by remember(snapshot.students) {
         mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty())
     }
-    var reminderMessage by remember { mutableStateOf("") }
+    var showReminderDialog by remember { mutableStateOf(false) }
+    var lastReminderResponse by remember(selectedStudentId) { mutableStateOf<FeeReminderResponse?>(null) }
 
     LaunchedEffect(selectedStudentId) {
         if (selectedStudentId.isNotBlank()) {
@@ -96,9 +107,35 @@ fun AdminStudentFeeOverviewTab(
     }
 
     val overview = state.adminStudentFeeOverview
+    val selectedStudentRecord = remember(snapshot.students, overview?.student, selectedStudentId) {
+        overview?.student ?: snapshot.students.firstOrNull { it.id == selectedStudentId }
+    }
+    val enrollment = overview?.enrollment
     val summary = overview?.summary
     val invoices = overview?.invoices.orEmpty()
     val unpaidPeriods = invoices.filter { it.status == "unpaid" || it.status == "partial" }.map { it.billingPeriod }
+    val allGuardianPhones = remember(selectedStudentRecord) {
+        if (selectedStudentRecord == null) emptyList()
+        else normalizeGuardianPhones(selectedStudentRecord.guardianPhone, selectedStudentRecord.guardianPhones)
+    }
+    val admissionTypeLabel = if ((enrollment?.admissionType ?: selectedStudentRecord?.admissionType).equals("old", ignoreCase = true)) {
+        "Old Student"
+    } else {
+        "New Student"
+    }
+    val joiningDateDisplay = enrollment?.joiningDate?.takeIf { it.isNotBlank() }
+        ?: selectedStudentRecord?.joiningDate?.takeIf { it.isNotBlank() }
+        ?: enrollment?.enrollmentDate?.takeIf { it.isNotBlank() }
+    val pendingFromDisplay = enrollment?.pendingFromMonth?.takeIf { it.isNotBlank() }
+        ?: selectedStudentRecord?.pendingFromMonth?.takeIf { it.isNotBlank() }
+        ?: enrollment?.startPeriod?.takeIf { it.isNotBlank() }
+    val monthlyFeePaise = enrollment?.monthlyFeePaise?.takeIf { it > 0L }
+        ?: summary?.monthlyFeePaise?.takeIf { it > 0L }
+        ?: 0L
+    val openingBalancePaise = enrollment?.openingBalancePaise?.takeIf { it > 0L }
+        ?: selectedStudentRecord?.openingBalancePaise?.takeIf { it > 0L }
+        ?: summary?.openingBalancePaise?.takeIf { it > 0L }
+        ?: 0L
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!state.adminFeeError.isNullOrBlank()) {
@@ -121,6 +158,54 @@ fun AdminStudentFeeOverviewTab(
                         options = studentOptions,
                         onSelect = { selectedStudentId = it },
                     )
+                }
+                if (selectedStudentRecord != null) {
+                    Surface(
+                        color = SarthiColors.SurfaceSubtle,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Admission & Guardian Contacts", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                                StatusPill(
+                                    admissionTypeLabel,
+                                    if (admissionTypeLabel == "Old Student") SarthiColors.WarningBg else SarthiColors.InfoBg,
+                                    if (admissionTypeLabel == "Old Student") SarthiColors.WarningText else SarthiColors.InfoText,
+                                )
+                            }
+                            if (!joiningDateDisplay.isNullOrBlank()) {
+                                Text("Joining Date: $joiningDateDisplay", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                            }
+                            if (!pendingFromDisplay.isNullOrBlank()) {
+                                Text("Pending From: ${formatPeriodLabel(pendingFromDisplay)}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                            }
+                            if (monthlyFeePaise > 0L || openingBalancePaise > 0L) {
+                                Text(
+                                    buildList {
+                                        if (monthlyFeePaise > 0L) add("Monthly ${formatPaiseInr(monthlyFeePaise)}")
+                                        if (openingBalancePaise > 0L) add("Lump-Sum / Opening ${formatPaiseInr(openingBalancePaise)}")
+                                    }.joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont),
+                                    color = SarthiColors.Navy,
+                                )
+                            }
+                            if (allGuardianPhones.isNotEmpty()) {
+                                Text("Phones: ${allGuardianPhones.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                            }
+                            if (!selectedStudentRecord.guardianEmail.isNullOrBlank()) {
+                                Text("Email: ${selectedStudentRecord.guardianEmail}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkMuted)
+                            }
+                        }
+                    }
                 }
                 if (state.adminFeeLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -155,27 +240,39 @@ fun AdminStudentFeeOverviewTab(
                         )
                     }
                 }
-                if (unpaidPeriods.isNotEmpty()) {
-                    OutlinedTextField(
-                        value = reminderMessage,
-                        onValueChange = { reminderMessage = it },
-                        label = { Text("Reminder message (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                lastReminderResponse?.let { resp ->
+                    val smsLabel = when (resp.smsStatus) {
+                        "sent", "queued" -> "SMS: ${resp.smsStatus}"
+                        "skipped_unconfigured", null, "" -> "SMS: skipped_unconfigured"
+                        else -> "SMS: ${resp.smsStatus}"
+                    }
+                    val emailLabel = if (resp.emailQueued || resp.emailStatus == "sent" || resp.emailStatus == "queued") {
+                        "Email: queued"
+                    } else {
+                        "Email: ${resp.emailStatus ?: "skipped"}"
+                    }
+                    InlineNoticeBanner(
+                        message = resp.message?.takeIf { it.isNotBlank() }
+                            ?: "Reminder processed · Portal notified · $emailLabel · $smsLabel",
+                        isSuccess = resp.ok && resp.smsStatus != "failed",
                     )
+                }
+                if (unpaidPeriods.isNotEmpty() || openingBalancePaise > 0L) {
                     Button(
-                        onClick = {
-                            vm?.sendFeeReminder(
-                                studentId = selectedStudentId,
-                                billingPeriods = unpaidPeriods,
-                                message = reminderMessage,
-                            ) { ok -> if (ok) reminderMessage = "" }
-                        },
+                        onClick = { showReminderDialog = true },
                         enabled = !state.isBusy("fee_remind"),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Send Fee Reminder (${unpaidPeriods.size} unpaid mo)")
+                        Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (unpaidPeriods.isNotEmpty()) {
+                                "Send Custom Reminder (${unpaidPeriods.size} unpaid mo)"
+                            } else {
+                                "Send Custom Reminder"
+                            }
+                        )
                     }
                 }
             }
@@ -220,7 +317,212 @@ fun AdminStudentFeeOverviewTab(
                 }
             }
         }
+        if (showReminderDialog && selectedStudentRecord != null) {
+            CustomFeeReminderDialog(
+                studentName = selectedStudentRecord.name,
+                initialPhones = allGuardianPhones,
+                initialEmail = selectedStudentRecord.guardianEmail.orEmpty(),
+                outstandingPaise = summary?.outstandingPaise ?: openingBalancePaise,
+                unpaidPeriods = unpaidPeriods,
+                isSending = state.isBusy("fee_remind"),
+                onDismiss = { showReminderDialog = false },
+                onSend = { message, selectedPhones, selectedEmail, channels ->
+                    vm?.sendFeeReminder(
+                        studentId = selectedStudentId,
+                        billingPeriods = unpaidPeriods,
+                        message = message,
+                        selectedPhones = selectedPhones,
+                        selectedEmail = selectedEmail,
+                        channels = channels,
+                        onResponse = { resp ->
+                            if (resp != null) {
+                                lastReminderResponse = resp
+                                showReminderDialog = false
+                            }
+                        },
+                    )
+                },
+            )
+        }
     }
+}
+
+@Composable
+private fun CustomFeeReminderDialog(
+    studentName: String,
+    initialPhones: List<String>,
+    initialEmail: String,
+    outstandingPaise: Long,
+    unpaidPeriods: List<String>,
+    isSending: Boolean,
+    onDismiss: () -> Unit,
+    onSend: (message: String, selectedPhones: List<String>, selectedEmail: String?, channels: List<String>) -> Unit,
+) {
+    var availablePhones by remember(initialPhones) { mutableStateOf(initialPhones) }
+    var selectedPhones by remember(initialPhones) { mutableStateOf(initialPhones.toSet()) }
+    var extraPhoneInput by remember { mutableStateOf("") }
+    var extraPhoneError by remember { mutableStateOf<String?>(null) }
+
+    var sendPortal by remember { mutableStateOf(true) }
+    var sendSms by remember { mutableStateOf(initialPhones.isNotEmpty()) }
+    var sendEmail by remember { mutableStateOf(initialEmail.isNotBlank()) }
+    var emailInput by remember(initialEmail) { mutableStateOf(initialEmail) }
+
+    val periodsSummary = remember(unpaidPeriods) {
+        if (unpaidPeriods.isEmpty()) "pending balance"
+        else unpaidPeriods.joinToString(", ") { formatPeriodLabel(it) }
+    }
+    var message by remember(studentName, outstandingPaise, periodsSummary) {
+        mutableStateOf(
+            "Fee reminder for $studentName: ${formatPaiseInr(outstandingPaise)} pending for $periodsSummary. Please pay via the Student Portal or contact the school office."
+        )
+    }
+
+    val emailInvalid = sendEmail && (emailInput.isBlank() || !isValidEmailAddress(emailInput))
+    val channels = remember(sendPortal, sendSms, sendEmail) {
+        buildList {
+            if (sendPortal) add("portal")
+            if (sendSms) add("sms")
+            if (sendEmail) add("email")
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSending) onDismiss() },
+        title = { Text("Send Custom Fee Reminder", color = SarthiColors.Navy) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Channels",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = SarthiColors.Navy,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = sendPortal, onCheckedChange = { sendPortal = it })
+                    Text("Portal Notification (in-app / push)", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = sendSms, onCheckedChange = { sendSms = it })
+                    Text("SMS Reminder", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
+                }
+                if (sendSms) {
+                    InlineNoticeBanner(
+                        message = "SMS provider status: reported honestly by server (shows skipped_unconfigured if SMS credentials are not configured yet).",
+                    )
+                    availablePhones.forEach { ph ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = ph in selectedPhones,
+                                onCheckedChange = { checked ->
+                                    selectedPhones = if (checked) selectedPhones + ph else selectedPhones - ph
+                                },
+                            )
+                            Text(ph, style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFont), color = SarthiColors.Ink)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = extraPhoneInput,
+                            onValueChange = {
+                                extraPhoneInput = it
+                                extraPhoneError = null
+                            },
+                            label = { Text("Add extra phone") },
+                            singleLine = true,
+                            isError = extraPhoneError != null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val cleaned = extraPhoneInput.trim()
+                                if (!isValidGuardianPhone(cleaned)) {
+                                    extraPhoneError = "Enter 7–15 digits"
+                                } else {
+                                    val merged = normalizeGuardianPhones(
+                                        availablePhones.firstOrNull().orEmpty(),
+                                        availablePhones.drop(1) + cleaned,
+                                    )
+                                    availablePhones = merged
+                                    selectedPhones = selectedPhones + cleaned
+                                    extraPhoneInput = ""
+                                    extraPhoneError = null
+                                }
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text("Add")
+                        }
+                    }
+                    if (!extraPhoneError.isNullOrBlank()) {
+                        Text(extraPhoneError!!, style = MaterialTheme.typography.labelSmall, color = SarthiColors.DangerText)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = sendEmail, onCheckedChange = { sendEmail = it })
+                    Text("Email Reminder", style = MaterialTheme.typography.bodySmall, color = SarthiColors.Ink)
+                }
+                if (sendEmail) {
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it.trim() },
+                        label = { Text("Guardian Email") },
+                        singleLine = true,
+                        isError = emailInvalid,
+                        supportingText = if (emailInvalid) {
+                            { Text("Enter a valid email address.", color = SarthiColors.DangerText) }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text("Reminder Message") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSend(
+                        message.trim(),
+                        if (sendSms) selectedPhones.toList() else emptyList(),
+                        if (sendEmail) emailInput.trim().ifBlank { null } else null,
+                        channels,
+                    )
+                },
+                enabled = !isSending && channels.isNotEmpty() && !emailInvalid && message.isNotBlank() &&
+                    (!sendSms || selectedPhones.isNotEmpty() || sendPortal || sendEmail),
+                colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
+            ) {
+                if (isSending) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sending...")
+                } else {
+                    Text("Send Reminder")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSending) {
+                Text("Cancel", color = SarthiColors.Navy)
+            }
+        },
+    )
 }
 
 @Composable

@@ -95,6 +95,19 @@ export function periodFromDate(isoDate: string): string {
 }
 
 /**
+ * Steps a `YYYY-MM` billing period backward by one calendar month.
+ */
+export function previousPeriod(period: string): string {
+  const valid = assertValidPeriod(period);
+  const year = Number(valid.slice(0, 4));
+  const month = Number(valid.slice(5, 7));
+  if (month === 1) {
+    return `${year - 1}-12`;
+  }
+  return `${year}-${String(month - 1).padStart(2, '0')}`;
+}
+
+/**
  * Advances a `YYYY-MM` billing period by one calendar month.
  */
 export function nextPeriod(period: string): string {
@@ -553,4 +566,218 @@ export function planMonthlyBillingCatchup(input: {
   }
 
   return planned;
+}
+
+// =============================================================================
+// Sections 6–9 Pure Helpers (zero Node deps)
+// =============================================================================
+
+export const SMS_UNCONFIGURED_ERROR =
+  'SMS gateway provider is not configured (MSG91/Twilio/Fast2SMS/AWS SNS).';
+
+const PHONE_ALLOWED_CHARS_RE = /^\+?[\d\s\-()]+$/;
+
+function phoneDedupeKey(cleaned: string): string {
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
+/**
+ * Validates a guardian/contact phone number (10–15 digits, optional leading +,
+ * spaces/hyphens/parentheses allowed; no letters or arbitrary symbols).
+ */
+export function isValidPhoneNumber(phone: string): boolean {
+  if (typeof phone !== 'string') return false;
+  const trimmed = phone.trim();
+  if (!trimmed || !PHONE_ALLOWED_CHARS_RE.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 10 && digits.length <= 15;
+}
+
+/**
+ * Filters valid phone numbers, normalizes formatting (preserves leading +),
+ * and deduplicates Indian (+91 / leading 0) and exact duplicates while keeping order.
+ */
+export function normalizeAndDedupePhones(phones: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of phones || []) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!isValidPhoneNumber(trimmed)) continue;
+    const hasPlus = trimmed.startsWith('+');
+    const digits = trimmed.replace(/\D/g, '');
+    const normalized = hasPlus ? `+${digits}` : digits;
+    const key = phoneDedupeKey(normalized);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+  }
+  return result;
+}
+
+export interface NormalizedAcademicTable {
+  tableColumns: string[];
+  tableRows: string[][];
+}
+
+/**
+ * Normalizes spreadsheet-style timetable / exam timetable data.
+ * Drops columns that are completely blank (header and every row cell),
+ * pads short rows to header length, truncates overflow cells, and drops blank rows.
+ */
+export function normalizeAcademicTable(
+  columns?: string[],
+  rows?: string[][]
+): NormalizedAcademicTable {
+  const rawCols = Array.isArray(columns) ? columns.map((c) => String(c ?? '').trim()) : [];
+  const rawRows = Array.isArray(rows)
+    ? rows.map((r) => (Array.isArray(r) ? r.map((cell) => String(cell ?? '').trim()) : []))
+    : [];
+
+  const maxRowLen = rawRows.reduce((max, r) => Math.max(max, r.length), 0);
+  const colCount = Math.max(rawCols.length, maxRowLen);
+  if (colCount === 0) {
+    return { tableColumns: [], tableRows: [] };
+  }
+
+  const keepIndices: number[] = [];
+  for (let i = 0; i < colCount; i += 1) {
+    const header = rawCols[i] ?? '';
+    const hasAnyCell = rawRows.some((r) => Boolean(r[i]));
+    if (header || hasAnyCell) {
+      keepIndices.push(i);
+    }
+  }
+
+  if (keepIndices.length === 0) {
+    return { tableColumns: [], tableRows: [] };
+  }
+
+  const tableColumns = keepIndices.map((idx) => rawCols[idx] ?? `Column ${idx + 1}`);
+  const tableRows: string[][] = [];
+  for (const r of rawRows) {
+    const normalizedRow = keepIndices.map((idx) => r[idx] ?? '');
+    if (normalizedRow.some((cell) => cell.length > 0)) {
+      tableRows.push(normalizedRow);
+    }
+  }
+
+  return { tableColumns, tableRows };
+}
+
+/**
+ * Returns the default homework due date (`+1 day` after `fromIso` or IST today)
+ * formatted as `YYYY-MM-DD`. Handles month/leap-year/year rollovers cleanly.
+ */
+export function defaultHomeworkDueDate(fromIso?: string): string {
+  let baseDateOnly: string;
+  if (fromIso && fromIso.trim()) {
+    baseDateOnly = extractDateOnly(fromIso);
+  } else {
+    const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+    const y = ist.getUTCFullYear();
+    const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(ist.getUTCDate()).padStart(2, '0');
+    baseDateOnly = `${y}-${m}-${d}`;
+  }
+
+  const year = Number(baseDateOnly.slice(0, 4));
+  const month = Number(baseDateOnly.slice(5, 7));
+  const day = Number(baseDateOnly.slice(8, 10));
+  const next = new Date(Date.UTC(year, month - 1, day + 1));
+  const ny = next.getUTCFullYear();
+  const nm = String(next.getUTCMonth() + 1).padStart(2, '0');
+  const nd = String(next.getUTCDate()).padStart(2, '0');
+  return `${ny}-${nm}-${nd}`;
+}
+
+/**
+ * Returns true if a homework item has a valid YYYY-MM-DD dueDate strictly before todayIso.
+ * Past-due homework is NEVER auto-hidden or auto-deleted — this only flags it for display.
+ */
+export function isHomeworkPastDue(
+  item: { kind?: string; dueDate?: string },
+  todayIso?: string
+): boolean {
+  if (item.kind !== 'homework' || !item.dueDate) return false;
+  let dueDateOnly: string;
+  let todayDateOnly: string;
+  try {
+    dueDateOnly = extractDateOnly(item.dueDate);
+    if (todayIso && todayIso.trim()) {
+      todayDateOnly = extractDateOnly(todayIso);
+    } else {
+      const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+      todayDateOnly = `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}-${String(ist.getUTCDate()).padStart(2, '0')}`;
+    }
+  } catch {
+    return false;
+  }
+  return dueDateOnly < todayDateOnly;
+}
+
+/**
+ * Computes net opening balance and lump-sum adjustment total in signed integer paise
+ * from immutable `fee_ledger_entries` rows (`entryType === 'adjustment'`).
+ * Debit increases balance owed (+); credit decreases balance owed (-).
+ */
+export function computeOpeningAndAdjustmentBalancePaise(
+  ledgerEntries: Pick<FeeLedgerEntry, 'entryType' | 'direction' | 'amountPaise'>[]
+): number {
+  let netPaise = 0;
+  for (const entry of ledgerEntries || []) {
+    if (entry.entryType !== 'adjustment') continue;
+    const amount = Math.max(0, Math.trunc(entry.amountPaise || 0));
+    netPaise += entry.direction === 'credit' ? -amount : amount;
+  }
+  return netPaise;
+}
+
+export interface SkippedSmsOutboxRecord {
+  channel: 'sms';
+  event_type: string;
+  recipient: string;
+  subject: string;
+  status: 'skipped_unconfigured';
+  attempts: number;
+  last_error: string;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Builds an honest `notification_outbox` record for SMS reminders when no SMS gateway
+ * provider (MSG91/Twilio/Fast2SMS/AWS SNS) is configured. Never fakes `'sent'`.
+ */
+export function buildSkippedSmsOutboxRecord(input: {
+  recipient: string;
+  studentId: string;
+  studentName: string;
+  message: string;
+  periods: string[];
+  outstandingPaise: number;
+}): SkippedSmsOutboxRecord {
+  return {
+    channel: 'sms',
+    event_type: 'billing.payment_reminder_sms',
+    recipient: input.recipient,
+    subject: 'Fee Payment Reminder (SMS)',
+    status: 'skipped_unconfigured',
+    attempts: 0,
+    last_error: SMS_UNCONFIGURED_ERROR,
+    payload: {
+      studentId: input.studentId,
+      studentName: input.studentName,
+      message: input.message,
+      periods: input.periods,
+      outstandingPaise: input.outstandingPaise,
+      providerConfigured: false,
+    },
+  };
 }

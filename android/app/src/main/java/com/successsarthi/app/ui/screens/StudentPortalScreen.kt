@@ -220,11 +220,21 @@ fun StudentPortalScreen(
         summarizeMarksheet(student?.marks ?: emptyList())
     }
     val homeworkItems = remember(portal?.academics) {
-        (portal?.academics ?: emptyList()).filter { it.kind.equals("homework", ignoreCase = true) }
+        (portal?.academics ?: emptyList()).filter {
+            it.published && it.kind.equals("homework", ignoreCase = true)
+        }
     }
-    val otherAcademicItems = remember(portal?.academics) {
-        (portal?.academics ?: emptyList()).filterNot { it.kind.equals("homework", ignoreCase = true) }
+    val classTimetableItems = remember(portal?.academics) {
+        (portal?.academics ?: emptyList()).filter {
+            it.published && it.kind.equals("timetable", ignoreCase = true)
+        }
     }
+    val examTimetableItems = remember(portal?.academics) {
+        (portal?.academics ?: emptyList()).filter {
+            it.published && it.kind.equals("exam", ignoreCase = true)
+        }
+    }
+    val otherAcademicCount = classTimetableItems.size + examTimetableItems.size
 
     val listState = rememberLazyListState()
     CompositionLocalProvider(LocalSchoolLogoUrl provides activeLogoUrl) {
@@ -839,7 +849,7 @@ fun StudentPortalScreen(
                                 FilterChip(
                                     selected = marksSubTab == 2,
                                     onClick = { marksSubTab = 2 },
-                                    label = { Text("Exams & Timetable (${otherAcademicItems.size})") },
+                                    label = { Text("Timetables & Exams ($otherAcademicCount)") },
                                     leadingIcon = { Icon(Icons.Outlined.Book, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = SarthiColors.Navy,
@@ -862,27 +872,85 @@ fun StudentPortalScreen(
                                 sectionsEnabled = portal.sectionsEnabled != false,
                             )
                         }
-                    } else {
-                        val itemsToShow = if (marksSubTab == 1) homeworkItems else otherAcademicItems
-                        if (itemsToShow.isEmpty()) {
+                    } else if (marksSubTab == 1) {
+                        if (homeworkItems.isEmpty()) {
                             item {
                                 EmptyStateCard(
-                                    icon = if (marksSubTab == 1) Icons.Outlined.MenuBook else Icons.Outlined.Book,
-                                    title = if (marksSubTab == 1) "You're all caught up" else "Nothing scheduled yet",
-                                    message = if (marksSubTab == 1) {
-                                        "No homework is pending right now. New instructions, due dates, and worksheets will appear here."
-                                    } else {
-                                        "You're all caught up — upcoming exam schedules and class timetables will appear here as soon as they're published."
-                                    },
+                                    icon = Icons.Outlined.MenuBook,
+                                    title = "You're all caught up",
+                                    message = "No homework is pending right now. New instructions, due dates, and worksheets will appear here.",
                                 )
                             }
                         } else {
-                            items(itemsToShow, key = { it.id }) { ac ->
+                            items(homeworkItems, key = { it.id }) { ac ->
                                 StudentAcademicItemCard(
                                     item = ac,
+                                    todayDateKey = todayKey,
                                     openingKey = openingAttachmentKey,
                                     onClickAttachment = ::openAttachment,
                                 )
+                            }
+                        }
+                    } else {
+                        if (classTimetableItems.isEmpty() && examTimetableItems.isEmpty()) {
+                            item {
+                                EmptyStateCard(
+                                    icon = Icons.Outlined.Book,
+                                    title = "Nothing scheduled yet",
+                                    message = "Class timetables and examination timetables will appear here as soon as they're published.",
+                                )
+                            }
+                        } else {
+                            item(key = "section_class_timetable_header") {
+                                Text(
+                                    text = "Class Timetable (${classTimetableItems.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SarthiColors.Navy,
+                                )
+                            }
+                            if (classTimetableItems.isEmpty()) {
+                                item(key = "section_class_timetable_empty") {
+                                    Text(
+                                        text = "No class timetable published yet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkSubtle,
+                                    )
+                                }
+                            } else {
+                                items(classTimetableItems, key = { "tt_${it.id}" }) { ac ->
+                                    StudentAcademicItemCard(
+                                        item = ac,
+                                        todayDateKey = todayKey,
+                                        openingKey = openingAttachmentKey,
+                                        onClickAttachment = ::openAttachment,
+                                    )
+                                }
+                            }
+                            item(key = "section_exam_timetable_header") {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Examination Timetable (${examTimetableItems.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SarthiColors.Navy,
+                                )
+                            }
+                            if (examTimetableItems.isEmpty()) {
+                                item(key = "section_exam_timetable_empty") {
+                                    Text(
+                                        text = "No examination timetable published yet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkSubtle,
+                                    )
+                                }
+                            } else {
+                                items(examTimetableItems, key = { "ex_${it.id}" }) { ac ->
+                                    StudentAcademicItemCard(
+                                        item = ac,
+                                        todayDateKey = todayKey,
+                                        openingKey = openingAttachmentKey,
+                                        onClickAttachment = ::openAttachment,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1059,9 +1127,17 @@ fun StudentPortalScreen(
 @Composable
 private fun StudentAcademicItemCard(
     item: AcademicItem,
+    todayDateKey: String,
     openingKey: String?,
     onClickAttachment: (AcademicAttachment) -> Unit,
 ) {
+    val isPastDue = item.kind.equals("homework", ignoreCase = true) &&
+        com.successsarthi.app.data.model.isAcademicPastDue(item.dueDate, todayDateKey)
+    val kindLabel = when (item.kind.lowercase(Locale.US)) {
+        "timetable" -> "CLASS TIMETABLE"
+        "exam" -> "EXAM TIMETABLE"
+        else -> "HOMEWORK"
+    }
     Surface(
         color = SarthiColors.SurfaceWhite,
         shape = MaterialTheme.shapes.medium,
@@ -1081,9 +1157,16 @@ private fun StudentAcademicItemCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    StatusPill(item.kind.uppercase(Locale.US), SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                    StatusPill(kindLabel, SarthiColors.GoldSoft, SarthiColors.GoldDark)
+                    if (isPastDue) {
+                        StatusPill("Past Due", SarthiColors.DangerBg, SarthiColors.DangerText)
+                    }
                     if (item.dueDate.isNotBlank()) {
-                        StatusPill("Due ${item.dueDate}", SarthiColors.WarningBg, SarthiColors.WarningText)
+                        StatusPill(
+                            "Due ${item.dueDate}",
+                            if (isPastDue) SarthiColors.DangerBg else SarthiColors.WarningBg,
+                            if (isPastDue) SarthiColors.DangerText else SarthiColors.WarningText,
+                        )
                     }
                 }
                 Text(
@@ -1099,6 +1182,18 @@ private fun StudentAcademicItemCard(
                     text = item.description,
                     style = MaterialTheme.typography.bodySmall,
                     color = SarthiColors.Ink,
+                )
+            }
+            if (item.tableColumns.isNotEmpty() && item.tableRows.isNotEmpty()) {
+                HorizontalDivider(color = SarthiColors.Border)
+                Text(
+                    text = "Schedule Table",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SarthiColors.Navy,
+                )
+                AcademicSpreadsheetTable(
+                    columns = item.tableColumns,
+                    rows = item.tableRows,
                 )
             }
             if (item.attachments.isNotEmpty()) {

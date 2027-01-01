@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Calendar,
   Check,
   CheckCircle2,
   Clock,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   Tag,
   Upload,
+  UserCheck,
   Wallet,
   X,
 } from 'lucide-react';
@@ -42,8 +44,30 @@ type BillingSettingsCompat = BillingSettings & {
   qrStorageKey?: string | null;
 };
 
+type StudentAdmissionMeta = {
+  admissionType?: 'new' | 'old' | string | null;
+  joiningDate?: string | null;
+  pendingFromMonth?: string | null;
+  openingBalancePaise?: number | null;
+  guardianPhones?: string[];
+  guardianEmail?: string | null;
+};
+
+type StudentSummaryCompat = StudentFinancialSummary & {
+  openingBalancePaise?: number | null;
+  lumpSumDuePaise?: number | null;
+  monthlyDuePaise?: number | null;
+};
+
 interface StudentFeesOverviewResponse {
-  summary?: StudentFinancialSummary;
+  student?: ({
+    id?: string;
+    name?: string;
+    className?: string;
+    section?: string;
+    guardianName?: string;
+  } & StudentAdmissionMeta) | null;
+  summary?: StudentSummaryCompat;
   invoices?: FeeInvoice[];
   submissions?: FeePaymentSubmission[];
   ledgerEntries?: FeeLedgerEntry[];
@@ -52,11 +76,12 @@ interface StudentFeesOverviewResponse {
   offers?: FeeOffer[];
   paymentSettings?: BillingSettingsCompat | null;
   settings?: BillingSettingsCompat | null;
-  enrollment?: {
+  enrollment?: ({
     monthlyFeePaise?: number;
+    enrollmentDate?: string;
     startPeriod?: string;
     status?: string;
-  } | null;
+  } & StudentAdmissionMeta) | null;
 }
 
 interface StudentFeesTabProps {
@@ -87,6 +112,27 @@ function formatPeriodLabel(period: string): string {
     }).format(new Date(Date.UTC(y, m - 1, 1)));
   } catch {
     return period;
+  }
+}
+
+function formatDateLabel(dateStr?: string | null): string {
+  if (!dateStr) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (!match) return dateStr;
+  const [, yStr, mStr, dStr] = match;
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!y || !m || !d) return dateStr;
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(Date.UTC(y, m - 1, d)));
+  } catch {
+    return dateStr;
   }
 }
 
@@ -209,7 +255,9 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
   const [apiUnavailable, setApiUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [summary, setSummary] = useState<StudentFinancialSummary | null>(null);
+  const [summary, setSummary] = useState<StudentSummaryCompat | null>(null);
+  const [overviewStudent, setOverviewStudent] = useState<StudentFeesOverviewResponse['student']>(null);
+  const [enrollmentMeta, setEnrollmentMeta] = useState<StudentFeesOverviewResponse['enrollment']>(null);
   const [invoices, setInvoices] = useState<FeeInvoice[]>([]);
   const [submissions, setSubmissions] = useState<FeePaymentSubmission[]>([]);
   const [ledger, setLedger] = useState<FeeLedgerEntry[]>([]);
@@ -290,6 +338,8 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
         const data = (await res.json()) as StudentFeesOverviewResponse;
         setApiUnavailable(false);
         setSummary(data.summary ?? null);
+        setOverviewStudent(data.student ?? null);
+        setEnrollmentMeta(data.enrollment ?? null);
         setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
         setSubmissions(Array.isArray(data.submissions) ? data.submissions : []);
         setLedger(
@@ -792,13 +842,83 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     [fallbackBills]
   );
 
-  const computedSummary: StudentFinancialSummary = summary ?? {
+  const computedSummary: StudentSummaryCompat = summary ?? {
     totalGeneratedPaise: 0,
     totalVerifiedPaise: rupeesToPaise(Math.max(0, fallbackTotalPaidRupees)),
     outstandingPaise: rupeesToPaise(Math.max(0, student.feeDue || 0)),
     pendingVerificationPaise: 0,
     advanceBalancePaise: 0,
   };
+
+  const admissionInfo = useMemo(() => {
+    const studentCompat = student as StudentRecord & StudentAdmissionMeta;
+    const rawType = (
+      overviewStudent?.admissionType ??
+      enrollmentMeta?.admissionType ??
+      studentCompat.admissionType ??
+      ''
+    )
+      .toString()
+      .trim()
+      .toLowerCase();
+    const admissionTypeLabel =
+      rawType === 'old' ? 'Old Student' : rawType === 'new' ? 'New Student' : null;
+
+    const joiningDate =
+      overviewStudent?.joiningDate ??
+      enrollmentMeta?.joiningDate ??
+      studentCompat.joiningDate ??
+      enrollmentMeta?.enrollmentDate ??
+      null;
+
+    const pendingFromMonth =
+      overviewStudent?.pendingFromMonth ??
+      enrollmentMeta?.pendingFromMonth ??
+      studentCompat.pendingFromMonth ??
+      null;
+
+    const rawOpeningBalance =
+      computedSummary.openingBalancePaise ??
+      enrollmentMeta?.openingBalancePaise ??
+      overviewStudent?.openingBalancePaise ??
+      studentCompat.openingBalancePaise ??
+      null;
+    const openingBalancePaise =
+      typeof rawOpeningBalance === 'number' && Number.isFinite(rawOpeningBalance)
+        ? Math.max(0, Math.round(rawOpeningBalance))
+        : 0;
+
+    const rawLumpSumDue = computedSummary.lumpSumDuePaise;
+    const lumpSumDuePaise =
+      typeof rawLumpSumDue === 'number' && Number.isFinite(rawLumpSumDue)
+        ? Math.max(0, Math.round(rawLumpSumDue))
+        : openingBalancePaise;
+
+    const rawMonthlyDue = computedSummary.monthlyDuePaise;
+    const monthlyDuePaise =
+      typeof rawMonthlyDue === 'number' && Number.isFinite(rawMonthlyDue)
+        ? Math.max(0, Math.round(rawMonthlyDue))
+        : null;
+
+    const hasAny =
+      Boolean(admissionTypeLabel) ||
+      Boolean(joiningDate) ||
+      Boolean(pendingFromMonth) ||
+      openingBalancePaise > 0 ||
+      lumpSumDuePaise > 0 ||
+      monthlyDuePaise !== null;
+
+    return {
+      hasAny,
+      admissionTypeLabel,
+      rawType,
+      joiningDate,
+      pendingFromMonth,
+      openingBalancePaise,
+      lumpSumDuePaise,
+      monthlyDuePaise,
+    };
+  }, [student, overviewStudent, enrollmentMeta, computedSummary]);
 
   const advanceCreditCount = useMemo(
     () => ledger.filter((e) => e.entryType === 'advance_credit').length,
@@ -906,6 +1026,88 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Admission & Fee Plan Details (safe optional fields for legacy students) */}
+      {admissionInfo.hasAny && (
+        <section
+          aria-label="Admission and fee structure details"
+          className="rounded-lg border border-slate-200 bg-white p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#0F2942]">
+              <UserCheck className="h-3.5 w-3.5 text-[#0F2942]" aria-hidden="true" />
+              Admission &amp; Fee Structure
+            </h3>
+            {admissionInfo.admissionTypeLabel && (
+              <span
+                className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                  admissionInfo.rawType === 'old'
+                    ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {admissionInfo.admissionTypeLabel}
+              </span>
+            )}
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
+            {admissionInfo.admissionTypeLabel && (
+              <div>
+                <p className="text-[11px] text-slate-500">Admission Type</p>
+                <p className="mt-0.5 font-semibold text-slate-900">
+                  {admissionInfo.admissionTypeLabel}
+                </p>
+              </div>
+            )}
+            {admissionInfo.joiningDate && (
+              <div>
+                <p className="flex items-center gap-1 text-[11px] text-slate-500">
+                  <Calendar className="h-3 w-3" aria-hidden="true" />
+                  Joining Date
+                </p>
+                <p className="mt-0.5 font-mono font-semibold text-slate-900">
+                  {formatDateLabel(admissionInfo.joiningDate)}
+                </p>
+              </div>
+            )}
+            {admissionInfo.pendingFromMonth && (
+              <div>
+                <p className="text-[11px] text-slate-500">Pending From Month</p>
+                <p className="mt-0.5 font-semibold text-amber-800">
+                  {formatPeriodLabel(admissionInfo.pendingFromMonth)}
+                </p>
+              </div>
+            )}
+            {(monthlyFeePaise > 0 || admissionInfo.monthlyDuePaise !== null) && (
+              <div>
+                <p className="text-[11px] text-slate-500">Monthly Fee</p>
+                <p className="mt-0.5 font-mono font-semibold tabular-nums text-[#0F2942]">
+                  {monthlyFeePaise > 0
+                    ? `${formatPaiseInr(monthlyFeePaise)}/mo`
+                    : formatPaiseInr(admissionInfo.monthlyDuePaise || 0)}
+                </p>
+                {admissionInfo.monthlyDuePaise !== null && monthlyFeePaise > 0 && (
+                  <p className="text-[10px] text-slate-500">
+                    Due: {formatPaiseInr(admissionInfo.monthlyDuePaise)}
+                  </p>
+                )}
+              </div>
+            )}
+            {(admissionInfo.openingBalancePaise > 0 || admissionInfo.lumpSumDuePaise > 0) && (
+              <div>
+                <p className="text-[11px] text-slate-500">Lump-Sum / Opening Balance</p>
+                <p className="mt-0.5 font-mono font-semibold tabular-nums text-amber-900">
+                  {formatPaiseInr(
+                    admissionInfo.openingBalancePaise > 0
+                      ? admissionInfo.openingBalancePaise
+                      : admissionInfo.lumpSumDuePaise
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Confirmation banner after submission */}
       {submitSuccess && (
