@@ -13,7 +13,12 @@ import {
   type RecipientType,
 } from '@/lib/notifications/eventMatrix';
 import type { SchoolClass, StaffRecord, StudentRecord } from '@/types/erp';
-import { resolveFcmServiceAccount, sendFcmHttpV1Message } from './fcmClient';
+import {
+  resolveFcmServiceAccount,
+  sendFcmHttpV1Message,
+  type FcmSendMessageInput,
+  type FcmSendResult,
+} from './fcmClient';
 import {
   buildNotificationDedupeKey,
   dispatchResendEmail,
@@ -113,10 +118,18 @@ export interface DispatchBusinessNotificationSummary {
  * - Logs delivery status + next_retry_at into notification_outbox
  * - NEVER throws so a notification failure never reverses a committed business transaction
  */
+export interface NotificationDispatchDeps {
+  sendFcm?: (input: FcmSendMessageInput, supabase?: SupabaseClient) => Promise<FcmSendResult>;
+  hasFcmCredentials?: (supabase: SupabaseClient) => Promise<boolean>;
+  sendEmail?: typeof dispatchResendEmail;
+}
+
 export async function dispatchBusinessNotification(
   supabase: SupabaseClient,
-  input: DispatchBusinessNotificationInput
+  input: DispatchBusinessNotificationInput,
+  deps: NotificationDispatchDeps = {}
 ): Promise<DispatchBusinessNotificationSummary> {
+  const sendFcm = deps.sendFcm ?? sendFcmHttpV1Message;
   const spec = NOTIFICATION_EVENT_MATRIX[input.eventType];
   const summary: DispatchBusinessNotificationSummary = {
     eventType: input.eventType,
@@ -198,11 +211,16 @@ export async function dispatchBusinessNotification(
 
     if (!shouldSendPush) return summary;
 
-    // Fetch enabled FCM tokens for all targeted recipients (both staff and students)
-    const staffIds = filteredRecipients
+    // Push only to recipients whose in-app row was newly inserted. A
+    // partially-duplicate event must not re-push already-notified people.
+    const pushRecipients = shouldWriteInApp
+      ? filteredRecipients.filter((r) => notifIdByRecipient.has(`${r.recipientType}:${r.recipientId}`))
+      : filteredRecipients;
+    if (pushRecipients.length === 0) return summary;
+    const staffIds = pushRecipients
       .filter((r) => r.recipientType === 'staff')
       .map((r) => r.recipientId);
-    const studentIds = filteredRecipients
+    const studentIds = pushRecipients
       .filter((r) => r.recipientType === 'student')
       .map((r) => r.recipientId);
 
@@ -233,44 +251,95 @@ export async function dispatchBusinessNotification(
     const tokenResults = await Promise.all(tokenQueries);
     const allTokens = tokenResults.flatMap((res) => (res.error ? [] : res.data ?? []));
 
-    const hasFcmCreds = (await resolveFcmServiceAccount(supabase)) !== null;
+    const hasFcmCreds = deps.hasFcmCredentials
+      ? await deps.hasFcmCredentials(supabase)
+      : (await resolveFcmServiceAccount(supabase)) !== null;
     if (allTokens.length === 0) {
       // Record skipped status honestly only when FCM isn't configured; no tokens just means user hasn't registered a device yet
       if (!hasFcmCreds) {
-        summary.pushSkippedUnconfigured += filteredRecipients.length;
+        summary.pushSkippedUnconfigured += pushRecipients.length;
       }
       return summary;
     }
-    const outboxInserts: Record<string, unknown>[] = [];
     const invalidTokenIds: string[] = [];
 
-    // Limit concurrency modestly to avoid hammering FCM on school-wide broadcasts
-    const BATCH_SIZE = 10;
-    for (let i = 0; i < allTokens.length; i += BATCH_SIZE) {
-      const batch = allTokens.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        batch.map(async (tok) => {
-          const recipientKey = `${tok.owner_type}:${tok.owner_id}`;
-          const relatedNotifId = notifIdByRecipient.get(recipientKey);
-          const dedupeKey = `${buildNotificationEventDedupeKey({
-            schoolId: input.schoolId,
-            eventType: `fcm.${input.eventType}`,
-            entityId: input.entityId,
-            recipientType: tok.owner_type as RecipientType,
-            recipientId: tok.owner_id,
-            bucket: input.bucket,
-          })}:${tok.id}`;
+    // Insert-first claim: candidate outbox rows are inserted with
+    // ignoreDuplicates and only newly inserted rows are sent. A duplicate
+    // event (retry, concurrent write, recovery sweep) therefore cannot
+    // re-send push; a crash after insert leaves a pending row for the
+    // leased retry processor.
+    interface PushCandidate {
+      tok: (typeof allTokens)[number];
+      dedupeKey: string;
+      relatedNotifId?: string;
+      row: Record<string, unknown>;
+    }
+    const candidates: PushCandidate[] = allTokens.map((tok) => {
+      const recipientKey = `${tok.owner_type}:${tok.owner_id}`;
+      const relatedNotifId = notifIdByRecipient.get(recipientKey);
+      const dedupeKey = `${buildNotificationEventDedupeKey({
+        schoolId: input.schoolId,
+        eventType: `fcm.${input.eventType}`,
+        entityId: input.entityId,
+        recipientType: tok.owner_type as RecipientType,
+        recipientId: tok.owner_id,
+        bucket: input.bucket,
+      })}:${tok.id}`;
+      return {
+        tok,
+        dedupeKey,
+        relatedNotifId,
+        row: {
+          school_id: input.schoolId,
+          dedupe_key: dedupeKey,
+          channel: 'push_fcm',
+          event_type: input.eventType,
+          recipient: `${tok.owner_type}:${tok.owner_id}`,
+          subject: cleanTitle,
+          payload: {
+            token: tok.token,
+            platform: tok.platform,
+            title: cleanTitle,
+            body: cleanBody,
+            channelId: spec.androidChannelId,
+            priority: spec.priority,
+            actionRoute,
+            notificationId: relatedNotifId ?? '',
+            eventType: input.eventType,
+            data: cleanData,
+          },
+          status: hasFcmCreds ? 'pending' : 'skipped_unconfigured',
+          attempts: hasFcmCreds ? 0 : 1,
+          max_attempts: 3,
+          next_retry_at: null,
+          last_error: hasFcmCreds ? null : 'FCM_SERVICE_ACCOUNT_JSON is not configured on the server.',
+          target_token_id: tok.id,
+          related_notification_id: relatedNotifId ?? null,
+        },
+      };
+    });
 
-          if (!hasFcmCreds) {
-            summary.pushSkippedUnconfigured += 1;
-            outboxInserts.push({
-              school_id: input.schoolId,
-              dedupe_key: dedupeKey,
-              channel: 'push_fcm',
-              event_type: input.eventType,
-              recipient: `${tok.owner_type}:${tok.owner_id}`,
-              subject: cleanTitle,
-              payload: {
+    const { data: insertedOutbox } = await supabase
+      .from('notification_outbox')
+      .upsert(candidates.map((c) => c.row), { onConflict: 'dedupe_key', ignoreDuplicates: true })
+      .select('id, dedupe_key');
+    const insertedByDedupe = new Map<string, string>(
+      (insertedOutbox ?? []).map((r) => [String(r.dedupe_key), String(r.id)])
+    );
+    const toSend = candidates.filter((c) => insertedByDedupe.has(c.dedupeKey));
+
+    if (!hasFcmCreds) {
+      summary.pushSkippedUnconfigured += toSend.length;
+    } else {
+      const BATCH_SIZE = 10;
+      for (let i = 0; i < toSend.length; i += BATCH_SIZE) {
+        const batch = toSend.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (candidate) => {
+            const { tok, relatedNotifId } = candidate;
+            const outboxId = insertedByDedupe.get(candidate.dedupeKey)!;
+            const delivery = await sendFcm(
+              {
                 token: tok.token,
                 platform: tok.platform,
                 title: cleanTitle,
@@ -278,89 +347,37 @@ export async function dispatchBusinessNotification(
                 channelId: spec.androidChannelId,
                 priority: spec.priority,
                 actionRoute,
-                notificationId: relatedNotifId ?? '',
+                notificationId: relatedNotifId,
                 eventType: input.eventType,
                 data: cleanData,
               },
-              status: 'skipped_unconfigured',
-              attempts: 1,
-              last_error: 'FCM_SERVICE_ACCOUNT_JSON is not configured on the server.',
-              target_token_id: tok.id,
-              related_notification_id: relatedNotifId ?? null,
-            });
-            return;
-          }
-
-          const delivery = await sendFcmHttpV1Message(
-            {
-              token: tok.token,
-              platform: tok.platform,
-              title: cleanTitle,
-              body: cleanBody,
-              channelId: spec.androidChannelId,
-              priority: spec.priority,
-              actionRoute,
-              notificationId: relatedNotifId,
-              eventType: input.eventType,
-              data: cleanData,
-            },
-            supabase
-          );
-
-          if (delivery.status === 'sent') {
-            summary.pushSent += 1;
-          } else if (delivery.status === 'skipped_unconfigured') {
-            summary.pushSkippedUnconfigured += 1;
-          } else {
-            summary.pushFailed += 1;
-          }
-
-          if (delivery.invalidToken) {
-            invalidTokenIds.push(tok.id);
-          }
-
-          const nextRetryAt =
-            delivery.status === 'failed' && delivery.retryable
-              ? new Date(Date.now() + 2 * 60 * 1000).toISOString()
-              : null;
-
-          outboxInserts.push({
-            school_id: input.schoolId,
-            dedupe_key: dedupeKey,
-            channel: 'push_fcm',
-            event_type: input.eventType,
-            recipient: `${tok.owner_type}:${tok.owner_id}`,
-            subject: cleanTitle,
-            payload: {
-              token: tok.token,
-              platform: tok.platform,
-              title: cleanTitle,
-              body: cleanBody,
-              channelId: spec.androidChannelId,
-              priority: spec.priority,
-              actionRoute,
-              notificationId: relatedNotifId ?? '',
-              eventType: input.eventType,
-              data: cleanData,
-            },
-            status: delivery.status,
-            attempts: 1,
-            max_attempts: 3,
-            next_retry_at: nextRetryAt,
-            last_error: delivery.error ?? null,
-            provider_message_id: delivery.messageId ?? null,
-            sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
-            target_token_id: tok.id,
-            related_notification_id: relatedNotifId ?? null,
-          });
-        })
-      );
-    }
-
-    if (outboxInserts.length > 0) {
-      await supabase
-        .from('notification_outbox')
-        .upsert(outboxInserts, { onConflict: 'dedupe_key', ignoreDuplicates: true });
+              supabase
+            );
+            if (delivery.status === 'sent') summary.pushSent += 1;
+            else if (delivery.status === 'skipped_unconfigured') summary.pushSkippedUnconfigured += 1;
+            else summary.pushFailed += 1;
+            if (delivery.invalidToken) invalidTokenIds.push(tok.id);
+            const nextRetryAt =
+              delivery.status === 'failed' && delivery.retryable
+                ? new Date(Date.now() + 2 * 60 * 1000).toISOString()
+                : null;
+            // Finalize only the row this run inserted (CAS on pending/0).
+            await supabase
+              .from('notification_outbox')
+              .update({
+                status: delivery.status,
+                attempts: 1,
+                next_retry_at: nextRetryAt,
+                last_error: delivery.error ?? null,
+                provider_message_id: delivery.messageId ?? null,
+                sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
+              })
+              .eq('id', outboxId)
+              .eq('status', 'pending')
+              .eq('attempts', 0);
+          })
+        );
+      }
     }
 
     if (invalidTokenIds.length > 0) {
@@ -379,12 +396,75 @@ export async function dispatchBusinessNotification(
   }
 }
 
+export const OUTBOX_CLAIM_LEASE_MS = 5 * 60 * 1000;
+
+interface OutboxRowLike {
+  id: string;
+  school_id?: string;
+  channel?: string;
+  status?: string;
+  attempts?: number | null;
+  max_attempts?: number | null;
+  next_retry_at?: string | null;
+  [key: string]: unknown;
+}
+
+/**
+ * Single-statement CAS claim for an outbox row (phase 4 lease safety).
+ * next_retry_at doubles as the lease expiry while claimed: the claim sets
+ * attempts+1 and next_retry_at = leaseUntil guarded on the exact row state
+ * that was read, so concurrent processors cannot both send. If the winner
+ * crashes, the row becomes eligible again when the lease expires.
+ * Returns claimed attempts + lease, or null when the race was lost.
+ */
+export async function claimOutboxRow(
+  supabase: SupabaseClient,
+  row: OutboxRowLike,
+  nowMs: number = Date.now()
+): Promise<{ attempts: number; leaseUntil: string } | null> {
+  const oldAttempts = Number(row.attempts ?? 0);
+  const leaseUntil = new Date(nowMs + OUTBOX_CLAIM_LEASE_MS).toISOString();
+  let query = supabase
+    .from('notification_outbox')
+    .update({ attempts: oldAttempts + 1, next_retry_at: leaseUntil })
+    .eq('id', row.id)
+    .eq('status', String(row.status || 'pending'))
+    .eq('attempts', oldAttempts);
+  if (row.school_id) query = query.eq('school_id', String(row.school_id));
+  if (row.channel) query = query.eq('channel', String(row.channel));
+  query = row.next_retry_at
+    ? query.eq('next_retry_at', String(row.next_retry_at))
+    : query.is('next_retry_at', null);
+  const { data, error } = await query.select('id');
+  if (error || !data || data.length === 0) return null;
+  return { attempts: oldAttempts + 1, leaseUntil };
+}
+
+async function finalizeClaimedOutboxRow(
+  supabase: SupabaseClient,
+  rowId: string,
+  claim: { attempts: number; leaseUntil: string },
+  patch: Record<string, unknown>
+): Promise<void> {
+  await supabase
+    .from('notification_outbox')
+    .update(patch)
+    .eq('id', rowId)
+    .eq('attempts', claim.attempts)
+    .eq('next_retry_at', claim.leaseUntil);
+}
+
 export async function processPendingFcmOutbox(
   supabase: SupabaseClient,
   schoolId: string,
-  limit = 25
+  limit = 25,
+  deps: NotificationDispatchDeps = {}
 ): Promise<{ processed: number; sent: number; failed: number; disabledTokens: number; skippedUnconfigured: boolean }> {
-  if ((await resolveFcmServiceAccount(supabase)) === null) {
+  const sendFcm = deps.sendFcm ?? sendFcmHttpV1Message;
+  const hasCreds = deps.hasFcmCredentials
+    ? await deps.hasFcmCredentials(supabase)
+    : (await resolveFcmServiceAccount(supabase)) !== null;
+  if (!hasCreds) {
     return { processed: 0, sent: 0, failed: 0, disabledTokens: 0, skippedUnconfigured: true };
   }
 
@@ -395,7 +475,6 @@ export async function processPendingFcmOutbox(
     .eq('school_id', schoolId)
     .eq('channel', 'push_fcm')
     .in('status', ['pending', 'failed'])
-    .lt('attempts', 3)
     .or(`next_retry_at.is.null,next_retry_at.lte.${nowIso}`)
     .order('created_at', { ascending: true })
     .limit(Math.min(100, Math.max(1, limit)));
@@ -406,19 +485,24 @@ export async function processPendingFcmOutbox(
   let disabledTokens = 0;
 
   for (const row of rows ?? []) {
+    const maxAttempts = Number(row.max_attempts ?? 3) || 3;
+    if (Number(row.attempts ?? 0) >= maxAttempts) continue;
+    const claim = await claimOutboxRow(supabase, row as OutboxRowLike);
+    if (!claim) continue; // another processor owns this row
     processed += 1;
     const payload = (row.payload ?? {}) as Record<string, unknown>;
     const token = String(payload.token || '').trim();
     if (!token) {
-      await supabase
-        .from('notification_outbox')
-        .update({ status: 'failed', attempts: Number(row.attempts ?? 0) + 1, last_error: 'Missing device token.' })
-        .eq('id', row.id);
+      await finalizeClaimedOutboxRow(supabase, String(row.id), claim, {
+        status: 'failed',
+        next_retry_at: null,
+        last_error: 'Missing device token.',
+      });
       failed += 1;
       continue;
     }
 
-    const delivery = await sendFcmHttpV1Message(
+    const delivery = await sendFcm(
       {
         token,
         platform: String(payload.platform || 'android'),
@@ -434,23 +518,18 @@ export async function processPendingFcmOutbox(
       supabase
     );
 
-    const attempts = Number(row.attempts ?? 0) + 1;
     const nextRetryAt =
-      delivery.status === 'failed' && delivery.retryable && attempts < 3
-        ? new Date(Date.now() + attempts * 5 * 60 * 1000).toISOString()
+      delivery.status === 'failed' && delivery.retryable && claim.attempts < maxAttempts
+        ? new Date(Date.now() + claim.attempts * 5 * 60 * 1000).toISOString()
         : null;
 
-    await supabase
-      .from('notification_outbox')
-      .update({
-        status: delivery.status,
-        attempts,
-        next_retry_at: nextRetryAt,
-        last_error: delivery.error ?? null,
-        provider_message_id: delivery.messageId ?? null,
-        sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
-      })
-      .eq('id', row.id);
+    await finalizeClaimedOutboxRow(supabase, String(row.id), claim, {
+      status: delivery.status,
+      next_retry_at: nextRetryAt,
+      last_error: delivery.error ?? null,
+      provider_message_id: delivery.messageId ?? null,
+      sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
+    });
 
     if (delivery.status === 'sent') sent += 1;
     else failed += 1;
@@ -738,8 +817,11 @@ export async function enqueueAndSendAdminNotification(
 export async function retryNotificationById(
   supabase: SupabaseClient,
   notificationId: string,
-  schoolId: string
+  schoolId: string,
+  deps: NotificationDispatchDeps = {}
 ): Promise<{ ok: boolean; status: string; error?: string }> {
+  const sendFcm = deps.sendFcm ?? sendFcmHttpV1Message;
+  const sendEmail = deps.sendEmail ?? dispatchResendEmail;
   const { data: row, error } = await supabase
     .from('notification_outbox')
     .select('*')
@@ -754,13 +836,46 @@ export async function retryNotificationById(
     return { ok: true, status: 'sent' };
   }
 
+  // Channel guard (phase 4): only push_fcm and email_resend have senders.
+  // WhatsApp/SMS/unknown rows must never fall through to email.
+  if (row.channel !== 'push_fcm' && row.channel !== 'email_resend') {
+    return {
+      ok: false,
+      status: 'skipped_unconfigured',
+      error: `No sender is configured for channel "${String(row.channel)}". The row was left unchanged.`,
+    };
+  }
+
+  const maxAttempts = Number(row.max_attempts ?? 3) || 3;
+  if (Number(row.attempts ?? 0) >= maxAttempts && row.status !== 'skipped_unconfigured') {
+    return {
+      ok: false,
+      status: 'failed',
+      error: `Maximum attempts (${maxAttempts}) already reached for this notification.`,
+    };
+  }
+
+  const claim = await claimOutboxRow(supabase, row as OutboxRowLike);
+  if (!claim) {
+    return {
+      ok: false,
+      status: String(row.status || 'pending'),
+      error: 'This notification is already being processed by another worker.',
+    };
+  }
+
   if (row.channel === 'push_fcm') {
     const payload = (row.payload ?? {}) as Record<string, unknown>;
     const token = String(payload.token || '').trim();
     if (!token) {
+      await finalizeClaimedOutboxRow(supabase, notificationId, claim, {
+        status: 'failed',
+        next_retry_at: null,
+        last_error: 'No FCM device token stored for this outbox item.',
+      });
       return { ok: false, status: 'failed', error: 'No FCM device token stored for this outbox item.' };
     }
-    const delivery = await sendFcmHttpV1Message(
+    const delivery = await sendFcm(
       {
         token,
         platform: String(payload.platform || 'android'),
@@ -776,17 +891,16 @@ export async function retryNotificationById(
       supabase
     );
 
-    await supabase
-      .from('notification_outbox')
-      .update({
-        status: delivery.status,
-        attempts: Number(row.attempts ?? 0) + 1,
-        last_error: delivery.error ?? null,
-        provider_message_id: delivery.messageId ?? null,
-        sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
-      })
-      .eq('id', notificationId)
-      .eq('school_id', schoolId);
+    await finalizeClaimedOutboxRow(supabase, notificationId, claim, {
+      status: delivery.status,
+      next_retry_at:
+        delivery.status === 'failed' && delivery.retryable && claim.attempts < maxAttempts
+          ? new Date(Date.now() + claim.attempts * 5 * 60 * 1000).toISOString()
+          : null,
+      last_error: delivery.error ?? null,
+      provider_message_id: delivery.messageId ?? null,
+      sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
+    });
 
     if (delivery.invalidToken && row.target_token_id) {
       await supabase
@@ -799,24 +913,20 @@ export async function retryNotificationById(
   }
 
   const rendered = renderAdminUserEventEmail(row.payload as AdminUserEventEmailPayload);
-  const delivery = await dispatchResendEmail({
+  const delivery = await sendEmail({
     to: String(row.recipient),
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
   });
 
-  await supabase
-    .from('notification_outbox')
-    .update({
-      status: delivery.status,
-      attempts: Number(row.attempts ?? 0) + 1,
-      last_error: delivery.error ?? null,
-      provider_message_id: delivery.messageId ?? null,
-      sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
-    })
-    .eq('id', notificationId)
-    .eq('school_id', schoolId);
+  await finalizeClaimedOutboxRow(supabase, notificationId, claim, {
+    status: delivery.status,
+    next_retry_at: null,
+    last_error: delivery.error ?? null,
+    provider_message_id: delivery.messageId ?? null,
+    sent_at: delivery.status === 'sent' ? new Date().toISOString() : null,
+  });
 
   return {
     ok: delivery.status === 'sent',

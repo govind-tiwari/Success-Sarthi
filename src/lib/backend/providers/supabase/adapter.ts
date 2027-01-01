@@ -230,16 +230,28 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     };
   }
 
+  private snapshotEtag: string | null = null;
+  private snapshotCache: ErpSnapshot | null = null;
+
   async loadAllErpData(): Promise<ErpSnapshot> {
     if (this.useFirebaseAuth) {
       const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
+      if (this.snapshotEtag && this.snapshotCache) {
+        headers['If-None-Match'] = this.snapshotEtag;
+      }
       const res = await fetch(
         `/api/uat/erp?schoolId=${encodeURIComponent(this.schoolId)}`,
         { headers, cache: 'no-store' }
       );
+      if (res.status === 304 && this.snapshotCache) {
+        return this.snapshotCache;
+      }
       if (res.ok) {
-        return (await res.json()) as ErpSnapshot;
+        const snapshot = (await res.json()) as ErpSnapshot;
+        this.snapshotEtag = res.headers.get('etag');
+        this.snapshotCache = snapshot;
+        return snapshot;
       }
       const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
       throw new Error(
@@ -539,10 +551,20 @@ export class SupabaseBackendAdapter implements BackendAdapter {
     if (this.useFirebaseAuth) {
       const { getFirebaseAuthHeaders } = await import('../firebase/auth');
       const headers = await getFirebaseAuthHeaders();
+      const baseRevisions: Record<string, string> = {};
+      for (const rec of records) {
+        const revision = (rec as { _revision?: unknown })._revision;
+        if (typeof revision === 'string' && revision) baseRevisions[rec.id] = revision;
+      }
       const res = await fetch('/api/uat/erp', {
         method: 'PUT',
         headers,
-        body: JSON.stringify({ schoolId: targetSchoolId, collection, records }),
+        body: JSON.stringify({
+          schoolId: targetSchoolId,
+          collection,
+          records,
+          ...(Object.keys(baseRevisions).length > 0 ? { baseRevisions } : {}),
+        }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };

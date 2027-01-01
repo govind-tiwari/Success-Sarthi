@@ -97,6 +97,12 @@ class UatApiRepository(
     override val isProductionScope: Boolean = envConfig.isProduction
 
     private val schoolId: String get() = envConfig.schoolId
+
+    // Conditional snapshot fetch (ETag/304). Cache is keyed by school +
+    // token fingerprint so a different signed-in user never reuses it.
+    private var snapshotEtag: String? = null
+    private var snapshotCacheKey: String? = null
+    private var snapshotCache: ErpSnapshot? = null
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     override suspend fun checkHealth(): HealthStatus {
@@ -193,8 +199,34 @@ class UatApiRepository(
     }
 
     override suspend fun loadErpSnapshot(idToken: String): ErpSnapshot {
-        val raw = api.get("/api/uat/erp?schoolId=${enc(schoolId)}", bearerToken = idToken)
-        return api.json.decodeFromString(ErpSnapshot.serializer(), raw)
+        val cacheKey = "$schoolId:${idToken.hashCode()}"
+        val headers = if (snapshotCacheKey == cacheKey && !snapshotEtag.isNullOrBlank()) {
+            mapOf("If-None-Match" to snapshotEtag!!)
+        } else {
+            emptyMap()
+        }
+        val raw = api.getRaw(
+            "/api/uat/erp?schoolId=${enc(schoolId)}",
+            bearerToken = idToken,
+            extraHeaders = headers,
+        )
+        if (raw.statusCode == 304) {
+            snapshotCache?.takeIf { snapshotCacheKey == cacheKey }?.let { return it }
+            // No usable cache (should not happen): refetch unconditionally.
+            val retry = api.get("/api/uat/erp?schoolId=${enc(schoolId)}", bearerToken = idToken)
+            return api.json.decodeFromString(ErpSnapshot.serializer(), retry)
+        }
+        if (raw.statusCode !in 200..299) {
+            throw ApiException(
+                raw.statusCode,
+                "Snapshot load failed (HTTP ${raw.statusCode}). Check the app environment/server."
+            )
+        }
+        val snapshot = api.json.decodeFromString(ErpSnapshot.serializer(), raw.body)
+        snapshotEtag = raw.header("ETag")
+        snapshotCacheKey = cacheKey
+        snapshotCache = snapshot
+        return snapshot
     }
 
     override suspend fun <T : Any> upsertRecords(
@@ -295,6 +327,14 @@ class UatApiRepository(
             if (approvalStatus != null) put("approvalStatus", approvalStatus)
         }.toString()
         api.patch("/api/admin/users", payload, bearerToken = idToken)
+    }
+
+    override suspend fun retryNotification(idToken: String, notificationId: String) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId)
+            put("notificationId", notificationId)
+        }.toString()
+        api.post("/api/admin/notifications/retry", payload, bearerToken = idToken)
     }
 
     override suspend fun resetStudentPassword(
@@ -505,6 +545,13 @@ class UatApiRepository(
         }.getOrElse {
             api.json.decodeFromString(FeeOfferDto.serializer(), raw)
         }
+    }
+
+    override suspend fun deleteFeeOffer(idToken: String, offerId: String) {
+        api.delete(
+            "/api/fees/offers?id=${enc(offerId)}&schoolId=${enc(schoolId)}",
+            bearerToken = idToken,
+        )
     }
 
     override suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String?): FeeQuoteDto {

@@ -34,6 +34,7 @@ export const DEFAULT_WEBSITE_CONFIG: WebsiteConfig = {
   nfcTitle: 'Smart Card',
   nfcSubtitle: 'Instant check-in & parent alerts',
   footerText: 'Official School Website & Parent Portal',
+  inventoryEnabled: false,
   sections: [
     {
       id: 'topper',

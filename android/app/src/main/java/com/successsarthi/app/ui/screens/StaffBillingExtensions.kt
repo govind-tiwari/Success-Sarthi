@@ -750,7 +750,23 @@ fun AdminOffersManagerTab(
     var amountOrBpsText by remember { mutableStateOf("") }
     var minMonthsText by remember { mutableStateOf("1") }
     var expiryDate by remember { mutableStateOf("") }
+    var startDate by remember { mutableStateOf("") }
+    var maxRedemptionsText by remember { mutableStateOf("") }
+    var studentIdsCsv by remember { mutableStateOf("") }
+    var bundleMonthsText by remember { mutableStateOf("3") }
+    var applicablePeriodsCsv by remember { mutableStateOf("") }
+    var editingOfferId by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteOfferId by remember { mutableStateOf<String?>(null) }
     var formError by remember { mutableStateOf<String?>(null) }
+
+    fun resetOfferForm() {
+        editingOfferId = null
+        code = ""; title = ""; description = ""; amountOrBpsText = ""
+        expiryDate = ""; startDate = ""; maxRedemptionsText = ""
+        studentIdsCsv = ""; classNamesCsv = ""; applicablePeriodsCsv = ""
+        minMonthsText = "1"; bundleMonthsText = "3"
+        offerType = "fixed"; scope = "global"; isPublic = true; formError = null
+    }
 
     LaunchedEffect(Unit) {
         vm?.loadAdminBillingData()
@@ -773,7 +789,7 @@ fun AdminOffersManagerTab(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Create Offer / Bundle", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text(if (editingOfferId == null) "Create Offer / Bundle" else "Edit Offer / Bundle", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     OutlinedTextField(
                         value = code,
                         onValueChange = {
@@ -826,6 +842,15 @@ fun AdminOffersManagerTab(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (scope == "student") {
+                        OutlinedTextField(
+                            value = studentIdsCsv,
+                            onValueChange = { studentIdsCsv = it },
+                            label = { Text("Target Student IDs (comma-separated)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = amountOrBpsText,
@@ -860,6 +885,40 @@ fun AdminOffersManagerTab(
                         },
                         label = { Text("Expiry Date * (YYYY-MM-DD)") },
                         placeholder = { Text("2027-03-31") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = startDate,
+                            onValueChange = { startDate = it.trim(); formError = null },
+                            label = { Text("Start Date (YYYY-MM-DD, optional)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = maxRedemptionsText,
+                            onValueChange = { maxRedemptionsText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Max Redemptions (optional)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (offerType == "bundle") {
+                        OutlinedTextField(
+                            value = bundleMonthsText,
+                            onValueChange = { bundleMonthsText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Bundle Months") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = applicablePeriodsCsv,
+                        onValueChange = { applicablePeriodsCsv = it },
+                        label = { Text("Applicable Periods (YYYY-MM, comma-separated, optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -900,6 +959,18 @@ fun AdminOffersManagerTab(
                                     formError = "Expiry date must be in YYYY-MM-DD format."
                                     return@Button
                                 }
+                                startDate.isNotBlank() && !isoDateRegex.matches(startDate.trim()) -> {
+                                    formError = "Start date must be in YYYY-MM-DD format."
+                                    return@Button
+                                }
+                                scope == "class" && classNamesCsv.isBlank() -> {
+                                    formError = "Enter at least one target class."
+                                    return@Button
+                                }
+                                scope == "student" && studentIdsCsv.isBlank() -> {
+                                    formError = "Enter at least one target student ID."
+                                    return@Button
+                                }
                             }
                             formError = null
                             val minM = minMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: 1
@@ -910,11 +981,14 @@ fun AdminOffersManagerTab(
                                 (rupeesTextToPaise(amountOrBpsText) ?: 0L).toInt()
                             } else 0
                             val bundleTotal = if (offerType == "bundle") rupeesTextToPaise(amountOrBpsText) else null
-                            val bundleMonthsVal = if (offerType == "bundle") minM else null
+                            val bundleMonthsVal = if (offerType == "bundle") (bundleMonthsText.toIntOrNull()?.coerceAtLeast(1) ?: minM) else null
                             val targets = classNamesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            val studentTargets = studentIdsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                            val periods = applicablePeriodsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                             val effectivePublic = if (scope == "student") false else isPublic
                             vm?.saveFeeOffer(
                                 offer = FeeOfferDto(
+                                    id = editingOfferId.orEmpty(),
                                     schoolId = state.envConfig.schoolId,
                                     code = cleanCode,
                                     title = title.trim(),
@@ -922,32 +996,29 @@ fun AdminOffersManagerTab(
                                     offerType = offerType,
                                     scope = scope,
                                     isPublic = effectivePublic,
-                                    targetClassNames = targets,
+                                    targetClassNames = if (scope == "class") targets else emptyList(),
+                                    targetStudentIds = if (scope == "student") studentTargets else emptyList(),
                                     discountPaise = discountPaise,
                                     discountBps = discountBps,
                                     bundleMonths = bundleMonthsVal,
                                     bundleTotalPaise = bundleTotal,
+                                    applicablePeriods = periods,
                                     minMonths = minM,
+                                    startDate = startDate.trim().ifBlank { null },
                                     expiryDate = cleanExpiry,
+                                    maxRedemptions = maxRedemptionsText.toIntOrNull()?.takeIf { it >= 1 },
                                     isActive = true,
                                 ),
-                                isEdit = false,
+                                isEdit = editingOfferId != null,
                             ) { ok ->
-                                if (ok) {
-                                    code = ""
-                                    title = ""
-                                    description = ""
-                                    amountOrBpsText = ""
-                                    expiryDate = ""
-                                    formError = null
-                                }
+                                if (ok) resetOfferForm()
                             }
                         },
                         enabled = !state.isBusy("fee_offer_save"),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Save Offer")
+                        Text(if (editingOfferId == null) "Save Offer" else "Update Offer")
                     }
                 }
             }
@@ -994,6 +1065,45 @@ fun AdminOffersManagerTab(
                                     vm?.saveFeeOffer(offer.copy(isActive = !offer.isActive), isEdit = true)
                                 }) {
                                     Text(if (offer.isActive) "Disable" else "Enable")
+                                }
+                                TextButton(onClick = {
+                                    editingOfferId = offer.id
+                                    code = offer.code
+                                    title = offer.title
+                                    description = offer.description
+                                    offerType = offer.offerType
+                                    scope = offer.scope
+                                    isPublic = offer.isPublic
+                                    classNamesCsv = offer.targetClassNames.joinToString(", ")
+                                    studentIdsCsv = offer.targetStudentIds.joinToString(", ")
+                                    amountOrBpsText = when (offer.offerType) {
+                                        "percentage" -> (offer.discountBps / 100.0).toString().trimEnd('0').trimEnd('.')
+                                        "bundle" -> ((offer.bundleTotalPaise ?: 0L) / 100.0).toString().trimEnd('0').trimEnd('.')
+                                        else -> (offer.discountPaise / 100.0).toString().trimEnd('0').trimEnd('.')
+                                    }
+                                    minMonthsText = offer.minMonths.coerceAtLeast(1).toString()
+                                    bundleMonthsText = (offer.bundleMonths ?: 3).toString()
+                                    applicablePeriodsCsv = offer.applicablePeriods.joinToString(", ")
+                                    startDate = offer.startDate.orEmpty()
+                                    expiryDate = offer.expiryDate.orEmpty()
+                                    maxRedemptionsText = offer.maxRedemptions?.toString().orEmpty()
+                                    formError = null
+                                }) {
+                                    Text("Edit")
+                                }
+                                if (confirmDeleteOfferId == offer.id) {
+                                    TextButton(
+                                        onClick = {
+                                            confirmDeleteOfferId = null
+                                            vm?.deleteFeeOffer(offer)
+                                        },
+                                        enabled = !state.isBusy("fee_offer_delete_${offer.id}"),
+                                    ) { Text("Confirm Delete") }
+                                    TextButton(onClick = { confirmDeleteOfferId = null }) { Text("Cancel") }
+                                } else {
+                                    TextButton(onClick = { confirmDeleteOfferId = offer.id }) {
+                                        Text("Delete")
+                                    }
                                 }
                             }
                         }

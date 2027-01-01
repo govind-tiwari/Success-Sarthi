@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HealthAndSafety
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
@@ -115,7 +116,9 @@ import com.successsarthi.app.data.model.ImpersonationActionRequest
 import com.successsarthi.app.data.model.ImpersonationStateResponse
 import com.successsarthi.app.data.model.StepUpRequiredException
 import com.successsarthi.app.data.model.SuperAdminUsersResponse
+import com.successsarthi.app.BuildConfig
 import com.successsarthi.app.data.network.ApiClient
+import com.successsarthi.app.data.network.HttpAttemptMetrics
 import com.successsarthi.app.data.repository.DeveloperRepository
 import com.successsarthi.app.ui.components.ErpListSkeleton
 import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
@@ -156,6 +159,7 @@ private enum class DevTab(val label: String, val icon: ImageVector) {
     ERRORS("Errors", Icons.Outlined.BugReport),
     IMPERSONATE("Impersonate", Icons.Outlined.SupervisorAccount),
     AUDIT("Audit", Icons.Outlined.History),
+    PERFORMANCE("Performance", Icons.Outlined.Speed),
 }
 
 private enum class DbSubTab(val label: String) {
@@ -210,6 +214,11 @@ fun DeveloperControlPlaneScreen(
 
     // 1. Health state
     var health by remember { mutableStateOf<DevHealthResponse?>(null) }
+    var perfRefreshTick by remember { mutableIntStateOf(0) }
+    var healthPingMs by remember { mutableStateOf<Long?>(null) }
+    var healthPingError by remember { mutableStateOf<String?>(null) }
+    var dbPingMs by remember { mutableStateOf<Long?>(null) }
+    var dbPingError by remember { mutableStateOf<String?>(null) }
 
     // 2. Config state
     var configEnv by remember {
@@ -296,6 +305,34 @@ fun DeveloperControlPlaneScreen(
         val resp = repository.getHealth(idToken)
         health = resp
         mfaConfigured = resp.mfaConfigured
+    } }
+
+    fun loadPerformance() { runWithHandling(retryOnStepUp = { loadPerformance() }) {
+        val healthStart = System.nanoTime()
+        try {
+            val resp = repository.getHealth(idToken)
+            health = resp
+            mfaConfigured = resp.mfaConfigured
+            healthPingMs = (System.nanoTime() - healthStart) / 1_000_000L
+            healthPingError = null
+        } catch (e: Exception) {
+            healthPingMs = (System.nanoTime() - healthStart) / 1_000_000L
+            healthPingError = e.message ?: "Health ping failed"
+            throw e
+        }
+        val dbStart = System.nanoTime()
+        try {
+            dbHealthJson = repository.getDatabaseHealthRaw(idToken, stepUpToken)
+            dbPingMs = (System.nanoTime() - dbStart) / 1_000_000L
+            dbPingError = null
+        } catch (e: StepUpRequiredException) {
+            dbPingMs = (System.nanoTime() - dbStart) / 1_000_000L
+            dbPingError = "Step-up required for database health"
+        } catch (e: Exception) {
+            dbPingMs = (System.nanoTime() - dbStart) / 1_000_000L
+            dbPingError = e.message ?: "Database ping failed"
+        }
+        perfRefreshTick += 1
     } }
 
     fun loadConfig(targetEnv: String = configEnv) { runWithHandling(retryOnStepUp = { loadConfig(targetEnv) }) {
@@ -403,6 +440,7 @@ fun DeveloperControlPlaneScreen(
                 searchPicker()
             }
             DevTab.AUDIT -> loadAudit()
+            DevTab.PERFORMANCE -> loadPerformance()
         }
     }
 
@@ -791,6 +829,22 @@ fun DeveloperControlPlaneScreen(
                     onNextPage = {
                         val next = auditPageInfo?.nextOffset ?: (auditOffset + DEFAULT_PAGE_SIZE)
                         loadAudit(offset = next)
+                    },
+                )
+                DevTab.PERFORMANCE -> PerformanceTabContent(
+                    refreshTick = perfRefreshTick,
+                    health = health,
+                    healthPingMs = healthPingMs,
+                    healthPingError = healthPingError,
+                    dbPingMs = dbPingMs,
+                    dbPingError = dbPingError,
+                    apiBaseUrl = apiBaseUrl,
+                    buildEnvironment = buildEnvironment,
+                    isLoading = isLoading,
+                    onPing = { loadPerformance() },
+                    onClearAttempts = {
+                        HttpAttemptMetrics.clear()
+                        perfRefreshTick += 1
                     },
                 )
             }
@@ -2302,6 +2356,134 @@ private fun DevMiniMetric(label: String, value: String, alert: Boolean, modifier
                 color = if (alert) DevPalette.ProdFg else DevPalette.Ink,
                 fontWeight = FontWeight.Bold,
             )
+        }
+    }
+}
+
+
+@Composable
+private fun PerformanceTabContent(
+    refreshTick: Int,
+    health: DevHealthResponse?,
+    healthPingMs: Long?,
+    healthPingError: String?,
+    dbPingMs: Long?,
+    dbPingError: String?,
+    apiBaseUrl: String,
+    buildEnvironment: String,
+    isLoading: Boolean,
+    onPing: () -> Unit,
+    onClearAttempts: () -> Unit,
+) {
+    // Genuine measured data only: device-side HTTP attempt timings recorded
+    // by ApiClient, live health/database ping round-trips, and device/app
+    // diagnostics. No browser metrics are shown or invented.
+    val attempts = remember(refreshTick) { HttpAttemptMetrics.snapshot() }
+    val avgMs = if (attempts.isEmpty()) null else attempts.sumOf { it.elapsedMs } / attempts.size
+    val slowestMs = attempts.maxOfOrNull { it.elapsedMs }
+    val failures = attempts.count { it.statusCode == null || (it.statusCode ?: 0) >= 400 }
+    val runtime = Runtime.getRuntime()
+    val usedHeapMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
+    val maxHeapMb = runtime.maxMemory() / (1024 * 1024)
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item {
+            DevCard {
+                Text("Performance & Diagnostics", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Measured on this device only: HTTP attempt timings, live API/database ping, and app diagnostics.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DevPalette.InkMuted,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DevMiniMetric("Attempts", attempts.size.toString(), false, Modifier.weight(1f))
+                    DevMiniMetric("Avg", avgMs?.let { "${it}ms" } ?: "-", false, Modifier.weight(1f))
+                    DevMiniMetric("Slowest", slowestMs?.let { "${it}ms" } ?: "-", (slowestMs ?: 0) >= 2000, Modifier.weight(1f))
+                    DevMiniMetric("Failed", failures.toString(), failures > 0, Modifier.weight(1f))
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onPing, enabled = !isLoading, modifier = Modifier.weight(1f)) {
+                        Text(if (isLoading) "Pinging..." else "Ping API + Database")
+                    }
+                    OutlinedButton(onClick = onClearAttempts, modifier = Modifier.weight(1f)) {
+                        Text("Clear Attempts")
+                    }
+                }
+            }
+        }
+        item {
+            DevCard {
+                Text("Live Ping (measured round-trip)", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    "Developer health: ${healthPingMs?.let { "${it}ms" } ?: "not measured yet"}" +
+                        (healthPingError?.let { " · $it" } ?: "") +
+                        (health?.let { " · overall ${it.overall}" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DevPalette.InkMuted,
+                )
+                Text(
+                    "Database health: ${dbPingMs?.let { "${it}ms" } ?: "not measured yet"}" +
+                        (dbPingError?.let { " · $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DevPalette.InkMuted,
+                )
+                health?.services?.forEach { svc ->
+                    Text(
+                        "${svc.label.ifBlank { svc.id }}: ${svc.status}" + (svc.latencyMs?.let { " · ${it}ms server probe" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DevPalette.InkMuted,
+                    )
+                }
+            }
+        }
+        item {
+            DevCard {
+                Text("Device & App", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("App: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $buildEnvironment", style = MaterialTheme.typography.bodySmall, color = DevPalette.InkMuted)
+                Text("API: $apiBaseUrl", style = MaterialTheme.typography.bodySmall, color = DevPalette.InkMuted)
+                Text(
+                    "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DevPalette.InkMuted,
+                )
+                Text("Heap: ${usedHeapMb}MB used / ${maxHeapMb}MB max", style = MaterialTheme.typography.bodySmall, color = DevPalette.InkMuted)
+            }
+        }
+        if (attempts.isEmpty()) {
+            item { DevEmptyState("No HTTP attempts recorded yet in this app session. Use the app, then return here.") }
+        } else {
+            items(attempts, key = { "${it.atEpochMs}-${it.method}-${it.path}-${it.elapsedMs}" }) { attempt ->
+                DevCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("${attempt.method} ${attempt.path}", color = DevPalette.Ink, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                attempt.error?.let { "Error: $it" } ?: "HTTP ${attempt.statusCode}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DevPalette.InkMuted,
+                            )
+                        }
+                        Text(
+                            "${attempt.elapsedMs}ms",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (attempt.elapsedMs >= 2000) DevPalette.WarnFg else DevPalette.Accent,
+                            fontFamily = JetBrainsMonoFont,
+                        )
+                    }
+                }
+            }
         }
     }
 }

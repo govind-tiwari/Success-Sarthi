@@ -38,7 +38,9 @@ import com.successsarthi.app.data.model.FeeReminderResponse
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
+import com.successsarthi.app.data.model.InventoryItem
 import com.successsarthi.app.data.model.NoticeRecord
+import com.successsarthi.app.data.model.newRecordId
 import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.data.model.PortalModuleKey
 import com.successsarthi.app.data.model.PublicClassSummary
@@ -88,6 +90,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
+const val ROLE_PREVIEW_READ_ONLY_MESSAGE =
+    "Role preview is read-only. Exit role preview from the top menu to make changes as Owner."
+
 enum class AppRoute {
     PUBLIC_HOME,
     FORCE_PASSWORD_RESET,
@@ -136,6 +141,8 @@ data class SarthiUiState(
     // Staff / Teacher / Executive / Owner ERP state
     val erpSnapshot: ErpSnapshot? = null,
     val adminConsole: AdminConsoleData? = null,
+    /** Owner role-preview (read-only). Null = acting as the real role. */
+    val previewRole: String? = null,
     val lastScannedNfcCode: String? = null,
 
     // Dedicated NFC Reader (Mode A) & Virtual Card (Mode B) state
@@ -205,6 +212,96 @@ class SarthiViewModel(
     )
     val uiState: StateFlow<SarthiUiState> = _uiState.asStateFlow()
 
+    fun isRolePreviewing(): Boolean = _uiState.value.previewRole != null
+
+    /**
+     * Sets/clears owner role-preview. Only an approved owner (not super
+     * admin) may preview; previewing never changes the server token role.
+     */
+    fun setPreviewRole(role: String?) {
+        val staff = _uiState.value.staffSession
+        val canPreview = Permissions.isOwner(staff?.role) &&
+            Permissions.isApproved(staff?.approvalStatus) &&
+            !Permissions.isSuperAdmin(staff?.role)
+        val next = if (canPreview && role != null && !Permissions.isOwner(role)) role else null
+        _uiState.update {
+            it.copy(
+                previewRole = next,
+                statusMessage = if (next != null) {
+                    "Previewing as ${Permissions.roleDisplayLabel(next)}. $ROLE_PREVIEW_READ_ONLY_MESSAGE"
+                } else if (it.previewRole != null) {
+                    "Exited role preview. You are acting as Owner."
+                } else {
+                    it.statusMessage
+                },
+                errorMessage = null,
+            )
+        }
+    }
+
+    /** ViewModel-level write guard for every mutation path while previewing. */
+    fun blockIfRolePreviewing(): Boolean {
+        if (_uiState.value.previewRole == null) return false
+        _uiState.update { it.copy(errorMessage = ROLE_PREVIEW_READ_ONLY_MESSAGE) }
+        return true
+    }
+
+    /**
+     * Client-side snapshot filtering for role preview, mirroring the server
+     * snapshot role collections (src/app/api/uat/erp/route.ts) as far as the
+     * Android model allows. Preview data therefore matches what that role
+     * would receive from the server, not the owner's full snapshot.
+     */
+    fun filteredSnapshotForPreview(snapshot: ErpSnapshot): ErpSnapshot {
+        val preview = _uiState.value.previewRole ?: return snapshot
+        fun can(module: PortalModuleKey): Boolean =
+            Permissions.canAccessModule(preview, "approved", module)
+        val people = can(PortalModuleKey.PEOPLE)
+        val attendance = can(PortalModuleKey.ATTENDANCE)
+        val academics = can(PortalModuleKey.ACADEMICS)
+        val billing = can(PortalModuleKey.BILLING)
+        val operations = can(PortalModuleKey.OPERATIONS)
+        val notices = can(PortalModuleKey.NOTICES)
+        val adminConsole = Permissions.canReadAdminConsole(preview, "approved")
+        val isParent = preview.trim().lowercase() in setOf("parent", "student_parent")
+        val settings = if (isParent) {
+            snapshot.settings.copy(
+                dbProvider = "",
+                r2BucketName = "",
+                r2PublicBaseUrl = "",
+                schoolGstin = "",
+                studentIdPrefix = "",
+                studentIdNextSeq = 0,
+                studentIdPadding = 0,
+                studentIdSuffix = "",
+                coachingIdPrefix = null,
+                coachingIdNextSeq = null,
+                coachingIdPadding = null,
+                coachingIdSuffix = null,
+                websiteDraft = null,
+                websiteHistory = null,
+            )
+        } else {
+            snapshot.settings.copy(websiteDraft = null, websiteHistory = null)
+        }
+        return snapshot.copy(
+            role = preview,
+            settings = settings,
+            classes = if (people || attendance || academics) snapshot.classes else emptyList(),
+            students = if (people || attendance || academics) snapshot.students else emptyList(),
+            staff = if (people || attendance) snapshot.staff else emptyList(),
+            admissions = if (people) snapshot.admissions else emptyList(),
+            readers = if (people) snapshot.readers else emptyList(),
+            attendance = if (attendance) snapshot.attendance else emptyList(),
+            inventory = if (operations) snapshot.inventory else emptyList(),
+            bills = if (billing) snapshot.bills else emptyList(),
+            notices = if (notices) snapshot.notices else emptyList(),
+            academics = if (academics) snapshot.academics else emptyList(),
+            audit_logs = if (adminConsole) snapshot.audit_logs else emptyList(),
+            users = if (adminConsole) snapshot.users else emptyList(),
+        )
+    }
+
     private val connectivityRegistered = AtomicBoolean(false)
     private val backendWarmedUp = AtomicBoolean(false)
     private var connectivityManagerRef: ConnectivityManager? = null
@@ -213,6 +310,13 @@ class SarthiViewModel(
     private var offlineBannerDismissJob: Job? = null
     private var lastSilentRefreshAtMs: Long = 0L
     private val tokenRefreshMutex = Mutex()
+
+    // Pending CSV import records with already-allocated IDs, kept so a
+    // retry of the same file reuses the same record/Login IDs instead of
+    // allocating new ones or duplicating students.
+    private var pendingCsvImportKey: Int? = null
+    private var pendingCsvImportRecords: List<StudentRecord> = emptyList()
+    private var pendingCsvImportDoneChunks: Int = 0
 
     init {
         viewModelScope.launch {
@@ -329,6 +433,7 @@ class SarthiViewModel(
     }
 
     private suspend fun autoSyncPendingNfcQueue() {
+        if (isRolePreviewing()) return
         val state = _uiState.value
         val staff = state.staffSession ?: return
         if (!Permissions.isApproved(staff.approvalStatus)) return
@@ -514,6 +619,7 @@ class SarthiViewModel(
         email: String,
         notes: String,
     ) {
+        if (blockIfRolePreviewing()) return
         submitAdmissionEnquiryWithDocument(
             applicantName = applicantName,
             targetClass = targetClass,
@@ -537,6 +643,7 @@ class SarthiViewModel(
         documentName: String?,
         onSuccess: () -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) return
         if (applicantName.isBlank() || guardianName.isBlank() || phone.trim().length < 8) {
             _uiState.update {
                 it.copy(
@@ -643,6 +750,7 @@ class SarthiViewModel(
         currentPassword: String?,
         onResult: (Boolean, String?) -> Unit,
     ) {
+        if (blockIfRolePreviewing()) { onResult(false, ROLE_PREVIEW_READ_ONLY_MESSAGE); return }
         val session = _uiState.value.studentSession ?: return
         val policyError = Permissions.validateNewStudentPassword(newPassword, session.loginId)
         if (policyError != null) {
@@ -860,6 +968,7 @@ class SarthiViewModel(
                     studentPortal = null,
                     erpSnapshot = null,
                     adminConsole = null,
+                    previewRole = null,
                     voluntaryPasswordChangeOpen = false,
                     lastAttendanceResult = null,
                     attendancePopupResult = null,
@@ -880,6 +989,7 @@ class SarthiViewModel(
     // ---- Mode A (NFC Reader) & Mode B (Virtual Student Card) ----
 
     fun openNfcReaderMode() {
+        if (blockIfRolePreviewing()) return
         val current = _uiState.value.route
         val staff = _uiState.value.staffSession ?: return
         if (!Permissions.canAccessModule(staff.role, staff.approvalStatus, PortalModuleKey.ATTENDANCE)) {
@@ -898,6 +1008,7 @@ class SarthiViewModel(
     }
 
     fun openVirtualCardMode() {
+        if (blockIfRolePreviewing()) return
         _uiState.update {
             it.copy(
                 statusMessage = "Virtual ID card is currently disabled. Please tap a physical RFID/NFC card.",
@@ -1006,6 +1117,7 @@ class SarthiViewModel(
     }
 
     fun processNfcCardRead(cardResult: CardReadResult) {
+        if (blockIfRolePreviewing()) return
         val state = _uiState.value
         val staff = state.staffSession ?: return
         if (state.nfcProcessingTap) return
@@ -1110,6 +1222,7 @@ class SarthiViewModel(
     }
 
     fun syncPendingNfcQueue() {
+        if (blockIfRolePreviewing()) return
         viewModelScope.launch {
             syncPendingNfcQueueInternal(silent = false)
         }
@@ -1183,12 +1296,14 @@ class SarthiViewModel(
     }
 
     fun setVirtualCardEnabled(enabled: Boolean) {
+        if (blockIfRolePreviewing()) return
         VirtualCardStateHolder.setEnabled(enabled)
     }
 
     // ---- Staff ERP Actions ----
 
     fun recordNfcTap(cardCode: String, eventType: String) {
+        if (blockIfRolePreviewing()) return
         val code = cardCode.trim()
         if (code.isBlank()) return
         val looksRawUid = Regex("^[0-9A-Fa-f:\\-\\s]{8,}$").matches(code)
@@ -1212,6 +1327,7 @@ class SarthiViewModel(
         selectAfterSave: Boolean = false,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run {
             onResult(false)
             return
@@ -1258,6 +1374,7 @@ class SarthiViewModel(
     }
 
     fun toggleReaderApproval(reader: CardReaderDevice) {
+        if (blockIfRolePreviewing()) return
         upsertReader(
             reader = reader.copy(approved = !reader.approved, lastSeen = "Updated from app"),
             selectAfterSave = !reader.approved,
@@ -1265,6 +1382,7 @@ class SarthiViewModel(
     }
 
     fun deleteReader(readerId: String, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run {
             onResult(false)
             return
@@ -1313,6 +1431,7 @@ class SarthiViewModel(
         gate: String = "Main Gate",
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val rawAndroidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull().orEmpty().replace(Regex("[^A-Za-z0-9]"), "").uppercase()
@@ -1351,6 +1470,7 @@ class SarthiViewModel(
         reason: String,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run {
             onResult(false)
             return
@@ -1413,6 +1533,7 @@ class SarthiViewModel(
     }
 
     fun updateAdmissionStatus(admission: AdmissionRecord, newStatus: String) {
+        if (blockIfRolePreviewing()) return
         val session = _uiState.value.staffSession ?: return
         val snapshot = _uiState.value.erpSnapshot ?: return
         val busyKey = "admission_${admission.id}"
@@ -1458,6 +1579,7 @@ class SarthiViewModel(
         address: String = "",
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         addStudentWithPhotoKey(
             name = name,
             className = className,
@@ -1505,9 +1627,10 @@ class SarthiViewModel(
         guardianEmail: String = "",
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("student_save")) return
+        if (_uiState.value.isBusy("student_save")) { onResult(false); return }
         val mergedPhones = normalizeGuardianPhones(guardianPhone, guardianPhones)
         val primaryPhone = mergedPhones.firstOrNull().orEmpty()
         if (name.isBlank() || guardianName.isBlank() || primaryPhone.isBlank()) {
@@ -1570,7 +1693,7 @@ class SarthiViewModel(
                 val cleanedCardCode = cardCode.trim().ifBlank { "NFC-${System.currentTimeMillis() % 100000}" }
                 val resolvedRollNo = customRollNo.trim().ifBlank { "${snapshot.students.size + 1}" }
                 val student = StudentRecord(
-                    id = "stu_${System.currentTimeMillis()}",
+                    id = newRecordId("stu"),
                     schoolId = _uiState.value.envConfig.schoolId,
                     loginId = studentId,
                     name = name.trim(),
@@ -1663,9 +1786,10 @@ class SarthiViewModel(
     }
 
     fun updateStudent(student: StudentRecord, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("student_save")) return
+        if (_uiState.value.isBusy("student_save")) { onResult(false); return }
         val trimmedLogin = student.loginId.trim()
         if (trimmedLogin.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Student ID cannot be empty.") }
@@ -1741,9 +1865,10 @@ class SarthiViewModel(
     }
 
     fun saveSchoolClass(schoolClass: SchoolClass, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("class_save")) return
+        if (_uiState.value.isBusy("class_save")) { onResult(false); return }
         val sectionsEnabled = snapshot.settings.areSectionsEnabled()
         if (schoolClass.name.isBlank() || (sectionsEnabled && schoolClass.section.isBlank())) {
             _uiState.update {
@@ -1755,7 +1880,7 @@ class SarthiViewModel(
             return
         }
         val record = schoolClass.copy(
-            id = schoolClass.id.ifBlank { "cls_${System.currentTimeMillis()}" },
+            id = schoolClass.id.ifBlank { newRecordId("cls") },
             schoolId = _uiState.value.envConfig.schoolId,
             section = if (sectionsEnabled) schoolClass.section.trim() else schoolClass.section.trim(),
         )
@@ -1787,9 +1912,10 @@ class SarthiViewModel(
     }
 
     fun saveStaffMember(staff: StaffRecord, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("staff_save")) return
+        if (_uiState.value.isBusy("staff_save")) { onResult(false); return }
         if (staff.name.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Staff name is required.") }
             onResult(false)
@@ -1811,7 +1937,7 @@ class SarthiViewModel(
             }
         }
         val record = staff.copy(
-            id = staff.id.ifBlank { "stf_${System.currentTimeMillis()}" },
+            id = staff.id.ifBlank { newRecordId("stf") },
             schoolId = _uiState.value.envConfig.schoolId,
             loginId = staff.loginId.ifBlank { "EMP-${System.currentTimeMillis() % 10000}" },
             cardUid = normalizedUid.ifBlank { null },
@@ -1844,6 +1970,7 @@ class SarthiViewModel(
     }
 
     fun submitExamMarks(request: SubmitMarksRequest, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("marks_submit")) return
@@ -1885,17 +2012,29 @@ class SarthiViewModel(
     }
 
     fun upsertContentItem(item: PublicContentItem, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("cms_save")) return
-        if (item.title.isBlank()) {
+        // Gallery photos are image-only: no title required when media exists.
+        // Do not drop saves while another CMS save is in flight; batch gallery
+        // uploads save one record per photo.
+        if (item.title.isBlank() && !(item.section == "gallery" && item.mediaUrl.isNotBlank())) {
             _uiState.update { it.copy(errorMessage = "Content title is required.") }
             onResult(false)
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val galleryKey = item.r2Key?.takeIf { it.isNotBlank() } ?: item.mediaUrl.takeIf { it.isNotBlank() }
         val record = item.copy(
-            id = item.id.ifBlank { "cms_${System.currentTimeMillis()}" },
+            id = item.id.ifBlank {
+                if (item.section == "gallery" && galleryKey != null) {
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(galleryKey.toByteArray(Charsets.UTF_8))
+                    "cms_gallery_" + digest.joinToString("") { "%02x".format(it) }.take(24)
+                } else {
+                    newRecordId("cms")
+                }
+            },
             schoolId = _uiState.value.envConfig.schoolId,
             updatedAt = today,
         )
@@ -1913,7 +2052,7 @@ class SarthiViewModel(
                     it.copy(
                         erpSnapshot = currentSnapshot.copy(content = updated),
                         publicContent = updated,
-                        statusMessage = "Saved website item '${record.title}'.",
+                        statusMessage = if (record.title.isBlank()) "Saved gallery photo." else "Saved website item '${record.title}'.",
                         errorMessage = null,
                     )
                 }
@@ -1928,6 +2067,7 @@ class SarthiViewModel(
     }
 
     fun deleteContentItem(id: String, onComplete: ((Boolean) -> Unit)? = null) {
+        if (blockIfRolePreviewing()) { onComplete?.invoke(false); return }
         val session = _uiState.value.staffSession ?: run {
             onComplete?.invoke(false)
             return
@@ -1973,6 +2113,7 @@ class SarthiViewModel(
         label: String,
         onComplete: ((Boolean, String?) -> Unit)? = null,
     ) {
+        if (blockIfRolePreviewing()) { onComplete?.invoke(false, ROLE_PREVIEW_READ_ONLY_MESSAGE); return }
         val session = _uiState.value.staffSession ?: run {
             val msg = "Sign in required to delete $label."
             _uiState.update { it.copy(errorMessage = msg) }
@@ -2037,6 +2178,7 @@ class SarthiViewModel(
     }
 
     fun resetStudentPassword(student: StudentRecord) {
+        if (blockIfRolePreviewing()) return
         val session = _uiState.value.staffSession ?: return
         val busyKey = "reset_pw_${student.id}"
         if (_uiState.value.isBusy(busyKey)) return
@@ -2058,59 +2200,418 @@ class SarthiViewModel(
         }
     }
 
-    fun createQuickBill(
+    /**
+     * Billing-counter create with the same side effects as web
+     * (App.tsx handleCreateBill): a paid bill reduces the student's feeDue by
+     * the non-inventory (tuition) line total, and sold inventory SKUs reduce
+     * stock only when the Website Builder inventory toggle is on. The bill id
+     * is derived from the caller-supplied idempotency key so a retry of the
+     * same form submission upserts the same bill instead of duplicating it;
+     * side effects are skipped when that bill already exists in the snapshot.
+     */
+    fun createCounterBill(
         student: StudentRecord,
-        label: String,
-        amount: Double,
+        items: List<BillLineItem>,
+        discount: Double,
+        lateFee: Double,
         paymentMode: String,
-        onResult: (Boolean) -> Unit = {},
+        status: String,
+        manualReference: String,
+        idempotencyKey: String,
+        onResult: (FeeBill?) -> Unit = {},
     ) {
-        val session = _uiState.value.staffSession ?: run { onResult(false); return }
-        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("bill_save")) return
-        if (amount <= 0.0 || label.isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Enter a valid bill label and amount.") }
-            onResult(false)
+        if (blockIfRolePreviewing()) { onResult(null); return }
+        val session = _uiState.value.staffSession ?: run { onResult(null); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(null); return }
+        if (_uiState.value.isBusy("bill_save")) { onResult(null); return }
+        val cleanItems = items.filter { it.label.isNotBlank() && it.qty > 0 && it.price >= 0.0 }
+        val cleanDiscount = discount.coerceAtLeast(0.0)
+        val cleanLateFee = lateFee.coerceAtLeast(0.0)
+        val cleanStatus = status.trim().lowercase(Locale.US).takeIf { it == "paid" || it == "pending" } ?: "paid"
+        val cleanMode = paymentMode.trim().lowercase(Locale.US)
+            .takeIf { it in setOf("upi", "cash", "razorpay", "cashfree", "cheque") } ?: "upi"
+        val inventoryEnabled = snapshot.settings.websiteConfig?.inventoryEnabled == true
+        val effectiveItems = if (inventoryEnabled) cleanItems else cleanItems.filter { it.sku.isNullOrBlank() }
+        val subtotal = effectiveItems.sumOf { it.price * it.qty }
+        if (effectiveItems.isEmpty() || subtotal <= 0.0) {
+            _uiState.update { it.copy(errorMessage = "Add at least one bill item with a valid amount.") }
+            onResult(null)
+            return
+        }
+        if (effectiveItems.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Inventory is off in Website Builder, so store items cannot be sold.") }
+            onResult(null)
+            return
+        }
+        val total = (subtotal - cleanDiscount + cleanLateFee).coerceAtLeast(0.0)
+        val billId = "bill_" + idempotencyKey.trim().ifBlank { newRecordId("bill") }
+            .replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)
+        snapshot.bills.firstOrNull { it.id == billId }?.let { existing ->
+            _uiState.update { it.copy(statusMessage = "Receipt ${existing.billNumber} already saved.", errorMessage = null) }
+            onResult(existing)
             return
         }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val billNumber = "SS-2026-" + System.currentTimeMillis().toString(36).uppercase(Locale.US) +
+            "-" + (1000..9999).random().toString()
+        val reference = manualReference.trim().take(80)
+        val gatewayEventId = when {
+            cleanStatus != "paid" -> null
+            reference.isNotBlank() -> "manual_ref_${cleanMode}_${billNumber}_$reference"
+            cleanMode == "razorpay" || cleanMode == "cashfree" -> "manual_ref_${cleanMode}_$billNumber"
+            else -> null
+        }
         val bill = FeeBill(
-            id = "bill_${System.currentTimeMillis()}",
+            id = billId,
             schoolId = _uiState.value.envConfig.schoolId,
-            billNumber = "INV-${today.replace("-", "")}-${(snapshot.bills.size + 1).toString().padStart(3, '0')}",
+            billNumber = billNumber,
             studentId = student.id,
             studentName = student.name,
-            className = com.successsarthi.app.data.model.formatClassLabel(
+            className = formatClassLabel(
                 student.className,
                 student.section,
                 snapshot.settings.areSectionsEnabled(),
             ),
-            items = listOf(BillLineItem(label = label.trim(), qty = 1, price = amount)),
-            subtotal = amount,
-            total = amount,
-            paymentMode = paymentMode,
-            status = "paid",
+            items = effectiveItems,
+            subtotal = subtotal,
+            discount = cleanDiscount,
+            lateFee = cleanLateFee,
+            total = total,
+            paymentMode = cleanMode,
+            status = cleanStatus,
+            gatewayEventId = gatewayEventId,
             dateKey = today,
             createdAt = today,
         )
         viewModelScope.launch {
             setBusy("bill_save", true)
             try {
-                repo.upsertRecords(session.idToken, "bills", listOf(bill), FeeBill.serializer())
-                _uiState.update {
-                    val currentSnapshot = it.erpSnapshot ?: snapshot
-                    it.copy(
-                        erpSnapshot = currentSnapshot.copy(bills = listOf(bill) + currentSnapshot.bills),
-                        statusMessage = "Saved receipt ${bill.billNumber}.",
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.upsertRecords(token, "bills", listOf(bill), FeeBill.serializer())
+                applyBillSideEffects(token, snapshot, bill, direction = +1, adjustStock = true, adjustFee = true)
+                _uiState.update { current ->
+                    val currentSnapshot = current.erpSnapshot ?: snapshot
+                    current.copy(
+                        erpSnapshot = currentSnapshot.copy(
+                            bills = listOf(bill) + currentSnapshot.bills.filterNot { it.id == bill.id },
+                            students = adjustStudentFeeDue(currentSnapshot.students, bill, +1),
+                            inventory = adjustInventoryStock(currentSnapshot, bill, +1),
+                        ),
+                        statusMessage = "Saved receipt ${bill.billNumber} (${bill.status}).",
+                        errorMessage = null,
+                    )
+                }
+                onResult(bill)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save bill.") }
+                onResult(null)
+            } finally {
+                setBusy("bill_save", false)
+            }
+        }
+    }
+
+    private fun adjustStudentFeeDue(students: List<StudentRecord>, bill: FeeBill, direction: Int): List<StudentRecord> {
+        if (bill.status != "paid" && direction > 0) return students
+        val tuitionTotal = bill.items.filter { it.sku.isNullOrBlank() }.sumOf { it.price * it.qty }
+        if (tuitionTotal <= 0.0) return students
+        return students.map { student ->
+            if (student.id != bill.studentId) student
+            else student.copy(feeDue = (student.feeDue - direction * tuitionTotal).coerceAtLeast(0.0))
+        }
+    }
+
+    private fun adjustInventoryStock(snapshot: ErpSnapshot, bill: FeeBill, direction: Int): List<InventoryItem> {
+        if (snapshot.settings.websiteConfig?.inventoryEnabled != true) return snapshot.inventory
+        val soldBySku = bill.items.filter { !it.sku.isNullOrBlank() }
+            .groupBy { it.sku!!.trim() }
+            .mapValues { (_, lines) -> lines.sumOf { it.qty } }
+        if (soldBySku.isEmpty()) return snapshot.inventory
+        return snapshot.inventory.map { item ->
+            val qty = soldBySku[item.sku] ?: return@map item
+            item.copy(stock = (item.stock - direction * qty).coerceAtLeast(0))
+        }
+    }
+
+    private suspend fun applyBillSideEffects(
+        token: String,
+        snapshot: ErpSnapshot,
+        bill: FeeBill,
+        direction: Int,
+        adjustStock: Boolean,
+        adjustFee: Boolean,
+    ) {
+        val updatedStudents = if (!adjustFee) emptyList() else adjustStudentFeeDue(snapshot.students, bill, direction)
+            .filter { updated -> snapshot.students.firstOrNull { it.id == updated.id }?.feeDue != updated.feeDue }
+        if (updatedStudents.isNotEmpty()) {
+            repo.upsertRecords(token, "students", updatedStudents, StudentRecord.serializer())
+        }
+        val updatedInventory = if (!adjustStock) emptyList() else adjustInventoryStock(snapshot, bill, direction)
+            .filter { updated -> snapshot.inventory.firstOrNull { it.id == updated.id }?.stock != updated.stock }
+        if (updatedInventory.isNotEmpty()) {
+            repo.upsertRecords(token, "inventory", updatedInventory, InventoryItem.serializer())
+        }
+    }
+
+    /**
+     * Mark-paid / return with web-identical feeDue and stock adjustments.
+     * direction: mark paid applies the paid side effects, return reverses them.
+     */
+    fun updateBillStatus(bill: FeeBill, newStatus: String, reason: String? = null, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        val busyKey = "bill_status_${bill.id}"
+        if (_uiState.value.isBusy(busyKey)) { onResult(false); return }
+        val current = snapshot.bills.firstOrNull { it.id == bill.id } ?: bill
+        if (current.status == newStatus) { onResult(true); return }
+        val allowedTransition =
+            (current.status == "pending" && newStatus == "paid") ||
+                (current.status == "paid" && newStatus == "returned")
+        if (!allowedTransition) {
+            _uiState.update { it.copy(errorMessage = "Bill ${bill.billNumber} cannot move from ${current.status} to $newStatus.") }
+            onResult(false)
+            return
+        }
+        val updated = current.copy(
+            status = newStatus,
+            reason = reason?.trim()?.takeIf { it.isNotBlank() } ?: current.reason,
+        )
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.upsertRecords(token, "bills", listOf(updated), FeeBill.serializer())
+                when {
+                    // Stock was already decremented when the bill was created
+                    // (web parity), so mark-paid only settles feeDue.
+                    newStatus == "paid" && current.status != "paid" ->
+                        applyBillSideEffects(token, snapshot, updated, direction = +1, adjustStock = false, adjustFee = true)
+                    newStatus == "returned" && current.status == "paid" ->
+                        applyBillSideEffects(token, snapshot, current, direction = -1, adjustStock = true, adjustFee = true)
+                    else -> Unit
+                }
+                _uiState.update { state ->
+                    val currentSnapshot = state.erpSnapshot ?: snapshot
+                    val adjusted = when {
+                        newStatus == "paid" && current.status != "paid" -> currentSnapshot.copy(
+                            students = adjustStudentFeeDue(currentSnapshot.students, updated, +1),
+                        )
+                        newStatus == "returned" && current.status == "paid" -> currentSnapshot.copy(
+                            students = adjustStudentFeeDue(currentSnapshot.students, current, -1),
+                            inventory = adjustInventoryStock(currentSnapshot, current, -1),
+                        )
+                        else -> currentSnapshot
+                    }
+                    state.copy(
+                        erpSnapshot = adjusted.copy(
+                            bills = adjusted.bills.map { if (it.id == updated.id) updated else it },
+                        ),
+                        statusMessage = if (newStatus == "paid") "Marked ${updated.billNumber} as paid."
+                            else "Returned ${updated.billNumber}.",
                         errorMessage = null,
                     )
                 }
                 onResult(true)
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to save bill.") }
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to update ${bill.billNumber}.") }
                 onResult(false)
             } finally {
-                setBusy("bill_save", false)
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
+    /** Delete a pending/returned/cancelled bill; pending deletes restore stock. */
+    fun deleteBill(bill: FeeBill, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
+        val current = snapshot.bills.firstOrNull { it.id == bill.id } ?: bill
+        if (current.status !in setOf("pending", "returned", "cancelled")) {
+            _uiState.update { it.copy(errorMessage = "Only pending, returned or cancelled bills can be deleted.") }
+            onResult(false)
+            return
+        }
+        val busyKey = "bills_del_${bill.id}"
+        if (_uiState.value.isBusy(busyKey)) { onResult(false); return }
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.deleteRecord(token, "bills", current.id)
+                if (current.status == "pending") {
+                    applyBillSideEffects(token, snapshot, current, direction = -1, adjustStock = true, adjustFee = false)
+                }
+                _uiState.update { state ->
+                    val currentSnapshot = state.erpSnapshot ?: snapshot
+                    state.copy(
+                        erpSnapshot = currentSnapshot.copy(
+                            bills = currentSnapshot.bills.filterNot { it.id == current.id },
+                            inventory = if (current.status == "pending") {
+                                adjustInventoryStock(currentSnapshot, current, -1)
+                            } else {
+                                currentSnapshot.inventory
+                            },
+                        ),
+                        statusMessage = "Deleted bill ${current.billNumber}.",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to delete bill.") }
+                onResult(false)
+            } finally {
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
+    /**
+     * Student CSV import (phase 4 hardened, mirrors web rules):
+     * Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional),
+     * FeeDue(optional, blank = 0). RFC 4180 parsing; class and real guardian
+     * phone required; no fake phone/card code; duplicate LoginId/CardCode
+     * abort before ID allocation; per-class roll numbers; fee-plan
+     * enrollment is not automatic. Saves in chunks of 50 with retry reusing
+     * the same allocated record/Login IDs.
+     */
+    fun importStudentsCsv(csvText: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (blockIfRolePreviewing()) {
+            onResult(false, ROLE_PREVIEW_READ_ONLY_MESSAGE)
+            return
+        }
+        val session = _uiState.value.staffSession ?: run { onResult(false, "Sign in required."); return }
+        val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false, "Data not loaded yet."); return }
+        if (_uiState.value.isBusy("student_csv_import")) { onResult(false, "Import already running."); return }
+
+        val importKey = csvText.hashCode()
+        val isRetry = pendingCsvImportKey == importKey && pendingCsvImportRecords.isNotEmpty()
+
+        viewModelScope.launch {
+            setBusy("student_csv_import", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val parsed: List<StudentRecord>
+                if (isRetry) {
+                    parsed = pendingCsvImportRecords
+                } else {
+                    val result = parseStudentCsvImport(
+                        csvText = csvText,
+                        existingStudents = snapshot.students,
+                        existingStaffCardCodes = snapshot.staff.map { it.cardCode },
+                        classes = snapshot.classes,
+                        sectionsEnabled = snapshot.settings.areSectionsEnabled(),
+                    )
+                    if (result.errors.isNotEmpty()) {
+                        val message = "CSV import aborted (no IDs consumed): " +
+                            result.errors.take(3).joinToString(" ") +
+                            if (result.errors.size > 3) " (+${result.errors.size - 3} more)" else ""
+                        _uiState.update { it.copy(errorMessage = message) }
+                        onResult(false, message)
+                        return@launch
+                    }
+                    if (result.rows.isEmpty()) {
+                        val message = "No valid rows found. Columns: $STUDENT_CSV_COLUMNS_HINT"
+                        _uiState.update { it.copy(errorMessage = message) }
+                        onResult(false, message)
+                        return@launch
+                    }
+                    val built = mutableListOf<StudentRecord>()
+                    for (row in result.rows) {
+                        val loginId = row.explicitLoginId.ifBlank {
+                            repo.allocateNextStudentId(
+                                idToken = token,
+                                currentSettings = snapshot.settings,
+                                enrollmentType = "school",
+                            ).studentId
+                        }
+                        built.add(
+                            StudentRecord(
+                                id = newRecordId("stu-imp"),
+                                schoolId = _uiState.value.envConfig.schoolId,
+                                loginId = loginId,
+                                name = row.name,
+                                className = row.className,
+                                section = row.section,
+                                rollNo = row.rollNo,
+                                cardCode = row.cardCode,
+                                guardianName = row.guardianName,
+                                guardianPhone = row.phone,
+                                parentalConsent = false,
+                                status = "active",
+                                feeDue = row.feeDue,
+                                attendancePct = 100.0,
+                                lastRemarks = "Imported from CSV/Excel sheet.",
+                            )
+                        )
+                    }
+                    parsed = built
+                    pendingCsvImportKey = importKey
+                    pendingCsvImportRecords = parsed
+                    pendingCsvImportDoneChunks = 0
+                }
+
+                val chunks = parsed.chunked(50)
+                var chunkIndex = pendingCsvImportDoneChunks
+                while (chunkIndex < chunks.size) {
+                    var lastError: Exception? = null
+                    var saved = false
+                    for (attempt in 1..3) {
+                        try {
+                            repo.upsertRecords(token, "students", chunks[chunkIndex], StudentRecord.serializer())
+                            saved = true
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            if (attempt < 3) kotlinx.coroutines.delay(600L * attempt)
+                        }
+                    }
+                    if (!saved) {
+                        val doneCount = chunks.take(chunkIndex).sumOf { it.size }
+                        val message = "CSV import partially saved ($doneCount of ${parsed.size}). " +
+                            "Import the same file again to retry the remaining students with the same allocated IDs. " +
+                            (lastError?.message ?: "")
+                        _uiState.update { it.copy(errorMessage = message) }
+                        onResult(false, message)
+                        return@launch
+                    }
+                    chunkIndex += 1
+                    pendingCsvImportDoneChunks = chunkIndex
+                }
+
+                pendingCsvImportKey = null
+                pendingCsvImportRecords = emptyList()
+                pendingCsvImportDoneChunks = 0
+                runCatching {
+                    repo.appendAuditLog(
+                        token,
+                        session.displayName.ifBlank { session.email.ifBlank { "Staff" } },
+                        "BULK_IMPORT_STUDENTS",
+                        "student",
+                        "csv",
+                        "Imported ${parsed.size} student records using ID sequence",
+                    )
+                }
+                _uiState.update { state ->
+                    val currentSnapshot = state.erpSnapshot ?: snapshot
+                    val existingIds = currentSnapshot.students.map { it.id }.toSet()
+                    state.copy(
+                        erpSnapshot = currentSnapshot.copy(
+                            students = parsed.filter { it.id !in existingIds } + currentSnapshot.students
+                        ),
+                        statusMessage = "Imported ${parsed.size} student(s) from CSV. $STUDENT_CSV_IMPORT_NOTE",
+                        errorMessage = null,
+                    )
+                }
+                onResult(true, "Imported ${parsed.size} student(s). $STUDENT_CSV_IMPORT_NOTE")
+            } catch (e: Exception) {
+                val message = e.message ?: "CSV import failed."
+                _uiState.update { it.copy(errorMessage = message) }
+                onResult(false, message)
+            } finally {
+                setBusy("student_csv_import", false)
             }
         }
     }
@@ -2120,17 +2621,41 @@ class SarthiViewModel(
         body: String,
         audience: String,
         targetValue: String,
+        channel: String = "portal_push",
+        status: String = "sent",
+        scheduledAt: String = "",
+        existingId: String? = null,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("notice_publish")) return
+        if (_uiState.value.isBusy("notice_publish")) { onResult(false); return }
         if (title.isBlank() || body.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Notice title and message are required.") }
             onResult(false)
             return
         }
-        val today = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val effectiveChannel = channel.trim().lowercase(Locale.US)
+            .takeIf { it in setOf("portal_push", "whatsapp", "both") } ?: "portal_push"
+        val effectiveStatus = status.trim().lowercase(Locale.US)
+            .takeIf { it in setOf("sent", "scheduled") } ?: "sent"
+        val nowText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val effectiveScheduledAt = scheduledAt.trim().ifBlank { nowText }
+        val parsedSchedule = runCatching {
+            SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { isLenient = false }
+                .parse(effectiveScheduledAt)
+        }.getOrNull()
+        if (parsedSchedule == null) {
+            _uiState.update { it.copy(errorMessage = "Enter schedule as yyyy-MM-dd HH:mm, for example 2027-01-05 09:30.") }
+            onResult(false)
+            return
+        }
+        if (effectiveStatus == "scheduled" && parsedSchedule.time <= System.currentTimeMillis()) {
+            _uiState.update { it.copy(errorMessage = "Scheduled time must be in the future. Choose a later date and time.") }
+            onResult(false)
+            return
+        }
         val sectionsEnabled = snapshot.settings.areSectionsEnabled()
         val effectiveAudience = if (!sectionsEnabled && audience == "section") "class" else audience
         val recipientCount = when (effectiveAudience) {
@@ -2145,19 +2670,22 @@ class SarthiViewModel(
             "student" -> 1
             else -> snapshot.students.size
         }
+        val existing = existingId?.let { id -> snapshot.notices.firstOrNull { it.id == id } }
         val notice = NoticeRecord(
-            id = "ntc_${System.currentTimeMillis()}",
+            id = existing?.id ?: newRecordId("ntc"),
             schoolId = _uiState.value.envConfig.schoolId,
             title = title.trim(),
             body = body.trim(),
             audience = effectiveAudience,
             targetValue = targetValue.trim(),
-            channel = "portal_push",
-            scheduledAt = today,
-            status = "sent",
+            channel = effectiveChannel,
+            templateName = existing?.templateName?.ifBlank { "school_notice_v1" } ?: "school_notice_v1",
+            scheduledAt = effectiveScheduledAt,
+            status = effectiveStatus,
             recipientCount = recipientCount,
-            senderName = session.displayName.ifBlank { "School Admin" },
-            senderRole = session.role,
+            optInCount = existing?.optInCount ?: recipientCount,
+            senderName = existing?.senderName ?: session.displayName.ifBlank { "School Admin" },
+            senderRole = existing?.senderRole ?: session.role,
         )
         viewModelScope.launch {
             setBusy("notice_publish", true)
@@ -2165,9 +2693,18 @@ class SarthiViewModel(
                 repo.upsertRecords(session.idToken, "notices", listOf(notice), NoticeRecord.serializer())
                 _uiState.update {
                     val currentSnapshot = it.erpSnapshot ?: snapshot
+                    val nextNotices = if (existing != null) {
+                        currentSnapshot.notices.map { n -> if (n.id == notice.id) notice else n }
+                    } else {
+                        listOf(notice) + currentSnapshot.notices
+                    }
                     it.copy(
-                        erpSnapshot = currentSnapshot.copy(notices = listOf(notice) + currentSnapshot.notices),
-                        statusMessage = "Notice published.",
+                        erpSnapshot = currentSnapshot.copy(notices = nextNotices),
+                        statusMessage = when {
+                            existing != null -> "Notice updated."
+                            effectiveStatus == "scheduled" -> "Notice scheduled for $effectiveScheduledAt."
+                            else -> "Notice published."
+                        },
                         errorMessage = null,
                     )
                 }
@@ -2190,6 +2727,7 @@ class SarthiViewModel(
         slot: String,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         val item = AcademicItem(
             kind = kind,
@@ -2206,9 +2744,10 @@ class SarthiViewModel(
         draft: AcademicItem,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("academic_publish")) return
+        if (_uiState.value.isBusy("academic_publish")) { onResult(false); return }
         if (draft.title.isBlank() || draft.subject.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Subject and title are required.") }
             onResult(false)
@@ -2233,7 +2772,7 @@ class SarthiViewModel(
             draft.publishedAt
         }
         val item = draft.copy(
-            id = draft.id.ifBlank { "acd_${System.currentTimeMillis()}" },
+            id = draft.id.ifBlank { newRecordId("acd") },
             kind = normalizedKind,
             className = draft.className.trim().ifBlank { "Grade 5" },
             section = if (sectionsEnabled) draft.section.trim().ifBlank { "A" } else "",
@@ -2281,6 +2820,7 @@ class SarthiViewModel(
     }
 
     fun deleteAcademicItem(id: String) {
+        if (blockIfRolePreviewing()) return
         val session = _uiState.value.staffSession ?: return
         val snapshot = _uiState.value.erpSnapshot ?: return
         val busyKey = "acd_del_$id"
@@ -2316,6 +2856,7 @@ class SarthiViewModel(
         height: Int? = null,
         magicHex: String? = null,
     ): Result<UploadedMediaResult> {
+        if (blockIfRolePreviewing()) throw IllegalStateException(ROLE_PREVIEW_READ_ONLY_MESSAGE)
         return try {
             val staff = _uiState.value.staffSession
             val student = _uiState.value.studentSession
@@ -2408,6 +2949,7 @@ class SarthiViewModel(
     }
 
     fun deleteR2Object(key: String) {
+        if (blockIfRolePreviewing()) return
         if (key.isBlank()) return
         val staff = _uiState.value.staffSession ?: return
         viewModelScope.launch {
@@ -2423,6 +2965,7 @@ class SarthiViewModel(
         note: String? = null,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("website_publish")) return
@@ -2459,6 +3002,7 @@ class SarthiViewModel(
         version: Int,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("website_publish")) return
@@ -2492,6 +3036,7 @@ class SarthiViewModel(
     }
 
     fun updateUserRole(targetUserId: String, role: String, approvalStatus: String) {
+        if (blockIfRolePreviewing()) return
         val session = _uiState.value.staffSession ?: return
         val busyKey = "user_role_$targetUserId"
         if (_uiState.value.isBusy(busyKey)) return
@@ -2509,7 +3054,29 @@ class SarthiViewModel(
         }
     }
 
+    fun retryNotification(notificationId: String, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        val busyKey = "notif_retry_$notificationId"
+        if (_uiState.value.isBusy(busyKey)) { onResult(false); return }
+        viewModelScope.launch {
+            setBusy(busyKey, true)
+            try {
+                repo.retryNotification(session.idToken, notificationId)
+                _uiState.update { it.copy(statusMessage = "Notification retry queued.", errorMessage = null) }
+                refreshStaffWorkspace(session.idToken)
+                onResult(true)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not retry notification.") }
+                onResult(false)
+            } finally {
+                setBusy(busyKey, false)
+            }
+        }
+    }
+
     fun saveSchoolSettings(settings: SchoolSettings, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         val snapshot = _uiState.value.erpSnapshot ?: run { onResult(false); return }
         if (_uiState.value.isBusy("settings_save")) return
@@ -2543,6 +3110,7 @@ class SarthiViewModel(
             ?: _uiState.value.studentSession?.token?.takeIf { it.isNotBlank() }
 
     fun registerDeviceFcmToken(context: Context? = null) {
+        if (blockIfRolePreviewing()) return
         val bearer = currentNotificationBearer() ?: return
         viewModelScope.launch {
             val stored = sessionStore.getFcmToken()
@@ -2617,6 +3185,7 @@ class SarthiViewModel(
     }
 
     fun markAllNotificationsRead() {
+        if (blockIfRolePreviewing()) return
         val bearer = currentNotificationBearer() ?: return
         viewModelScope.launch {
             val ok = notificationRepo.markAllRead(bearer)
@@ -2633,7 +3202,8 @@ class SarthiViewModel(
 
     fun onNotificationClicked(item: InAppNotificationItem) {
         val bearer = currentNotificationBearer()
-        if (!item.isRead && bearer != null) {
+        // Preview is read-only: navigate, but do not mark owner notifications read.
+        if (!item.isRead && bearer != null && !isRolePreviewing()) {
             viewModelScope.launch {
                 notificationRepo.markNotificationRead(bearer, item.id)
                 _uiState.update { prev ->
@@ -2754,6 +3324,7 @@ class SarthiViewModel(
         request: FeePaymentSubmissionRequest,
         onResult: (Result<FeePaymentSubmissionDto>) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(Result.failure(IllegalStateException(ROLE_PREVIEW_READ_ONLY_MESSAGE))); return }
         val token = _uiState.value.studentSession?.token ?: run {
             onResult(Result.failure(IllegalStateException("Student sign-in required.")))
             return
@@ -2816,16 +3387,19 @@ class SarthiViewModel(
             _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
             try {
                 val token = maybeRefreshStaffToken(session).idToken
-                val settings = runCatching { repo.loadBillingSettings(token) }.getOrNull()
-                val offers = runCatching { repo.loadFeeOffers(token) }.getOrNull()
-                val submissions = runCatching { repo.loadFeeSubmissions(token, statusFilter) }.getOrNull()
+                val settingsResult = runCatching { repo.loadBillingSettings(token) }
+                val offersResult = runCatching { repo.loadFeeOffers(token) }
+                val submissionsResult = runCatching { repo.loadFeeSubmissions(token, statusFilter) }
+                val firstError = listOf(settingsResult, offersResult, submissionsResult)
+                    .firstNotNullOfOrNull { it.exceptionOrNull() }
                 _uiState.update { prev ->
                     prev.copy(
-                        adminBillingSettings = settings ?: prev.adminBillingSettings,
-                        adminFeeOffers = offers ?: prev.adminFeeOffers,
-                        adminFeeSubmissions = submissions ?: prev.adminFeeSubmissions,
+                        adminBillingSettings = settingsResult.getOrNull() ?: prev.adminBillingSettings,
+                        adminFeeOffers = offersResult.getOrNull() ?: prev.adminFeeOffers,
+                        adminFeeSubmissions = submissionsResult.getOrNull() ?: prev.adminFeeSubmissions,
                         adminFeeLoading = false,
-                        adminFeeError = null,
+                        // Never hide a sync failure behind stale cached data.
+                        adminFeeError = firstError?.message,
                     )
                 }
             } catch (e: Exception) {
@@ -2879,6 +3453,7 @@ class SarthiViewModel(
     }
 
     fun saveBillingSettings(settings: BillingSettingsDto, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("billing_settings_save")) return
         viewModelScope.launch {
@@ -2904,8 +3479,9 @@ class SarthiViewModel(
     }
 
     fun saveFeeOffer(offer: FeeOfferDto, isEdit: Boolean, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
-        if (_uiState.value.isBusy("fee_offer_save")) return
+        if (_uiState.value.isBusy("fee_offer_save")) { onResult(false); return }
         viewModelScope.launch {
             setBusy("fee_offer_save", true)
             try {
@@ -2928,6 +3504,8 @@ class SarthiViewModel(
                     )
                 }
                 onResult(true)
+                // Authoritative refetch so this device matches server/other admins.
+                loadAdminBillingData()
             } catch (e: Exception) {
                 _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to save offer.") }
                 onResult(false)
@@ -2937,11 +3515,39 @@ class SarthiViewModel(
         }
     }
 
+    fun deleteFeeOffer(offer: FeeOfferDto, onResult: (Boolean) -> Unit = {}) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
+        val session = _uiState.value.staffSession ?: run { onResult(false); return }
+        if (offer.id.isBlank() || _uiState.value.isBusy("fee_offer_delete_${offer.id}")) return
+        viewModelScope.launch {
+            setBusy("fee_offer_delete_${offer.id}", true)
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.deleteFeeOffer(token, offer.id)
+                _uiState.update { prev ->
+                    prev.copy(
+                        adminFeeOffers = prev.adminFeeOffers.filterNot { it.id == offer.id },
+                        statusMessage = "Offer deleted.",
+                        adminFeeError = null,
+                    )
+                }
+                onResult(true)
+                loadAdminBillingData()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(adminFeeError = e.message ?: "Failed to delete offer.") }
+                onResult(false)
+            } finally {
+                setBusy("fee_offer_delete_${offer.id}", false)
+            }
+        }
+    }
+
     fun verifyFeeSubmission(
         submissionId: String,
         verifiedAmountPaise: Long,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("fee_verify_$submissionId")) return
         viewModelScope.launch {
@@ -2984,6 +3590,7 @@ class SarthiViewModel(
         reason: String,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("fee_reject_$submissionId")) return
         viewModelScope.launch {
@@ -3024,6 +3631,7 @@ class SarthiViewModel(
         dryRun: Boolean,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("monthly_billing_run")) return
         viewModelScope.launch {
@@ -3063,6 +3671,7 @@ class SarthiViewModel(
         request: AdminEnrollFeeRequest,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("fee_enroll")) return
         viewModelScope.launch {
@@ -3092,6 +3701,7 @@ class SarthiViewModel(
         onResponse: ((FeeReminderResponse?) -> Unit)? = null,
         onResult: (Boolean) -> Unit = {},
     ) {
+        if (blockIfRolePreviewing()) { onResult(false); return }
         val session = _uiState.value.staffSession ?: run { onResult(false); return }
         if (_uiState.value.isBusy("fee_remind")) return
         val cleanedMsg = message?.trim()?.takeIf { it.isNotBlank() }

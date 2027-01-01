@@ -1,6 +1,17 @@
 package com.successsarthi.app.data.model
 
+import java.util.UUID
 import kotlinx.serialization.Serializable
+
+/**
+ * Collision-resistant client record ID. Millisecond-only IDs collide when two
+ * admins create records at the same moment; a UUID suffix prevents that while
+ * keeping the readable collection prefix existing data uses.
+ */
+fun newRecordId(prefix: String): String {
+    val clean = prefix.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.ifBlank { "rec" }
+    return "$clean-${UUID.randomUUID()}"
+}
 
 @Serializable
 data class PublicContentItem(
@@ -296,6 +307,7 @@ data class WebsiteConfig(
     val nfcTitle: String? = "13.56 MHz",
     val nfcSubtitle: String? = "NTAG213 tap confirmation < 2s",
     val footerText: String? = null,
+    val inventoryEnabled: Boolean = false,
     val sections: List<WebsiteSectionConfig> = emptyList(),
 )
 

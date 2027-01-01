@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock, Plus, RotateCcw, Sparkles, Trash2, Unlock } from 'lucide-react';
+import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Plus, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { DB_PROVIDERS } from '../../lib/db/provider';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
@@ -52,7 +52,6 @@ export const CloudStorageSettings: React.FC<Props> = ({
   const [savedNotice, setSavedNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [schoolIdUnlocked, setSchoolIdUnlocked] = useState(false);
 
   useEffect(() => {
     if (!canViewPlatformInfra) {
@@ -602,33 +601,18 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 <label htmlFor="settings-school-id" className="block text-xs font-medium text-slate-700">
                   Tenant School ID
                 </label>
-                <button
-                  type="button"
-                  aria-pressed={schoolIdUnlocked}
-                  onClick={() => setSchoolIdUnlocked((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
-                    schoolIdUnlocked
-                      ? 'border-amber-300 bg-amber-50 text-amber-900'
-                      : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  {schoolIdUnlocked ? <Unlock className="h-3 w-3" aria-hidden="true" /> : <Lock className="h-3 w-3" aria-hidden="true" />}
-                  {schoolIdUnlocked ? 'Lock ID Edit' : 'Unlock ID Edit'}
-                </button>
               </div>
               <input
                 id="settings-school-id"
                 type="text"
-                disabled={!schoolIdUnlocked}
+                readOnly
+                disabled
                 value={settings.schoolId}
-                onChange={(e) => onUpdateSettings({ ...settings, schoolId: e.target.value })}
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
               />
-              {schoolIdUnlocked && (
-                <p className="mt-1 text-[11px] text-amber-800">
-                  Caution: changing the Tenant School ID disconnects this portal from existing school records unless intentional.
-                </p>
-              )}
+              <p className="mt-1 text-[11px] text-slate-500">
+                Locked. The Tenant School ID is fixed for this school; changing it would fork records into a different tenant. Tenant rename needs a super-admin migration.
+              </p>
             </div>
             <div>
               <label htmlFor="settings-cutoff-time" className="block text-xs font-medium text-slate-700">

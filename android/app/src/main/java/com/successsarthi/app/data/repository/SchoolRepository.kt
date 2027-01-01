@@ -107,6 +107,8 @@ interface SchoolRepository {
         approvalStatus: String?,
     )
 
+    suspend fun retryNotification(idToken: String, notificationId: String)
+
     suspend fun resetStudentPassword(
         idToken: String,
         studentId: String,
@@ -187,6 +189,8 @@ interface SchoolRepository {
     suspend fun createFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto
 
     suspend fun updateFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto
+
+    suspend fun deleteFeeOffer(idToken: String, offerId: String)
 
     suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String? = null): FeeQuoteDto
 

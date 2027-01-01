@@ -209,6 +209,12 @@ export interface NoticeRecord {
   optInCount: number;
   senderName?: string;
   senderRole?: string;
+  /** Server dispatch bookkeeping for scheduled notices (phase 4). Legacy
+   * sent notices have no dispatchState and are never auto-recovered. */
+  dispatchState?: 'claimed' | 'done' | 'failed';
+  dispatchAttempts?: number;
+  dispatchLeaseUntil?: string;
+  dispatchError?: string;
 }
 
 export interface AcademicAttachment {
@@ -291,6 +297,12 @@ export interface WebsiteConfig {
   nfcTitle?: string;
   nfcSubtitle?: string;
   footerText?: string;
+  /**
+   * Builder-controlled module flag. When false/absent, Inventory is hidden
+   * from the Android app and the CMS inventory tab; backend/DB support and
+   * existing records are retained so it can be re-enabled per business.
+   */
+  inventoryEnabled?: boolean;
   sections: WebsiteSectionConfig[];
 }
 

@@ -91,15 +91,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.SarthiApplication
 import com.successsarthi.app.attendance.AttendanceProcessResult
+import com.successsarthi.app.BuildConfig
 import com.successsarthi.app.data.model.AcademicAttachment
 import com.successsarthi.app.data.model.AcademicItem
+import android.content.Intent
 import com.successsarthi.app.data.model.AdminConsoleData
+import com.successsarthi.app.data.model.BillLineItem
 import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.CardReaderDevice
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeBill
 import com.successsarthi.app.data.model.InventoryItem
 import com.successsarthi.app.data.model.NoticeRecord
+import com.successsarthi.app.data.model.newRecordId
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.StudentRecord
 import com.successsarthi.app.data.model.SubmitMarksEntry
@@ -577,7 +581,17 @@ fun BillingModule(
     snapshot: ErpSnapshot,
     isSaving: Boolean = false,
     canWrite: Boolean,
-    onCreateBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
+    onCreateBill: (
+        StudentRecord,
+        items: List<BillLineItem>,
+        discount: Double,
+        lateFee: Double,
+        mode: String,
+        status: String,
+        manualReference: String,
+        idempotencyKey: String,
+        onResult: (FeeBill?) -> Unit,
+    ) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
@@ -588,9 +602,18 @@ fun BillingModule(
     val billBusyKeys = vmState?.busyKeys ?: emptySet()
     var billingSubTab by remember { mutableIntStateOf(0) }
     var selectedStudentId by remember(snapshot.students) { mutableStateOf(snapshot.students.firstOrNull()?.id.orEmpty()) }
-    var billLabel by remember { mutableStateOf("Monthly Tuition Fee") }
-    var amountText by remember { mutableStateOf("") }
+    var includeTuition by remember { mutableStateOf(true) }
+    var tuitionAmountText by remember { mutableStateOf("") }
+    var customLabel by remember { mutableStateOf("") }
+    var customAmountText by remember { mutableStateOf("") }
+    var selectedSkus by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var discountText by remember { mutableStateOf("") }
+    var lateFeeText by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("upi") }
+    var billStatus by remember { mutableStateOf("paid") }
+    var manualReference by remember { mutableStateOf("") }
+    var formIdempotencyKey by remember { mutableStateOf(newRecordId("billform")) }
+    var lastBill by remember { mutableStateOf<FeeBill?>(null) }
     var receiptSuccess by remember { mutableStateOf(false) }
     var billActionBusyId by remember { mutableStateOf<String?>(null) }
     var billActionFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -600,28 +623,39 @@ fun BillingModule(
     var pendingDeleteBill by remember { mutableStateOf<FeeBill?>(null) }
 
     fun updateBillStatus(bill: FeeBill, newStatus: String, reason: String? = null) {
-        val token = vmState?.staffSession?.idToken
-        if (repo == null || token.isNullOrBlank()) {
+        if (vm == null) {
             billActionFeedback = "Sign in required to update bill ${bill.billNumber}." to true
             return
         }
-        val updated = bill.copy(
-            status = newStatus,
-            reason = reason?.trim()?.takeIf { it.isNotBlank() } ?: bill.reason,
-        )
-        scope.launch {
-            billActionBusyId = bill.id
-            billActionFeedback = null
-            try {
-                repo.upsertRecords(token, "bills", listOf(updated), FeeBill.serializer())
-                billActionFeedback = (if (newStatus == "paid") "Marked ${bill.billNumber} as paid." else "Returned ${bill.billNumber}.") to false
-                vm?.refreshStaffWorkspace(token)
-            } catch (e: Exception) {
-                billActionFeedback = (e.message ?: "Failed to update ${bill.billNumber}.") to true
-            } finally {
-                billActionBusyId = null
+        billActionBusyId = bill.id
+        billActionFeedback = null
+        vm.updateBillStatus(bill, newStatus, reason) { ok ->
+            billActionBusyId = null
+            billActionFeedback = if (ok) {
+                (if (newStatus == "paid") "Marked ${bill.billNumber} as paid." else "Returned ${bill.billNumber}.") to false
+            } else {
+                "Could not update ${bill.billNumber}. Check the error above and retry." to true
             }
         }
+    }
+
+    fun shareText(subject: String, text: String, type: String = "text/plain") {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            this.type = type
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        context.startActivity(Intent.createChooser(intent, subject))
+    }
+
+    fun receiptText(bill: FeeBill): String = buildString {
+        appendLine("Success Sarthi Receipt ${bill.billNumber}")
+        appendLine("${bill.studentName} · ${bill.className} · ${bill.dateKey}")
+        bill.items.forEach { appendLine("${it.label} x${it.qty} - ${formatInr(it.price * it.qty)}") }
+        if (bill.discount > 0) appendLine("Discount - ${formatInr(bill.discount)}")
+        if (bill.lateFee > 0) appendLine("Late fee - ${formatInr(bill.lateFee)}")
+        appendLine("Total ${formatInr(bill.total)} · ${bill.paymentMode.uppercase()} · ${bill.status.uppercase()}")
+        bill.gatewayEventId?.let { appendLine("Reference: $it") }
     }
 
     LaunchedEffect(receiptSuccess) {
@@ -637,6 +671,21 @@ fun BillingModule(
     }
     val selectedStudent = remember(snapshot.students, selectedStudentId) {
         snapshot.students.firstOrNull { it.id == selectedStudentId } ?: snapshot.students.firstOrNull()
+    }
+    // Zero feeDue never silently charges a hardcoded amount. Suggest the
+    // class monthly fee in an editable field; staff must confirm the amount.
+    LaunchedEffect(selectedStudent?.id, selectedStudent?.feeDue, snapshot.classes) {
+        val student = selectedStudent
+        tuitionAmountText = if (student != null && student.feeDue <= 0) {
+            val cls = snapshot.classes.firstOrNull {
+                it.name.equals(student.className, ignoreCase = true) &&
+                    it.section.equals(student.section, ignoreCase = true)
+            } ?: snapshot.classes.firstOrNull { it.name.equals(student.className, ignoreCase = true) }
+            val suggested = cls?.monthlyFee ?: 0.0
+            if (suggested > 0) suggested.toInt().toString() else ""
+        } else {
+            ""
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -679,23 +728,102 @@ fun BillingModule(
         }
 
         if (canWrite && selectedStudent != null) {
+            val inventoryEnabled = snapshot.settings.websiteConfig?.inventoryEnabled == true
+            // Sellable only when the PUBLISHED builder config enables
+            // inventory (snapshot settings are published config; a draft
+            // toggle alone never makes items sellable), with stock and SKU.
+            val sellableItems = if (!inventoryEnabled) emptyList() else snapshot.inventory.filter {
+                it.kind in setOf("book_set", "book", "stationery", "uniform") &&
+                    it.stock > 0 && it.sku.isNotBlank() && it.price >= 0
+            }
+            val tuitionPrice = if (selectedStudent.feeDue > 0) {
+                selectedStudent.feeDue
+            } else {
+                tuitionAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            }
+            val cartItems = buildList {
+                if (includeTuition && tuitionPrice > 0) {
+                    add(
+                        BillLineItem(
+                            label = "School Fee Due (${formatClassLabel(selectedStudent.className, selectedStudent.section, sectionsEnabled)})",
+                            qty = 1,
+                            price = tuitionPrice,
+                        )
+                    )
+                }
+                sellableItems.filter { it.sku in selectedSkus }.forEach { item ->
+                    add(BillLineItem(label = item.title, qty = 1, price = item.price, sku = item.sku))
+                }
+                val customAmount = customAmountText.toDoubleOrNull() ?: 0.0
+                if (customLabel.isNotBlank() && customAmount > 0) {
+                    add(BillLineItem(label = customLabel.trim(), qty = 1, price = customAmount))
+                }
+            }
+            val subtotal = cartItems.sumOf { it.price * it.qty }
+            val discount = discountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val lateFee = lateFeeText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            val total = (subtotal - discount + lateFee).coerceAtLeast(0.0)
             Surface(
                 color = SarthiColors.SurfaceWhite,
                 shape = MaterialTheme.shapes.medium,
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Quick Fee Receipt", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text("Billing Counter", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     SarthiDropdown(
                         label = "Select Student",
                         selectedValue = selectedStudent.id,
                         options = studentOptions,
                         onSelect = { selectedStudentId = it },
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = includeTuition, onCheckedChange = { includeTuition = it })
+                        Text(
+                            if (selectedStudent.feeDue > 0) {
+                                "Include pending tuition fee (${formatInr(tuitionPrice)})"
+                            } else {
+                                "Include tuition fee (no dues recorded; confirm amount below)"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SarthiColors.Ink,
+                        )
+                    }
+                    if (includeTuition && selectedStudent.feeDue <= 0) {
+                        OutlinedTextField(
+                            value = tuitionAmountText,
+                            onValueChange = { tuitionAmountText = it },
+                            label = { Text("Tuition amount to charge (₹) *") },
+                            supportingText = {
+                                Text("No fee due is recorded for this student. The class monthly fee is suggested; edit and confirm the exact amount before billing.")
+                            },
+                            isError = tuitionPrice <= 0,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (inventoryEnabled && sellableItems.isNotEmpty()) {
+                        Text("Store items", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                        sellableItems.forEach { item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = item.sku in selectedSkus,
+                                    onCheckedChange = { checked ->
+                                        selectedSkus = if (checked) selectedSkus + item.sku else selectedSkus - item.sku
+                                    },
+                                )
+                                Text(
+                                    "${item.title} · ${formatInr(item.price)} · stock ${item.stock}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SarthiColors.Ink,
+                                )
+                            }
+                        }
+                    }
                     OutlinedTextField(
-                        value = billLabel,
-                        onValueChange = { billLabel = it },
-                        label = { Text("Item / Fee Label") },
+                        value = customLabel,
+                        onValueChange = { customLabel = it },
+                        label = { Text("Custom item label (optional)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words,
@@ -705,21 +833,69 @@ fun BillingModule(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Amount (₹)") },
+                        value = customAmountText,
+                        onValueChange = { customAmountText = it },
+                        label = { Text("Custom amount (₹)") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done,
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = discountText,
+                            onValueChange = { discountText = it },
+                            label = { Text("Discount (₹)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = lateFeeText,
+                            onValueChange = { lateFeeText = it },
+                            label = { Text("Late fee (₹)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (cartItems.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            cartItems.forEach { item ->
+                                Text(
+                                    "${item.label} - ${formatInr(item.price * item.qty)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SarthiColors.InkMuted,
+                                )
+                            }
+                            Text(
+                                "Subtotal ${formatInr(subtotal)} · Total ${formatInr(total)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SarthiColors.Navy,
+                            )
+                        }
+                    }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("upi", "cash", "razorpay", "cheque")) { m ->
+                        items(listOf("upi", "cash", "razorpay", "cashfree", "cheque")) { m ->
                             FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.uppercase()) })
                         }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("paid" to "Paid", "pending" to "Pending")) { (value, label) ->
+                            FilterChip(selected = billStatus == value, onClick = { billStatus = value }, label = { Text(label) })
+                        }
+                    }
+                    if (billStatus == "paid" && (mode == "razorpay" || mode == "cashfree")) {
+                        OutlinedTextField(
+                            value = manualReference,
+                            onValueChange = { manualReference = it },
+                            label = { Text("Manual payment reference (optional)") },
+                            supportingText = {
+                                Text("Recorded as a manual counter reference, not gateway-verified. Use the website for Razorpay signature verification.")
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                     val receiptPhase = when {
                         isSaving -> MorphButtonPhase.LOADING
@@ -727,20 +903,42 @@ fun BillingModule(
                         else -> MorphButtonPhase.IDLE
                     }
                     MorphingActionButton(
-                        idleLabel = "Record Paid Receipt",
+                        idleLabel = if (billStatus == "paid") "Record Paid Receipt" else "Create Pending Bill",
                         loadingLabel = "Saving Receipt...",
                         successLabel = "Receipt Recorded",
                         phase = receiptPhase,
-                        enabled = (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && billLabel.isNotBlank(),
+                        enabled = cartItems.isNotEmpty() && subtotal > 0.0 && (!includeTuition || tuitionPrice > 0),
                         onClick = {
-                            onCreateBill(selectedStudent, billLabel, amountText.toDoubleOrNull() ?: 0.0, mode) { ok ->
-                                if (ok) {
-                                    amountText = ""
+                            onCreateBill(
+                                selectedStudent,
+                                cartItems,
+                                discount,
+                                lateFee,
+                                mode,
+                                billStatus,
+                                manualReference,
+                                formIdempotencyKey,
+                            ) { bill ->
+                                if (bill != null) {
+                                    lastBill = bill
                                     receiptSuccess = true
+                                    selectedSkus = emptySet()
+                                    customLabel = ""
+                                    customAmountText = ""
+                                    discountText = ""
+                                    lateFeeText = ""
+                                    manualReference = ""
+                                    formIdempotencyKey = newRecordId("billform")
                                 }
                             }
                         },
                     )
+                    lastBill?.let { bill ->
+                        OutlinedButton(
+                            onClick = { shareText("Receipt ${bill.billNumber}", receiptText(bill)) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("Share / Print Receipt ${bill.billNumber}") }
+                    }
                 }
             }
         }
@@ -751,7 +949,33 @@ fun BillingModule(
             border = BorderStroke(1.dp, SarthiColors.Border),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Bills & Receipts (${snapshot.bills.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Bills & Receipts (${snapshot.bills.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    if (snapshot.bills.isNotEmpty()) {
+                        TextButton(onClick = {
+                            fun csvSafe(value: Any?): String {
+                                var text = value?.toString() ?: ""
+                                if (text.isNotEmpty() && text[0] in charArrayOf('=', '+', '-', '@', '	', '
+')) text = "'$text"
+                                return """ + text.replace(""", """") + """
+                            }
+                            val csv = buildString {
+                                appendLine("Bill Number,Date,Student,Class,Subtotal,Discount,Late Fee,Total,Mode,Status,Reason")
+                                snapshot.bills.forEach { b ->
+                                    appendLine(
+                                        listOf(b.billNumber, b.dateKey, b.studentName, b.className, b.subtotal, b.discount, b.lateFee, b.total, b.paymentMode, b.status, b.reason ?: "")
+                                            .joinToString(",") { csvSafe(it) }
+                                    )
+                                }
+                            }
+                            shareText("Billing report CSV", csv, "text/csv")
+                        }) { Text("Export CSV") }
+                    }
+                }
                 billActionFeedback?.let { (msg, isErr) ->
                     InlineNoticeBanner(message = msg, isSuccess = !isErr, isError = isErr)
                 }
@@ -813,6 +1037,15 @@ fun BillingModule(
                                         color = SarthiColors.Navy,
                                     )
                                     StatusPill(statusLabel, statusBg, statusFg)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(onClick = { shareText("Receipt ${b.billNumber}", receiptText(b)) }) {
+                                    Text("Share / Print")
                                 }
                             }
                             if (canWrite) {
@@ -947,7 +1180,7 @@ fun BillingModule(
                 Button(
                     onClick = {
                         pendingDeleteBill = null
-                        vm?.deleteCollectionRecord("bills", target.id, target.billNumber)
+                        vm?.deleteBill(target)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
                 ) {
@@ -1928,7 +2161,7 @@ fun NoticesModule(
     isPublishing: Boolean = false,
     currentUserName: String?,
     canWrite: Boolean,
-    onPublish: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
+    onPublish: (title: String, body: String, audience: String, target: String, channel: String, status: String, scheduledAt: String, existingId: String?, onResult: (Boolean) -> Unit) -> Unit,
 ) {
     val vm = rememberSarthiViewModel()
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
@@ -1938,6 +2171,10 @@ fun NoticesModule(
     val audience = if (!sectionsEnabled && rawAudience == "section") "class" else rawAudience
     var targetValue by remember { mutableStateOf("") }
     var studentFilterClass by remember { mutableStateOf("") }
+    var channel by remember { mutableStateOf("both") }
+    var noticeStatus by remember { mutableStateOf("sent") }
+    var scheduledAt by remember { mutableStateOf("") }
+    var editingNotice by remember { mutableStateOf<NoticeRecord?>(null) }
     var pendingDeleteNotice by remember { mutableStateOf<NoticeRecord?>(null) }
 
     val classOptions = remember(snapshot.classes, snapshot.students, currentUserName) {
@@ -1989,11 +2226,11 @@ fun NoticesModule(
                 border = BorderStroke(1.dp, SarthiColors.Border),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Publish Notice / Circular", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    Text(if (editingNotice != null) "Edit Notice / Circular" else "Publish Notice / Circular", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("Notice Title") },
+                        label = { Text("Notice Title *") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
@@ -2004,7 +2241,7 @@ fun NoticesModule(
                     OutlinedTextField(
                         value = body,
                         onValueChange = { body = it },
-                        label = { Text("Message") },
+                        label = { Text("Message *") },
                         minLines = 2,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
@@ -2065,25 +2302,59 @@ fun NoticesModule(
                         }
                     }
 
+                    Text("Delivery Channel", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("both" to "Portal + WhatsApp", "portal_push" to "Portal Push", "whatsapp" to "WhatsApp")) { (key, label) ->
+                            FilterChip(selected = channel == key, onClick = { channel = key }, label = { Text(label) })
+                        }
+                    }
+                    Text("Timing", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("sent" to "Send Now", "scheduled" to "Schedule")) { (key, label) ->
+                            FilterChip(selected = noticeStatus == key, onClick = { noticeStatus = key }, label = { Text(label) })
+                        }
+                    }
+                    if (noticeStatus == "scheduled") {
+                        OutlinedTextField(
+                            value = scheduledAt,
+                            onValueChange = { scheduledAt = it },
+                            label = { Text("Schedule Date & Time *") },
+                            placeholder = { Text("2027-01-05 09:30") },
+                            supportingText = { Text("Format: yyyy-MM-dd HH:mm (24-hour)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (editingNotice != null) {
+                        OutlinedButton(
+                            onClick = {
+                                editingNotice = null; title = ""; body = ""; channel = "both"
+                                noticeStatus = "sent"; scheduledAt = ""; rawAudience = "everyone"; targetValue = ""
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) { Text("Cancel Editing") }
+                    }
+
                     Button(
                         onClick = {
-                            onPublish(title, body, audience, targetValue) { ok ->
+                            onPublish(title, body, audience, targetValue, channel, noticeStatus, scheduledAt, editingNotice?.id) { ok ->
                                 if (ok) {
-                                    title = ""
-                                    body = ""
+                                    title = ""; body = ""; editingNotice = null
+                                    noticeStatus = "sent"; scheduledAt = ""
                                 }
                             }
                         },
-                        enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()),
+                        enabled = !isPublishing && title.isNotBlank() && body.isNotBlank() && (audience == "everyone" || targetValue.isNotBlank()) && (noticeStatus != "scheduled" || scheduledAt.isNotBlank()),
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         if (isPublishing) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Publishing...")
+                            Text(if (editingNotice != null) "Saving..." else "Publishing...")
                         } else {
-                            Text("Publish Notice")
+                            Text(if (editingNotice != null) "Save Notice Changes" else if (noticeStatus == "scheduled") "Schedule Notice" else "Publish Notice")
                         }
                     }
                 }
@@ -2122,6 +2393,15 @@ fun NoticesModule(
                             modifier = Modifier.weight(1f),
                         )
                         if (canWrite) {
+                            IconButton(onClick = {
+                                editingNotice = n; title = n.title; body = n.body
+                                rawAudience = n.audience; targetValue = n.targetValue
+                                channel = n.channel.ifBlank { "both" }
+                                noticeStatus = n.status.ifBlank { "sent" }
+                                scheduledAt = n.scheduledAt
+                            }) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit notice", tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
+                            }
                             IconButton(onClick = { pendingDeleteNotice = n }) {
                                 Icon(Icons.Outlined.Delete, contentDescription = "Delete notice", tint = SarthiColors.DangerText, modifier = Modifier.size(18.dp))
                             }
@@ -2135,7 +2415,7 @@ fun NoticesModule(
                         splitClassTag(n.targetValue, false).first
                     } else n.targetValue
                     Text(
-                        "Audience: $displayAudience${if (displayTarget.isNotBlank()) " ($displayTarget)" else ""} · ${n.scheduledAt}",
+                        "Audience: $displayAudience${if (displayTarget.isNotBlank()) " ($displayTarget)" else ""} · ${n.channel} · ${n.status} · ${n.scheduledAt}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
                         color = SarthiColors.InkSubtle,
                     )
@@ -2248,6 +2528,10 @@ fun InventoryModule(
     }
 
     fun saveItem() {
+        if (vmState?.previewRole != null) {
+            formError = "Role preview is read-only. Exit role preview to make changes as Owner."
+            return
+        }
         val cleanTitle = formTitle.trim()
         val cleanSku = formSku.trim().uppercase()
         val rawPrice = formPrice.trim()
@@ -2290,7 +2574,7 @@ fun InventoryModule(
             )
         } else {
             InventoryItem(
-                id = "inv-${System.currentTimeMillis()}",
+                id = newRecordId("inv"),
                 schoolId = snapshot.settings.schoolId.ifBlank { "success-sarthi" },
                 kind = formKind,
                 sku = cleanSku,
@@ -2320,6 +2604,10 @@ fun InventoryModule(
     }
 
     fun adjustStock(item: InventoryItem, delta: Int) {
+        if (vmState?.previewRole != null) {
+            feedback = "Role preview is read-only. Exit role preview to make changes as Owner." to true
+            return
+        }
         val nextStock = (item.stock + delta).coerceAtLeast(0)
         if (nextStock == item.stock) return
         val token = vmState?.staffSession?.idToken
@@ -2719,46 +3007,190 @@ fun AdminUsersModule(
         EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and role logs.")
         return
     }
-    if (adminConsole.users.isEmpty()) {
-        EmptyStateCard(Icons.Outlined.Shield, "No Registered Users", "Staff and parent accounts that sign in with Google will appear here.")
-        return
-    }
+    val vm = rememberSarthiViewModel()
+    var tab by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
     var pendingRoleChange by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var pendingStatusChange by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    val query = search.trim().lowercase()
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        adminConsole.users.forEach { u ->
-            Surface(
-                color = SarthiColors.SurfaceWhite,
-                shape = MaterialTheme.shapes.medium,
-                border = BorderStroke(1.dp, SarthiColors.Border),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(u.displayName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                            Text(u.email ?: u.id, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                        }
-                        StatusPill(
-                            u.role.uppercase(),
-                            if (u.approvalStatus == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
-                            if (u.approvalStatus == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
-                        )
-                    }
-                    if (isOwner && u.isProtectedAdmin != true) {
-                        val isUpdatingRole = "user_role_${u.id}" in busyKeys
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(AssignableRole.entries) { r ->
-                                val alreadyAssigned = u.role.equals(r.wireValue, ignoreCase = true) && u.approvalStatus == "approved"
-                                FilterChip(
-                                    selected = alreadyAssigned,
-                                    onClick = {
-                                        if (!alreadyAssigned) {
-                                            pendingRoleChange = Triple(u.id, u.displayName, r.wireValue)
-                                        }
-                                    },
-                                    enabled = !isUpdatingRole,
-                                    label = { Text(r.wireValue.replaceFirstChar { it.uppercase() }) },
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf(0 to "Users (${adminConsole.users.size})", 1 to "Audit (${adminConsole.accountAudit.size})", 2 to "Outbox (${adminConsole.notifications.size})")) { (idx, label) ->
+                FilterChip(
+                    selected = tab == idx,
+                    onClick = { tab = idx },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SarthiColors.Navy,
+                        selectedLabelColor = Color.White,
+                    ),
+                )
+            }
+        }
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            label = { Text("Search") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        adminConsole.warnings.forEach { warning ->
+            InlineNoticeBanner(message = warning, isSuccess = false, isError = true)
+        }
+
+        when (tab) {
+            0 -> {
+                val users = adminConsole.users.filter { u ->
+                    query.isBlank() ||
+                        u.displayName.lowercase().contains(query) ||
+                        (u.email ?: "").lowercase().contains(query) ||
+                        u.role.lowercase().contains(query) ||
+                        (u.approvalStatus ?: "").lowercase().contains(query)
+                }
+                if (users.isEmpty()) {
+                    EmptyStateCard(Icons.Outlined.Shield, "No Matching Users", "Staff and parent accounts that sign in with Google will appear here.")
+                }
+                users.forEach { u ->
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(u.displayName, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                    Text(u.email ?: u.id, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                    Text(
+                                        "Status: ${u.approvalStatus ?: "pending_review"} · Logins: ${u.loginCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                    )
+                                }
+                                StatusPill(
+                                    u.role.uppercase(),
+                                    if (u.approvalStatus == "approved") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
+                                    if (u.approvalStatus == "approved") SarthiColors.SuccessText else SarthiColors.GoldDark,
                                 )
+                            }
+                            if (isOwner && u.isProtectedAdmin != true) {
+                                val isUpdatingRole = "user_role_${u.id}" in busyKeys
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(AssignableRole.entries) { r ->
+                                        val alreadyAssigned = u.role.equals(r.wireValue, ignoreCase = true) && u.approvalStatus == "approved"
+                                        FilterChip(
+                                            selected = alreadyAssigned,
+                                            onClick = {
+                                                if (!alreadyAssigned) {
+                                                    pendingRoleChange = Triple(u.id, u.displayName, r.wireValue)
+                                                }
+                                            },
+                                            enabled = !isUpdatingRole,
+                                            label = { Text(r.wireValue.replaceFirstChar { it.uppercase() }) },
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (u.approvalStatus != "suspended") {
+                                        OutlinedButton(
+                                            onClick = { pendingStatusChange = Triple(u.id, u.displayName, "suspended") },
+                                            enabled = !isUpdatingRole,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("Suspend", color = SarthiColors.DangerText) }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { pendingStatusChange = Triple(u.id, u.displayName, "approved") },
+                                            enabled = !isUpdatingRole,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("Reactivate", color = SarthiColors.SuccessText) }
+                                    }
+                                    if (u.approvalStatus == "pending_review") {
+                                        OutlinedButton(
+                                            onClick = { pendingStatusChange = Triple(u.id, u.displayName, "approved") },
+                                            enabled = !isUpdatingRole,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("Approve") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            1 -> {
+                val entries = adminConsole.accountAudit.filter { entry ->
+                    query.isBlank() ||
+                        entry.action.lowercase().contains(query) ||
+                        (entry.actorEmail ?: "").lowercase().contains(query) ||
+                        (entry.targetEmail ?: "").lowercase().contains(query)
+                }
+                if (entries.isEmpty()) {
+                    EmptyStateCard(Icons.Outlined.Shield, "No Audit Entries", "Account and role changes will appear here.")
+                }
+                entries.take(100).forEach { entry ->
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(entry.action, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                            Text(
+                                "${entry.actorEmail ?: entry.actorUid} -> ${entry.targetEmail ?: entry.targetUid}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkMuted,
+                            )
+                            Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                        }
+                    }
+                }
+            }
+            else -> {
+                val entries = adminConsole.notifications.filter { entry ->
+                    query.isBlank() ||
+                        entry.channel.lowercase().contains(query) ||
+                        entry.status.lowercase().contains(query) ||
+                        entry.recipient.lowercase().contains(query) ||
+                        entry.subject.lowercase().contains(query) ||
+                        entry.eventType.lowercase().contains(query)
+                }
+                if (entries.isEmpty()) {
+                    EmptyStateCard(Icons.Outlined.Campaign, "No Outbox Entries", "Notification deliveries and failures will appear here.")
+                }
+                entries.take(100).forEach { entry ->
+                    Surface(
+                        color = SarthiColors.SurfaceWhite,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.subject.ifBlank { entry.eventType }, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                                    Text(
+                                        "${entry.channel} · ${entry.recipient} · attempts ${entry.attempts}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SarthiColors.InkMuted,
+                                    )
+                                    entry.lastError?.takeIf { it.isNotBlank() }?.let { error ->
+                                        Text(error, style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+                                    }
+                                    Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                                }
+                                StatusPill(
+                                    entry.status.uppercase(),
+                                    if (entry.status == "sent") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
+                                    if (entry.status == "sent") SarthiColors.SuccessText else SarthiColors.GoldDark,
+                                )
+                            }
+                            if (isOwner && entry.status in setOf("failed", "pending")) {
+                                val retryBusy = "notif_retry_${entry.id}" in busyKeys
+                                OutlinedButton(
+                                    onClick = { vm?.retryNotification(entry.id) },
+                                    enabled = !retryBusy,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(if (retryBusy) "Retrying..." else "Retry Notification") }
                             }
                         }
                     }
@@ -2781,6 +3213,24 @@ fun AdminUsersModule(
             onDismiss = { pendingRoleChange = null },
         )
     }
+    pendingStatusChange?.let { (userId, displayName, newStatus) ->
+        val currentRole = adminConsole.users.firstOrNull { it.id == userId }?.role ?: "staff"
+        SarthiConfirmBottomSheet(
+            title = if (newStatus == "suspended") "Suspend User?" else "Update User Status?",
+            message = if (newStatus == "suspended") {
+                "Suspend $displayName? They will lose access until reactivated."
+            } else {
+                "Set $displayName to $newStatus with role $currentRole?"
+            },
+            confirmLabel = "Confirm",
+            isDestructive = newStatus == "suspended",
+            onConfirm = {
+                pendingStatusChange = null
+                onUpdateUserRole(userId, currentRole, newStatus)
+            },
+            onDismiss = { pendingStatusChange = null },
+        )
+    }
 }
 
 @Composable
@@ -2794,6 +3244,11 @@ fun CloudScopeSettingsModule(
 ) {
     val vm = rememberSarthiViewModel()
     var schoolIdText by remember(settings) { mutableStateOf(settings.schoolId) }
+    // Tenant ID is fixed by the build in production; editing it here never
+    // changed which school the API calls used, so it is locked to avoid a
+    // false sense of switching schools. UAT builds may still edit it.
+    val tenantIdLockedForProduction =
+        BuildConfig.APP_ENV.trim().lowercase() in setOf("production", "prod")
     var tenantIdUnlocked by remember { mutableStateOf(false) }
     var schoolName by remember(settings) { mutableStateOf(settings.schoolName) }
     var academicSession by remember(settings) { mutableStateOf(settings.academicSession ?: "2026–27") }
@@ -3077,16 +3532,17 @@ fun CloudScopeSettingsModule(
                 ) {
                     OutlinedTextField(
                         value = schoolIdText,
-                        onValueChange = { if (tenantIdUnlocked) schoolIdText = it },
-                        readOnly = !tenantIdUnlocked,
-                        enabled = tenantIdUnlocked,
+                        onValueChange = { if (tenantIdUnlocked && !tenantIdLockedForProduction) schoolIdText = it },
+                        readOnly = !tenantIdUnlocked || tenantIdLockedForProduction,
+                        enabled = tenantIdUnlocked && !tenantIdLockedForProduction,
                         label = { Text("Tenant School ID") },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedButton(
-                        onClick = { tenantIdUnlocked = !tenantIdUnlocked },
+                        onClick = { if (!tenantIdLockedForProduction) tenantIdUnlocked = !tenantIdUnlocked },
+                        enabled = !tenantIdLockedForProduction,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(
@@ -3095,7 +3551,7 @@ fun CloudScopeSettingsModule(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (tenantIdUnlocked) "Lock" else "Edit")
+                        Text(if (tenantIdLockedForProduction) "Locked" else if (tenantIdUnlocked) "Lock" else "Edit")
                     }
                 }
                 OutlinedTextField(value = bucket, onValueChange = { bucket = it }, label = { Text("Cloud Storage Bucket") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -3103,7 +3559,7 @@ fun CloudScopeSettingsModule(
                     onClick = {
                         onSaveSettings(
                             settings.copy(
-                                schoolId = schoolIdText.trim().ifBlank { settings.schoolId },
+                                schoolId = if (tenantIdLockedForProduction) settings.schoolId else schoolIdText.trim().ifBlank { settings.schoolId },
                                 schoolName = schoolName.trim(),
                                 academicSession = academicSession.trim(),
                                 heroBadgeText = heroBadgeText.trim(),

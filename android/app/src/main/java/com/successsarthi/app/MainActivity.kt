@@ -11,8 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.successsarthi.app.notifications.NotificationCenterSheet
 import com.successsarthi.app.notifications.SarthiNotificationHelper
@@ -43,6 +47,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             SuccessSarthiTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
+                // Cross-admin sync: refetch shared server data whenever the
+                // app returns to foreground (throttled inside the ViewModel),
+                // instead of requiring a manual restart/refresh.
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            viewModel.refreshActiveSessionSilently()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 val notificationPermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                 ) { _ ->
@@ -138,7 +155,7 @@ class MainActivity : ComponentActivity() {
                             onSaveClass = viewModel::saveSchoolClass,
                             onSaveStaff = viewModel::saveStaffMember,
                             onResetStudentPassword = viewModel::resetStudentPassword,
-                            onCreateQuickBill = viewModel::createQuickBill,
+                            onCreateQuickBill = viewModel::createCounterBill,
                             onPublishNotice = viewModel::publishNotice,
                             onPublishAcademic = viewModel::publishAcademicItem,
                             onSubmitExamMarks = viewModel::submitExamMarks,

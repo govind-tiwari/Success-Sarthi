@@ -1,5 +1,55 @@
 import type { PublicTopper, SchoolSettings, StudentRecord } from '../types/erp';
 
+/**
+ * Collision-resistant client record ID. Millisecond-only IDs collide when two
+ * admins (or a fast double submit) create records in the same millisecond;
+ * a UUID suffix makes that practically impossible while keeping the readable
+ * collection prefix existing data uses.
+ */
+export function newRecordId(prefix: string): string {
+  const clean = prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'rec';
+  const uuid =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${clean}-${uuid}`;
+}
+
+/**
+ * Shallow-merge a stored ERP record under an incoming update so fields the
+ * sending client does not know about (newer web fields edited from an older
+ * APK, or vice versa) survive the whole-record upsert. Incoming keys always
+ * win, including explicit nulls, so a client can still clear a field it knows.
+ */
+export function mergePreservingUnknownFields<T extends Record<string, unknown>>(
+  previous: Record<string, unknown> | null | undefined,
+  incoming: T,
+  clearableFields: readonly string[] = []
+): T {
+  if (!previous || typeof previous !== 'object') return incoming;
+  const merged: Record<string, unknown> = { ...previous, ...incoming };
+  // Clients that omit nulls (Android explicitNulls=false, web undefined)
+  // clear a known nullable field by leaving it out; honour that instead of
+  // resurrecting the old value. Truly unknown fields are still preserved.
+  for (const field of clearableFields) {
+    if (!(field in incoming)) delete merged[field];
+  }
+  return merged as T;
+}
+
+/** Known nullable fields a client may clear by omission, per ERP collection. */
+export const CLEARABLE_FIELDS_BY_COLLECTION: Record<string, readonly string[]> = {
+  students: ['email', 'cardUid', 'photoUrl', 'photoR2Key', 'dateOfBirth', 'address', 'rollNo', 'virtualCardToken'],
+  staff: ['email', 'cardUid', 'photoUrl', 'photoR2Key'],
+  admissions: ['documentKey', 'documentName'],
+  classes: ['capacity', 'classTeacherId', 'coTeachers'],
+  content: ['r2Key'],
+  notices: ['senderName', 'senderRole'],
+  bills: ['reason', 'gatewayEventId'],
+  inventory: ['issuedTo', 'classTag'],
+  academics: ['description', 'dueDate', 'publishedAt'],
+};
+
 export const DEFAULT_SUBJECTS: readonly string[] = [
   'Mathematics',
   'Science',

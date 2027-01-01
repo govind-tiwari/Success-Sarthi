@@ -25,13 +25,12 @@ val rawBackendProvider: String = readPropOrEnv(
     "NEXT_PUBLIC_BACKEND_PROVIDER",
     if (isProductionBuild) "postgres" else "supabase",
 ).lowercase()
-val configuredBackendProvider: String = when {
-    isProductionBuild && (rawBackendProvider == "postgres" || rawBackendProvider == "aws") -> rawBackendProvider
-    isProductionBuild -> "postgres"
-    else -> "supabase"
-}
+// Production always uses the shared HTTPS API backed by Amplify PostgreSQL.
+// The legacy "aws"/AppSync mode is intentionally coerced to postgres: its
+// repository stubs fees/offers/admin flows and caused website/APK divergence.
+val configuredBackendProvider: String = if (isProductionBuild) "postgres" else "supabase"
 
-val defaultBaseUrl = if (isProductionBuild) "" else "https://success-sarthi.vercel.app"
+val defaultBaseUrl = if (isProductionBuild) "https://www.successsarathi.com" else "https://success-sarthi.vercel.app"
 val explicitPropUrl: String = (project.findProperty("SARTHI_API_BASE_URL") as String?)?.trim().orEmpty()
     .ifEmpty { (project.findProperty("APP_URL") as String?)?.trim().orEmpty() }
 val envAppUrl: String = System.getenv("SARTHI_API_BASE_URL")?.trim().orEmpty()
@@ -106,8 +105,8 @@ android {
         applicationId = "com.successsarthi.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = readPropOrEnv("VERSION_CODE", "VERSION_CODE", "1").toIntOrNull() ?: 1
-        versionName = readPropOrEnv("VERSION_NAME", "VERSION_NAME", "1.0.0")
+        versionCode = readPropOrEnv("VERSION_CODE", "VERSION_CODE", "2").toIntOrNull() ?: 1
+        versionName = readPropOrEnv("VERSION_NAME", "VERSION_NAME", "1.1.0")
 
         buildConfigField("String", "APP_ENV", "\"${(if (isProductionBuild) "production" else "uat").escapeForBuildConfig()}\"")
         buildConfigField("String", "API_BASE_URL", "\"${configuredApiBaseUrl.escapeForBuildConfig()}\"")

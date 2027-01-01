@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,7 +67,15 @@ import com.successsarthi.app.data.model.WebsiteConfig
 import com.successsarthi.app.data.model.WebsiteSectionConfig
 import com.successsarthi.app.data.model.defaultWebsiteConfig
 import com.successsarthi.app.data.model.defaultWebsiteSections
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.text.KeyboardActions
 import com.successsarthi.app.ui.components.GlidingSegmentedTabs
@@ -90,14 +102,20 @@ fun WebsiteCmsModule(
 ) {
     val vm = rememberSarthiViewModel()
     var subTab by remember { mutableIntStateOf(0) }
+    // Inventory is a builder-controlled optional module, off by default.
+    // Records/backend support are retained; only the APK surface is hidden
+    // until the website builder enables and publishes it.
+    val inventoryEnabled = snapshot.settings.websiteConfig?.inventoryEnabled == true
+    val tabs = buildList {
+        add("Content (${snapshot.content.size})")
+        add("Builder")
+        if (inventoryEnabled) add("Inventory (${snapshot.inventory.size})")
+    }
+    if (subTab >= tabs.size) subTab = 0
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GlidingSegmentedTabs(
-            tabs = listOf(
-                "Content (${snapshot.content.size})",
-                "Builder",
-                "Inventory (${snapshot.inventory.size})",
-            ),
+            tabs = tabs,
             selectedIndex = subTab,
             onSelect = { subTab = it },
             scrollable = false,
@@ -142,9 +160,28 @@ fun WebsiteCmsModule(
                         vm?.rollbackWebsiteConfig(version)
                     },
                 )
-                else -> InventoryModule(
+                2 -> if (inventoryEnabled) InventoryModule(
                     snapshot = snapshot,
                     canWrite = canWriteInventory,
+                ) else CmsContentItemsSection(
+                    snapshot = snapshot,
+                    busyKeys = busyKeys,
+                    onUploadBytes = { folder, fileName, contentType, bytes, width, height, magicHex ->
+                        vm?.uploadMediaToR2(folder, fileName, contentType, bytes, width, height, magicHex)
+                            ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                    },
+                    onUpsertItem = onUpsertItem,
+                    onDeleteItem = { item -> onDeleteItem(item.id) },
+                )
+                else -> CmsContentItemsSection(
+                    snapshot = snapshot,
+                    busyKeys = busyKeys,
+                    onUploadBytes = { folder, fileName, contentType, bytes, width, height, magicHex ->
+                        vm?.uploadMediaToR2(folder, fileName, contentType, bytes, width, height, magicHex)
+                            ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                    },
+                    onUpsertItem = onUpsertItem,
+                    onDeleteItem = { item -> onDeleteItem(item.id) },
                 )
             }
         }
@@ -181,6 +218,90 @@ private fun CmsContentItemsSection(
     var consentVerified by remember { mutableStateOf(true) }
     val haptics = rememberSarthiHaptics()
     var pendingUndoDelete by remember { mutableStateOf<PublicContentItem?>(null) }
+    // Image-only Campus Gallery batch upload state
+    val galleryContext = LocalContext.current
+    val galleryScope = rememberCoroutineScope()
+    var galleryUploading by remember { mutableStateOf(false) }
+    var galleryProgress by remember { mutableStateOf<String?>(null) }
+    var galleryError by remember { mutableStateOf<String?>(null) }
+
+    val galleryMultiLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(30),
+    ) { uris ->
+        if (uris.isEmpty() || galleryUploading) return@rememberLauncherForActivityResult
+        galleryUploading = true
+        galleryError = null
+        val baseOrder = snapshot.content
+            .filter { it.section == "gallery" }
+            .maxOfOrNull { it.sortOrder } ?: 0
+        galleryScope.launch {
+            var added = 0
+            val failures = mutableListOf<String>()
+            uris.forEachIndexed { index, uri ->
+                galleryProgress = "Uploading photo ${index + 1} of ${uris.size}..."
+                try {
+                    val payload = withContext(Dispatchers.IO) {
+                        val resolver = galleryContext.contentResolver
+                        val mime = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
+                        require(mime in setOf("image/jpeg", "image/png", "image/webp")) {
+                            "Only JPEG, PNG or WebP photos are supported."
+                        }
+                        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("Could not read selected photo.")
+                        require(bytes.isNotEmpty()) { "Selected photo is empty." }
+                        require(bytes.size <= 15 * 1024 * 1024) { "Photo exceeds 15 MB limit." }
+                        val magic = bytes.take(16).joinToString("") { "%02x".format(it) }
+                        Triple(bytes, mime, magic)
+                    }
+                    val ext = when (payload.second) {
+                        "image/png" -> "png"
+                        "image/webp" -> "webp"
+                        else -> "jpg"
+                    }
+                    val result = onUploadBytes(
+                        "gallery",
+                        "gallery_${System.currentTimeMillis()}_$index.$ext",
+                        payload.second,
+                        payload.first,
+                        null,
+                        null,
+                        payload.third,
+                    )
+                    result.onSuccess { uploaded ->
+                        onUpsertItem(
+                            PublicContentItem(
+                                section = "gallery",
+                                title = "",
+                                subtitle = "",
+                                category = "",
+                                mediaUrl = uploaded.url,
+                                r2Key = uploaded.key.takeIf { it.isNotBlank() },
+                                visible = visible,
+                                sortOrder = baseOrder + added + 1,
+                                consentVerified = consentVerified,
+                            )
+                        ) {}
+                        added++
+                    }.onFailure { err ->
+                        failures += err.message ?: "Upload failed."
+                    }
+                } catch (e: Exception) {
+                    failures += e.message ?: "Upload failed."
+                }
+            }
+            galleryUploading = false
+            galleryProgress = if (added > 0) {
+                "$added photo${if (added == 1) "" else "s"} added to Campus Gallery."
+            } else null
+            galleryError = if (failures.isNotEmpty()) {
+                "${failures.size} photo(s) could not be uploaded: ${failures.first()}"
+            } else null
+            if (added > 0 && failures.isEmpty()) {
+                formOpen = false
+                editing = null
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -263,6 +384,13 @@ private fun CmsContentItemsSection(
                             onSelect = { section = it },
                         )
                         val cmsFocus = LocalFocusManager.current
+                        if (section == "gallery") {
+                            Text(
+                                "Select one or many photos. No title or description needed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SarthiColors.InkMuted,
+                            )
+                        } else {
                         OutlinedTextField(
                             value = title,
                             onValueChange = { title = it },
@@ -301,8 +429,34 @@ private fun CmsContentItemsSection(
                                 modifier = Modifier.width(104.dp),
                             )
                         }
+                        }
 
-                        if (section != "notice") {
+                        if (section == "gallery" && editing == null) {
+                            Button(
+                                onClick = {
+                                    galleryMultiLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !galleryUploading,
+                                colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                if (galleryUploading) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(galleryProgress ?: "Uploading...")
+                                } else {
+                                    Text("Select Photos (multiple allowed)")
+                                }
+                            }
+                            if (!galleryUploading && !galleryProgress.isNullOrBlank()) {
+                                Text(galleryProgress.orEmpty(), style = MaterialTheme.typography.bodySmall, color = SarthiColors.SuccessText)
+                            }
+                            if (!galleryError.isNullOrBlank()) {
+                                Text(galleryError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+                            }
+                        } else if (section != "notice") {
                             UnifiedFileUploaderBar(
                                 label = "Upload Image to Cloud Storage",
                                 folder = r2Folder,
@@ -379,7 +533,7 @@ private fun CmsContentItemsSection(
                                     }
                                 }
                             },
-                            enabled = !isSavingCms && title.isNotBlank(),
+                            enabled = !isSavingCms && !galleryUploading && (title.isNotBlank() || (section == "gallery" && editing != null && mediaUrl.isNotBlank())),
                             colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
@@ -388,7 +542,7 @@ private fun CmsContentItemsSection(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Saving...")
                             } else {
-                                Text(if (editing != null) "Update Item" else "Publish Item")
+                                Text(if (editing != null) "Update Item" else if (section == "gallery") "Use Select Photos Above" else "Publish Item")
                             }
                         }
                     }
@@ -547,6 +701,25 @@ private fun WebsiteBuilderSection(
                     )
                 }
                 StatusPill("v${liveConfig.version} Live", SarthiColors.SuccessBg, SarthiColors.SuccessText)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Inventory module", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                    Text(
+                        "Off by default. Enable and publish only if this business needs inventory in the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                }
+                Switch(
+                    checked = draft.inventoryEnabled,
+                    onCheckedChange = { draft = draft.copy(inventoryEnabled = it) },
+                )
             }
 
             val orderedSections = remember(draft.sections) { draft.sections.sortedBy { it.order } }
@@ -712,6 +885,72 @@ private fun WebsiteBuilderSection(
             }
 
             HorizontalDivider(color = SarthiColors.Border)
+            Text("Theme Colours & Preview", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+            val primaryColour = parseHexColor(draft.primaryColor, SarthiColors.Navy)
+            val accentColour = parseHexColor(draft.accentColor, SarthiColors.GoldDark)
+            // Live preview using draft colours before publishing
+            Surface(
+                color = primaryColour,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(snapshot.settings.schoolName.ifBlank { "Your School" }, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Text(draft.footerText?.ifBlank { null } ?: "Official School Portal", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f))
+                    Surface(color = accentColour, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            "Admissions Open",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+            Text("Primary Colour", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(BuilderColourPresets) { hex ->
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(parseHexColor(hex, SarthiColors.Navy))
+                            .clickable { draft = draft.copy(primaryColor = hex) },
+                    )
+                }
+            }
+            Text("Accent Colour", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(BuilderColourPresets) { hex ->
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(parseHexColor(hex, SarthiColors.GoldDark))
+                            .clickable { draft = draft.copy(accentColor = hex) },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.primaryColor.orEmpty(),
+                    onValueChange = { draft = draft.copy(primaryColor = it.trim()) },
+                    label = { Text("Primary Hex") },
+                    placeholder = { Text("#0F2942") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = draft.accentColor.orEmpty(),
+                    onValueChange = { draft = draft.copy(accentColor = it.trim()) },
+                    label = { Text("Accent Hex") },
+                    placeholder = { Text("#C99A32") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            HorizontalDivider(color = SarthiColors.Border)
             Text("Highlights & Footer Copy", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -843,3 +1082,15 @@ private fun mergeCanonicalSections(sections: List<WebsiteSectionConfig>): List<W
     }
     return merged.sortedBy { it.order }
 }
+
+private fun parseHexColor(hex: String?, fallback: Color): Color {
+    val cleaned = hex?.trim()?.removePrefix("#").orEmpty()
+    if (cleaned.length != 6) return fallback
+    val value = cleaned.toLongOrNull(16) ?: return fallback
+    return Color(0xFF000000 or value)
+}
+
+private val BuilderColourPresets = listOf(
+    "#0F2942", "#14532D", "#7C2D12", "#581C87", "#831843", "#164E63",
+    "#C99A32", "#D97706", "#059669", "#2563EB", "#DC2626", "#111827",
+)

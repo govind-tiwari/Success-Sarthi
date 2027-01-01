@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.SarthiApplication
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.newRecordId
 import com.successsarthi.app.data.model.HolidayEvent
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
@@ -115,6 +116,10 @@ fun StaffHolidaysModule(
     }
 
     fun saveHoliday() {
+        if (vmState?.previewRole != null) {
+            formError = "Role preview is read-only. Exit role preview to make changes as Owner."
+            return
+        }
         val cleanTitle = formTitle.trim()
         val cleanDate = formDate.trim()
         titleError = if (cleanTitle.isEmpty()) "Event title is required." else null
@@ -147,7 +152,7 @@ fun StaffHolidaysModule(
             return
         }
         val record = HolidayEvent(
-            id = editingHoliday?.id?.takeIf { it.isNotBlank() } ?: "hol-${System.currentTimeMillis()}",
+            id = editingHoliday?.id?.takeIf { it.isNotBlank() } ?: newRecordId("hol"),
             title = cleanTitle,
             date = cleanDate,
             kind = formKind,

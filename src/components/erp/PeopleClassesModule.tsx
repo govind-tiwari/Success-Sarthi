@@ -33,6 +33,11 @@ import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import { auth } from '../../lib/firebase';
 import { computeEnrollmentInitialPeriod, rupeesToPaise } from '../../lib/fees/engine';
+import {
+  parseStudentCsvImport,
+  STUDENT_CSV_COLUMNS_HINT,
+  STUDENT_CSV_IMPORT_NOTE,
+} from '../../lib/studentCsvImport';
 import type {
   AdmissionRecord,
   AttendanceEvent,
@@ -49,8 +54,7 @@ import {
   formatEnrollmentStudentId,
   formatStudentId,
   normalizeEnrollmentType,
-  normalizeNfcUid,
-} from '../../lib/erpHelpers';
+  normalizeNfcUid, newRecordId } from '../../lib/erpHelpers';
 
 interface Props {
   settings: SchoolSettings;
@@ -653,7 +657,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
           ? `NTAG-${normalizedUid.slice(-8)}`
           : `NTAG-${Math.floor(1000 + Math.random() * 8999)}-${Math.floor(1000 + Math.random() * 8999)}`);
       const rec: StudentRecord = {
-        id: `stu-${Date.now()}`,
+        id: newRecordId('stu'),
         schoolId: settings.schoolId,
         loginId,
         name: stuName.trim(),
@@ -771,112 +775,66 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const handleCsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const existingLoginIds = new Set(students.map((s) => s.loginId.trim().toLowerCase()));
-    const seenBatchLoginIds = new Set<string>();
-    const rawRows: Array<{
-      idx: number;
-      name: string;
-      className: string;
-      section: string;
-      guardianName: string;
-      phone: string;
-      cardCode: string;
-      explicitLoginId: string;
-    }> = [];
-    const validationErrors: string[] = [];
-
-    // Pass 1: validate all rows BEFORE allocating any sequence IDs
-    for (let idx = 0; idx < lines.length; idx++) {
-      const line = lines[idx];
-      if (idx === 0 && line.toLowerCase().includes('name')) continue;
-      const [
-        name,
-        className = 'Grade 5',
-        section = '',
-        guardianName = 'Parent',
-        phone = '+91 98000 00000',
-        cardCode = '',
-        explicitLoginId = '',
-      ] = line.split(',').map((c) => c.trim());
-      if (!name) continue;
-      if (explicitLoginId) {
-        const lowerId = explicitLoginId.toLowerCase();
-        if (existingLoginIds.has(lowerId)) {
-          validationErrors.push(`Row ${idx + 1}: Student ID "${explicitLoginId}" already exists.`);
-          continue;
-        }
-        if (seenBatchLoginIds.has(lowerId)) {
-          validationErrors.push(`Row ${idx + 1}: Duplicate Student ID "${explicitLoginId}" within CSV.`);
-          continue;
-        }
-        seenBatchLoginIds.add(lowerId);
-      }
-      rawRows.push({
-        idx,
-        name,
-        className: className || 'Grade 5',
-        section,
-        guardianName: guardianName || 'Parent',
-        phone: phone || '+91 98000 00000',
-        cardCode,
-        explicitLoginId,
+    try {
+      const text = await file.text();
+      const { rows, errors } = parseStudentCsvImport(text, {
+        existingStudents: students,
+        existingStaffCardCodes: staff.map((s) => s.cardCode || ''),
+        classes,
+        sectionsEnabled,
       });
-    }
-
-    if (validationErrors.length > 0) {
-      setStuFeedbackTone('err');
-      setStuFeedback(`CSV import aborted (no IDs consumed): ${validationErrors.slice(0, 3).join(' ')}${validationErrors.length > 3 ? ` (+${validationErrors.length - 3} more)` : ''}`);
-      e.target.value = '';
-      return;
-    }
-
-    if (rawRows.length === 0) {
-      setStuFeedbackTone('err');
-      setStuFeedback('No valid rows found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)');
-      e.target.value = '';
-      return;
-    }
-
-    // Pass 2: allocate IDs only for valid rows
-    const parsed: StudentRecord[] = [];
-    for (const row of rawRows) {
-      try {
+      if (errors.length > 0) {
+        setStuFeedbackTone('err');
+        setStuFeedback(
+          `CSV import aborted (no IDs consumed): ${errors.slice(0, 3).join(' ')}${errors.length > 3 ? ` (+${errors.length - 3} more)` : ''}`
+        );
+        return;
+      }
+      if (rows.length === 0) {
+        setStuFeedbackTone('err');
+        setStuFeedback(`No valid rows found. Columns: ${STUDENT_CSV_COLUMNS_HINT}`);
+        return;
+      }
+      // Allocate IDs only after every row validated. Records are built once
+      // with their allocated IDs, then saved in chunks; a retry of the same
+      // file reuses explicit LoginIds and upserts by record ID.
+      const parsed: StudentRecord[] = [];
+      for (const row of rows) {
         const loginId = row.explicitLoginId || (await onAllocateStudentId());
         parsed.push({
-          id: `stu-imp-${Date.now()}-${row.idx}`,
+          id: newRecordId('stu-imp'),
           schoolId: settings.schoolId,
           loginId,
           name: row.name,
           className: row.className,
-          section: sectionsEnabled ? (row.section || 'A') : '',
-          rollNo: String(students.length + parsed.length + 1).padStart(2, '0'),
-          cardCode: row.cardCode || `NTAG-IMP-${Math.floor(1000 + Math.random() * 8999)}`,
+          section: row.section,
+          rollNo: row.rollNo,
+          cardCode: row.cardCode,
           guardianName: row.guardianName,
           guardianPhone: row.phone,
           parentalConsent: false,
           status: 'active',
-          feeDue: 3000,
+          feeDue: row.feeDue,
           attendancePct: 100,
           lastRemarks: 'Imported from CSV/Excel sheet.',
           achievements: [],
           marks: [],
         });
-      } catch (err) {
-        setStuFeedbackTone('err');
-        setStuFeedback(err instanceof Error ? err.message : 'Failed to allocate Student ID during CSV import.');
-        e.target.value = '';
-        return;
       }
-    }
-    if (parsed.length > 0) {
-      onAddStudents(parsed);
+      for (let i = 0; i < parsed.length; i += 50) {
+        onAddStudents(parsed.slice(i, i + 50));
+      }
       onAddAudit('BULK_IMPORT_STUDENTS', 'student', 'csv', `Imported ${parsed.length} student records using ID sequence`);
       setStuFeedbackTone('ok');
-      setStuFeedback(`Imported ${parsed.length} student(s) from ${file.name}.`);
+      setStuFeedback(
+        `Imported ${parsed.length} student(s) from ${file.name}. ${STUDENT_CSV_IMPORT_NOTE}`
+      );
+    } catch (err) {
+      setStuFeedbackTone('err');
+      setStuFeedback(err instanceof Error ? err.message : 'Failed to import CSV.');
+    } finally {
+      e.target.value = '';
     }
-    e.target.value = '';
   };
 
   const resetClassForm = () => {
@@ -949,7 +907,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       onAddAudit('UPDATE_CLASS', 'class', classLabel, `Updated class manager to ${teacherName} (Co: ${clsCoTeachers.join(', ') || 'None'})`);
     } else {
       const rec: SchoolClass = {
-        id: `cls-${Date.now()}`,
+        id: newRecordId('cls'),
         schoolId: settings.schoolId,
         name: clsName.trim(),
         section: resolvedSection,
@@ -1022,7 +980,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
     const prefix = stRole === 'teacher' ? 'TCH' : 'OFC';
     const existing = editingStaffId ? staff.find((s) => s.id === editingStaffId) : null;
     const record: StaffRecord = {
-      id: editingStaffId || `stf-${Date.now()}`,
+      id: editingStaffId || newRecordId('stf'),
       schoolId: settings.schoolId,
       loginId: stLoginId.trim() || `${prefix}-2026-${String(staff.length + 1).padStart(2, '0')}`,
       name: stName.trim(),
@@ -1055,7 +1013,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
     e.preventDefault();
     if (!admApplicant.trim() || !admGuardian.trim()) return;
     const rec: AdmissionRecord = {
-      id: `adm-${Date.now()}`,
+      id: newRecordId('adm'),
       schoolId: settings.schoolId,
       applicantName: admApplicant.trim(),
       targetClass: admClass,
@@ -1924,10 +1882,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => window.print()}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    disabled={docType === 'transfer'}
+                    title={docType === 'transfer' ? 'Transfer Certificate is draft-only until formal issuance is implemented' : undefined}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Printer className="h-3.5 w-3.5" />
-                    Print
+                    {docType === 'transfer' ? 'Print disabled (draft)' : 'Print'}
                   </button>
                 )}
               </div>
@@ -1956,7 +1916,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         <p className="text-[11px] text-slate-500">
                           {docType === 'id' && 'Student Identity Card · Session 2026–27'}
                           {docType === 'bonafide' && 'Bonafide Student Certificate'}
-                          {docType === 'transfer' && 'Transfer Certificate (TC)'}
+                          {docType === 'transfer' && 'Transfer Certificate (TC) — DRAFT ONLY, NOT A FORMAL TC'}
                           {docType === 'character' && 'Character & Conduct Certificate'}
                         </p>
                       </div>
@@ -2011,6 +1971,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             Attendance: {selectedStudent.attendancePct}% · Fee Due: ₹{selectedStudent.feeDue.toLocaleString('en-IN')}
                           </p>
                         </div>
+                      </div>
+                    ) : docType === 'transfer' ? (
+                      <div className="mt-4 space-y-2 leading-relaxed text-slate-700">
+                        <p className="rounded border border-amber-300 bg-amber-50 px-3 py-2 font-semibold text-amber-900">
+                          DRAFT ONLY — this is not a formal Transfer Certificate and must not be issued to a parent or another school.
+                        </p>
+                        <p>
+                          Formal TC issuance is not implemented yet. It still needs leaving date, reason for
+                          leaving, dues clearance, date of birth verification, a serial number and a persisted
+                          issuance/audit record for <strong>{selectedStudent.name}</strong> (Login ID:{' '}
+                          <span className="font-mono">{selectedStudent.loginId}</span>).
+                        </p>
                       </div>
                     ) : (
                       <p className="mt-4 leading-relaxed text-slate-700">
@@ -3557,7 +3529,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       onUpdateStaff({
                         ...target,
                         leaveRequests: [
-                          { id: `lv-${Date.now()}`, date: leaveDate, reason: leaveReason.trim(), status: 'pending' },
+                          { id: newRecordId('lv'), date: leaveDate, reason: leaveReason.trim(), status: 'pending' },
                           ...target.leaveRequests,
                         ],
                       });
