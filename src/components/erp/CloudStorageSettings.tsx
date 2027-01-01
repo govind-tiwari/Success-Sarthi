@@ -5,6 +5,8 @@ import { CheckCircle2, Cloud, Database, Download, HardDrive, Hash, Loader2, Lock
 import { DB_PROVIDERS } from '../../lib/db/provider';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { SchoolLogoMark } from '../ui/SchoolLogoLoader';
+import { AdminFeedbackBanner, AdminPageHeader } from '../ui/AdminPrimitives';
+import { SquashToggle } from '../ui/motion';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import {
   areSectionsEnabled,
@@ -90,50 +92,50 @@ export const CloudStorageSettings: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 pb-4">
-        <h2 className="font-display text-2xl font-semibold text-[#0F2942]">
-          School Settings &amp; Storage
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Manage school name, crest logo, website contact details, topper banner, Student ID numbering, campus defaults, and data backups.
-        </p>
-      </div>
+      <AdminPageHeader
+        icon={Cloud}
+        title="School Settings & Storage"
+        subtitle="Manage school name, crest logo, website contact details, topper banner, Student ID numbering, campus defaults, and data backups."
+      />
 
       {/* School Website Branding & Topper Banner */}
-      <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-xl border border-slate-200/90 bg-white p-6 shadow-[var(--admin-shadow-card)] space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-amber-600" />
-            <h3 className="text-sm font-semibold text-[#0F2942]">School Identity, Website Content & Topper Banner</h3>
+            <Sparkles className="h-4 w-4 text-amber-600" aria-hidden="true" />
+            <h3 className="text-sm font-semibold text-[#0F2942]">School Identity, Website Content &amp; Topper Banner</h3>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5">
+              <SquashToggle
+                size="sm"
                 checked={settings.showTopperBanner !== false}
-                onChange={(e) => onUpdateSettings({ ...settings, showTopperBanner: e.target.checked })}
+                onChange={(checked) => onUpdateSettings({ ...settings, showTopperBanner: checked })}
+                label={<span className="text-xs font-medium text-slate-700">Show Topper Banner</span>}
+                trackOnClassName="bg-[#0F2942]"
               />
-              Show Topper Banner on Public Website
-            </label>
-            <label
-              className="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs font-semibold text-emerald-900 cursor-pointer"
+            </div>
+            <div
+              className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5"
               title="Turn off if this school only has Classes (no A/B/C sections)."
             >
-              <input
-                type="checkbox"
+              <SquashToggle
+                size="sm"
                 checked={sectionsEnabled}
-                onChange={(e) => onUpdateSettings({ ...settings, sectionsEnabled: e.target.checked })}
+                onChange={(checked) => onUpdateSettings({ ...settings, sectionsEnabled: checked })}
+                label={<span className="text-xs font-semibold text-emerald-900">Use Sections (A, B, C...)</span>}
+                trackOnClassName="bg-emerald-700"
               />
-              Use Sections (A, B, C...)
-            </label>
-            <label className="inline-flex items-center gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-900 cursor-pointer">
-              <input
-                type="checkbox"
+            </div>
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-1.5">
+              <SquashToggle
+                size="sm"
                 checked={Boolean(settings.hasCoaching)}
-                onChange={(e) => onUpdateSettings({ ...settings, hasCoaching: e.target.checked })}
+                onChange={(checked) => onUpdateSettings({ ...settings, hasCoaching: checked })}
+                label={<span className="text-xs font-semibold text-indigo-900">Have Coaching Also?</span>}
+                trackOnClassName="bg-indigo-700"
               />
-              Have Coaching Also?
-            </label>
+            </div>
           </div>
         </div>
 
@@ -585,20 +587,18 @@ export const CloudStorageSettings: React.FC<Props> = ({
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#173A5C] disabled:opacity-60 cursor-pointer"
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               {saving ? 'Saving...' : 'Save All Settings'}
             </button>
           </div>
           {savedNotice && (
-            <p
-              role={savedNotice.tone === 'err' ? 'alert' : 'status'}
-              aria-live="polite"
-              className={`text-xs ${savedNotice.tone === 'err' ? 'text-rose-700 font-medium' : 'text-emerald-800'}`}
-            >
-              {savedNotice.text}
-            </p>
+            <AdminFeedbackBanner
+              tone={savedNotice.tone}
+              message={savedNotice.text}
+              onDismiss={() => setSavedNotice(null)}
+            />
           )}
         </div>
 

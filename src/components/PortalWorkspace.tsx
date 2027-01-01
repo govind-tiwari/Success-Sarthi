@@ -4,21 +4,27 @@ import React, { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { AppUser } from '../lib/backend';
 import {
+  ArrowRight,
+  BarChart3,
   Bell,
   BookOpen,
+  CalendarClock,
+  ChevronRight,
   Cloud,
-  Database,
   FileText,
   Globe,
+  IndianRupee,
   Layers,
   LayoutDashboard,
   LogIn,
   LogOut,
   Menu,
   Nfc,
+  Package,
   Receipt,
   ShieldAlert,
   ShieldCheck,
+  TrendingUp,
   UserCheck,
   Users,
   X,
@@ -27,7 +33,16 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { SchoolLogoLoader, SchoolLogoMark } from './ui/SchoolLogoLoader';
 import { EmptyStateCard } from './ui/EmptyStateCard';
 import { NotificationCenter } from './notifications/NotificationCenter';
-import { RollingNumberText } from './ui/motion';
+import {
+  AdminFeedbackBanner,
+  AdminKpiCard,
+  AdminModuleSkeleton,
+  AdminPageHeader,
+  AdminProgressBar,
+  AdminSectionCard,
+  AdminStatusBadge,
+  type AdminTone,
+} from './ui/AdminPrimitives';
 import { StudentMarksheetCard } from './StudentMarksheetCard';
 import { areSectionsEnabled, formatClassLabel } from '../lib/erpHelpers';
 import {
@@ -166,9 +181,7 @@ interface Props {
 }
 
 const ModuleLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading module…' }) => (
-  <div className="flex min-h-[240px] items-center justify-center rounded-lg border border-slate-200 bg-white p-8 text-xs text-slate-600">
-    <SchoolLogoLoader size="sm" inline label={label} />
-  </div>
+  <AdminModuleSkeleton label={label} />
 );
 
 const DeveloperControlPlane = dynamic(
@@ -213,20 +226,59 @@ function formatUserProviderLabel(provider?: string | null): string {
   return (provider || '').replace(/cloudflare|cloudfare|firebase|amplify|vercel|\buat\b/gi, 'Cloud');
 }
 
-const NAV_ITEMS: { key: ModuleKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { key: 'super_admin', label: 'Dev Plane', icon: ShieldAlert },
-  { key: 'cms', label: 'Website CMS', icon: FileText },
-  { key: 'people', label: 'People & Admissions', icon: Users },
-  { key: 'attendance', label: 'NFC Attendance', icon: Nfc },
-  { key: 'billing', label: 'Billing Counter', icon: Receipt },
-  { key: 'academics', label: 'Academics', icon: BookOpen },
-  { key: 'notices', label: 'Notices & WhatsApp', icon: Bell },
-  { key: 'operations', label: 'Library & Inventory', icon: BookOpen },
-  { key: 'studio', label: 'SVG Brand Studio', icon: Layers },
-  { key: 'audit', label: 'Users, Audit & Alerts', icon: ShieldCheck },
-  { key: 'settings', label: 'School Settings & Storage', icon: Cloud },
+type NavGroup = 'Workspace' | 'Students & Academics' | 'Finance & Campus' | 'Brand & System';
+
+const NAV_ITEMS: {
+  key: ModuleKey;
+  label: string;
+  group: NavGroup;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+}[] = [
+  { key: 'overview', label: 'Overview', group: 'Workspace', icon: LayoutDashboard },
+  { key: 'super_admin', label: 'Dev Plane', group: 'Workspace', icon: ShieldAlert },
+  { key: 'cms', label: 'Website CMS', group: 'Workspace', icon: FileText },
+  { key: 'people', label: 'People & Admissions', group: 'Students & Academics', icon: Users },
+  { key: 'attendance', label: 'NFC Attendance', group: 'Students & Academics', icon: Nfc },
+  { key: 'academics', label: 'Academics', group: 'Students & Academics', icon: BookOpen },
+  { key: 'billing', label: 'Billing Counter', group: 'Finance & Campus', icon: Receipt },
+  { key: 'notices', label: 'Notices & WhatsApp', group: 'Finance & Campus', icon: Bell },
+  { key: 'operations', label: 'Library & Inventory', group: 'Finance & Campus', icon: Package },
+  { key: 'studio', label: 'SVG Brand Studio', group: 'Brand & System', icon: Layers },
+  { key: 'audit', label: 'Users, Audit & Alerts', group: 'Brand & System', icon: ShieldCheck },
+  { key: 'settings', label: 'School Settings & Storage', group: 'Brand & System', icon: Cloud },
 ];
+
+const NAV_GROUP_ORDER: NavGroup[] = [
+  'Workspace',
+  'Students & Academics',
+  'Finance & Campus',
+  'Brand & System',
+];
+
+function getInitials(label?: string | null): string {
+  const clean = (label || '').trim();
+  if (!clean) return 'A';
+  const parts = clean.split(/[\s.@_-]+/).filter(Boolean);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
+}
+
+function getAuditTone(action: string): AdminTone {
+  const upper = (action || '').toUpperCase();
+  if (upper.includes('DELETE') || upper.includes('FAIL') || upper.includes('DENY') || upper.includes('REJECT') || upper.includes('RETURN')) {
+    return 'err';
+  }
+  if (upper.includes('APPROV') || upper.includes('PAID') || upper.includes('ADD') || upper.includes('CREATE') || upper.includes('PUBLISH') || upper.includes('TAP_IN')) {
+    return 'ok';
+  }
+  if (upper.includes('UPDATE') || upper.includes('EDIT') || upper.includes('CONFIG') || upper.includes('SAVE')) {
+    return 'info';
+  }
+  if (upper.includes('RESET') || upper.includes('DUE') || upper.includes('REMIND') || upper.includes('WARN')) {
+    return 'warn';
+  }
+  return 'neutral';
+}
 
 export const PortalWorkspace: React.FC<Props> = (props) => {
   const actualRole = props.user?.role ?? 'visitor';
@@ -483,11 +535,13 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     key: ModuleKey;
     title: string;
     description: string;
+    icon: React.ComponentType<{ className?: string }>;
+    tone: AdminTone;
   }[] = [
-    { key: 'people', title: 'People & Classes', description: 'Students, ID rules, teachers' },
-    { key: 'billing', title: 'Billing Counter', description: 'Issue fees & book receipts' },
-    { key: 'attendance', title: 'NFC Attendance', description: 'Readers & card tap log' },
-    { key: 'settings', title: 'School Settings & Storage', description: 'Branding, ID rules, backup & storage' },
+    { key: 'people', title: 'People & Classes', description: 'Students, ID rules, teachers', icon: Users, tone: 'navy' },
+    { key: 'billing', title: 'Billing Counter', description: 'Issue fees & book receipts', icon: Receipt, tone: 'ok' },
+    { key: 'attendance', title: 'NFC Attendance', description: 'Readers & card tap log', icon: Nfc, tone: 'info' },
+    { key: 'settings', title: 'School Settings & Storage', description: 'Branding, ID rules, backup & storage', icon: Cloud, tone: 'neutral' },
   ];
   const quickActions = allQuickActions.filter((a) =>
     canAccessModule(effectiveRole, effectiveApproval, a.key)
@@ -498,9 +552,45 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
   ).size;
   const totalCollected = props.bills.filter((b) => b.status === 'paid').reduce((s, b) => s + b.total, 0);
   const pendingDues = props.students.reduce((s, st) => s + st.feeDue, 0);
+  const pendingAdmissionsCount = props.admissions.filter((a) => a.status === 'pending').length;
+  const sectionsOn = areSectionsEnabled(props.settings);
+  const totalBilledPool = totalCollected + pendingDues;
+  const attendancePct =
+    props.students.length > 0 ? Math.min(100, Math.round((todayPresent / props.students.length) * 100)) : 0;
+  const collectionPct =
+    totalBilledPool > 0 ? Math.min(100, Math.round((totalCollected / totalBilledPool) * 100)) : 0;
+
+  const classDistribution = (() => {
+    const counts = new Map<string, number>();
+    props.students.forEach((st) => {
+      const label = formatClassLabel(st.className, st.section, sectionsOn);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    });
+    props.classes.forEach((cls) => {
+      const label = formatClassLabel(cls.name, cls.section, sectionsOn);
+      if (!counts.has(label)) counts.set(label, 0);
+    });
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+      .slice(0, 6);
+  })();
+  const maxClassCount = classDistribution.reduce((m, c) => Math.max(m, c.count), 1);
+
+  const navBadgeCounts: Partial<Record<ModuleKey, { count: number; tone: 'warn' | 'ok' | 'info' }>> = {
+    ...(pendingAdmissionsCount > 0
+      ? { people: { count: pendingAdmissionsCount, tone: 'warn' } }
+      : {}),
+    ...(todayPresent > 0 ? { attendance: { count: todayPresent, tone: 'ok' } } : {}),
+  };
+
+  const groupedNav = NAV_GROUP_ORDER.map((group) => ({
+    group,
+    items: visibleNav.filter((n) => n.group === group),
+  })).filter((g) => g.items.length > 0);
 
   return (
-    <div className="min-h-screen flex bg-[#F8F9FA] text-[#0F172A]">
+    <div className="min-h-screen flex bg-[var(--admin-canvas)] text-[#0F172A]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-[#0F2942] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
@@ -548,7 +638,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         <nav
           ref={navContainerRef}
           aria-label="Portal modules"
-          className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-0.5"
+          className="relative flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-5"
         >
           {pillStyle.ready && (
             <span
@@ -557,42 +647,71 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 top: 0,
                 height: `${pillStyle.height}px`,
                 transform: `translate3d(0, ${pillStyle.top}px, 0)`,
-                transitionProperty: 'transform',
+                transitionProperty: 'transform, height',
                 transitionDuration: '240ms',
                 transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-              className="pointer-events-none absolute left-3 right-3 rounded-md bg-[#0F2942] shadow-xs motion-reduce:transition-none"
+              className="pointer-events-none absolute left-3 right-3 rounded-lg bg-[#0F2942] shadow-sm before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-amber-400 motion-reduce:transition-none"
             />
           )}
-          {visibleNav.map((item) => {
-            const Icon = item.icon;
-            const active = currentModule === item.key;
-            return (
-              <button
-                key={item.key}
-                ref={(el) => {
-                  navBtnRefs.current[item.key] = el;
-                }}
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => {
-                  setActiveKey(item.key);
-                  setSidebarOpen(false);
-                  props.onTrackModule(item.key);
-                }}
-                className={`relative z-10 flex min-h-[44px] lg:min-h-[40px] w-full items-center gap-2.5 rounded-md px-3 py-2.5 lg:py-2 text-xs transition-colors duration-150 whitespace-nowrap cursor-pointer motion-reduce:transition-none ${
-                  active
-                    ? pillStyle.ready
-                      ? 'font-semibold text-white'
-                      : 'bg-[#0F2942] font-semibold text-white shadow-xs'
-                    : 'font-medium text-slate-600 hover:bg-slate-100/80 hover:text-[#0F2942]'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {item.label}
-              </button>
-            );
-          })}
+          {groupedNav.map(({ group, items }) => (
+            <div key={group} className="space-y-0.5">
+              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400 select-none">
+                {group}
+              </p>
+              {items.map((item) => {
+                const Icon = item.icon;
+                const active = currentModule === item.key;
+                const badge = navBadgeCounts[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    ref={(el) => {
+                      navBtnRefs.current[item.key] = el;
+                    }}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      setActiveKey(item.key);
+                      setSidebarOpen(false);
+                      props.onTrackModule(item.key);
+                    }}
+                    className={`relative z-10 flex min-h-[44px] lg:min-h-[38px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors duration-150 whitespace-nowrap cursor-pointer motion-reduce:transition-none ${
+                      active
+                        ? pillStyle.ready
+                          ? 'font-semibold text-white'
+                          : 'bg-[#0F2942] font-semibold text-white shadow-sm'
+                        : 'font-medium text-slate-600 hover:bg-slate-100/90 hover:text-[#0F2942]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-amber-300' : ''}`}
+                        strokeWidth={active ? 2.25 : 1.75}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {badge && (
+                      <span
+                        className={`inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : badge.tone === 'warn'
+                              ? 'bg-amber-100 text-amber-800'
+                              : badge.tone === 'ok'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-sky-100 text-sky-800'
+                        }`}
+                      >
+                        {badge.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="border-t border-slate-200 p-4 space-y-3">
@@ -672,14 +791,14 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             )}
           </div>
         )}
-        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3.5">
+        <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-slate-200/90 bg-white/95 backdrop-blur-md px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen((open) => !open)}
               aria-expanded={sidebarOpen}
               aria-controls="portal-sidebar"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-1.5 text-slate-600 transition-colors duration-150 hover:bg-slate-100 lg:hidden cursor-pointer shrink-0 motion-reduce:transition-none"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-slate-600 transition-colors duration-150 hover:bg-slate-100 lg:hidden cursor-pointer shrink-0 motion-reduce:transition-none"
               aria-label={sidebarOpen ? 'Close navigation' : 'Open navigation'}
             >
               <span className="relative flex h-5 w-5 items-center justify-center">
@@ -706,31 +825,45 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
             </div>
             <div className="min-w-0">
               <nav aria-label="Breadcrumb" className="truncate text-xs text-slate-500">
-                <ol className="flex items-center gap-1 truncate">
+                <ol className="flex items-center gap-1.5 truncate">
                   <li className="hidden sm:inline truncate">{props.settings.schoolName}</li>
-                  <li aria-hidden="true" className="hidden sm:inline text-slate-400">/</li>
+                  <li aria-hidden="true" className="hidden sm:inline text-slate-300">/</li>
                   <li aria-current="page" className="truncate font-semibold text-[#0F2942]">
                     {visibleNav.find((n) => n.key === currentModule)?.label || 'Overview'}
                   </li>
                 </ol>
               </nav>
-              <p role="status" aria-live="polite" className="flex items-center gap-1.5 text-[10px] text-emerald-700 truncate">
-                {props.hydrated === false || props.authLoading ? (
-                  <SchoolLogoLoader
-                    logoUrl={props.settings.schoolLogoUrl}
-                    schoolName={props.settings.schoolName}
-                    size="xs"
-                    inline
-                  />
-                ) : (
-                  <Database className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                {props.saveStatus || (props.backendKind === 'local' ? 'Local Preview Mode' : 'Cloud Sync Active')}
-              </p>
+              <div className="mt-0.5 flex items-center gap-2 min-w-0">
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 truncate"
+                >
+                  {props.hydrated === false || props.authLoading ? (
+                    <SchoolLogoLoader
+                      logoUrl={props.settings.schoolLogoUrl}
+                      schoolName={props.settings.schoolName}
+                      size="xs"
+                      inline
+                    />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500"
+                    />
+                  )}
+                  <span className="truncate">
+                    {props.saveStatus || (props.backendKind === 'local' ? 'Local Preview Mode' : 'Cloud Sync Active')}
+                  </span>
+                </p>
+                <span className="hidden md:inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-500">
+                  {props.settings.academicSession || '2026–27'}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <PWAInstallButton compact />
             {props.user && (
               <NotificationCenter
@@ -740,9 +873,15 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               />
             )}
             {props.user ? (
-              <div className="flex items-center gap-2">
-                <div className="hidden sm:block text-right">
-                  <p className="text-xs font-medium text-slate-800 max-w-[180px] truncate">
+              <div className="flex items-center gap-2 sm:gap-2.5 pl-1 sm:border-l sm:border-slate-200 sm:pl-3">
+                <div
+                  aria-hidden="true"
+                  className="hidden sm:flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0F2942] text-[11px] font-semibold tracking-wide text-amber-200 ring-1 ring-[#0F2942]/15"
+                >
+                  {getInitials(props.user.displayName || props.user.email)}
+                </div>
+                <div className="hidden sm:block text-left leading-tight">
+                  <p className="text-xs font-semibold text-slate-800 max-w-[160px] truncate">
                     {props.user.displayName || props.user.email}
                   </p>
                   <p className="text-[10px] text-slate-500">
@@ -752,10 +891,10 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 <button
                   type="button"
                   onClick={props.onSignOut}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] whitespace-nowrap cursor-pointer motion-reduce:transition-none"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] whitespace-nowrap cursor-pointer motion-reduce:transition-none"
                 >
                   <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sign Out
+                  <span className="hidden sm:inline">Sign Out</span>
                 </button>
               </div>
             ) : (
@@ -763,7 +902,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                 type="button"
                 onClick={props.onSignIn}
                 disabled={props.authLoading}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors duration-150 hover:bg-[#1A3D5C] disabled:opacity-60 whitespace-nowrap cursor-pointer motion-reduce:transition-none"
               >
                 <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
                 {props.authLoading ? 'Signing in...' : 'Google Sign-In'}
@@ -773,16 +912,12 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
         </header>
 
         {props.authError && (
-          <div role="alert" className="no-print mx-6 mt-4 flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 max-w-[1200px] w-[calc(100%-3rem)] self-center">
-            <span>{props.authError}</span>
-            <button
-              type="button"
-              onClick={props.onClearAuthError}
-              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-0.5 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
-              aria-label="Dismiss auth error"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+          <div className="no-print mx-auto mt-4 w-[calc(100%-3rem)] max-w-[1200px]">
+            <AdminFeedbackBanner
+              tone="err"
+              message={props.authError}
+              onDismiss={props.onClearAuthError}
+            />
           </div>
         )}
 
@@ -857,94 +992,328 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
 
           {currentModule === 'overview' && !isParentView && (
             <div className="space-y-6">
-              <div className="border-b border-slate-200 pb-4">
-                <h1 className="font-display text-2xl font-semibold text-[#0F2942]">
-                  {props.settings.schoolName} Operations Overview
-                </h1>
-                <p className="mt-1 text-sm text-slate-600">
-                  Session <span className="font-mono text-xs">{props.settings.academicSession || '2026–27'}</span> · Next Student ID:{' '}
-                  <span className="font-mono text-xs font-semibold text-[#0F2942]">
-                    {props.settings.studentIdPrefix}
-                    {String(props.settings.studentIdNextSeq).padStart(props.settings.studentIdPadding, '0')}
-                    {props.settings.studentIdSuffix}
+              <AdminPageHeader
+                headingLevel="h1"
+                icon={LayoutDashboard}
+                title={`${props.settings.schoolName} Operations Overview`}
+                meta={
+                  <AdminStatusBadge tone="navy" dot>
+                    Session {props.settings.academicSession || '2026–27'}
+                  </AdminStatusBadge>
+                }
+                subtitle={
+                  <span>
+                    Next Student ID:{' '}
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-[#0F2942]">
+                      {props.settings.studentIdPrefix}
+                      {String(props.settings.studentIdNextSeq).padStart(props.settings.studentIdPadding, '0')}
+                      {props.settings.studentIdSuffix}
+                    </span>
+                    <span className="mx-2 text-slate-300">·</span>
+                    Cut-off <span className="font-mono text-xs text-slate-700">{props.settings.cutoffTime} IST</span>
                   </span>
-                </p>
+                }
+                actions={
+                  canAccessModule(effectiveRole, effectiveApproval, 'attendance') ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveKey('attendance');
+                        props.onTrackModule('attendance');
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors duration-150 hover:bg-[#173A5C] cursor-pointer"
+                    >
+                      <Nfc className="h-3.5 w-3.5" aria-hidden="true" />
+                      Open NFC Attendance
+                    </button>
+                  ) : canAccessModule(effectiveRole, effectiveApproval, 'people') ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveKey('people');
+                        props.onTrackModule('people');
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors duration-150 hover:bg-[#173A5C] cursor-pointer"
+                    >
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                      Manage Students
+                    </button>
+                  ) : undefined
+                }
+              />
+
+              {/* Executive KPI Grid (strictly real backend state) */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <AdminKpiCard
+                  label="Students Enrolled"
+                  value={props.students.length}
+                  sub={`${props.classes.length} active classes`}
+                  icon={Users}
+                  tone="navy"
+                  badge={
+                    pendingAdmissionsCount > 0 ? (
+                      <AdminStatusBadge tone="warn">
+                        {pendingAdmissionsCount} pending
+                      </AdminStatusBadge>
+                    ) : undefined
+                  }
+                  onClick={
+                    canAccessModule(effectiveRole, effectiveApproval, 'people')
+                      ? () => {
+                          setActiveKey('people');
+                          props.onTrackModule('people');
+                        }
+                      : undefined
+                  }
+                  style={{ transitionDelay: '0ms' }}
+                  className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
+                />
+                <AdminKpiCard
+                  label="Present Today (NFC)"
+                  value={todayPresent}
+                  sub={`Cut-off ${props.settings.cutoffTime}`}
+                  icon={Nfc}
+                  tone="ok"
+                  progress={{
+                    value: todayPresent,
+                    max: props.students.length || 1,
+                    label: `Today's attendance rate ${attendancePct}%`,
+                  }}
+                  onClick={
+                    canAccessModule(effectiveRole, effectiveApproval, 'attendance')
+                      ? () => {
+                          setActiveKey('attendance');
+                          props.onTrackModule('attendance');
+                        }
+                      : undefined
+                  }
+                  style={{ transitionDelay: '45ms' }}
+                  className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
+                />
+                <AdminKpiCard
+                  label="Collected Billing"
+                  value={totalCollected}
+                  prefix="₹"
+                  sub="Fees + Books + Uniforms"
+                  icon={IndianRupee}
+                  tone="info"
+                  progress={
+                    totalBilledPool > 0
+                      ? {
+                          value: totalCollected,
+                          max: totalBilledPool,
+                          label: `Fee collection ratio ${collectionPct}%`,
+                        }
+                      : undefined
+                  }
+                  onClick={
+                    canAccessModule(effectiveRole, effectiveApproval, 'billing')
+                      ? () => {
+                          setActiveKey('billing');
+                          props.onTrackModule('billing');
+                        }
+                      : undefined
+                  }
+                  style={{ transitionDelay: '90ms' }}
+                  className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
+                />
+                <AdminKpiCard
+                  label="Pending Dues"
+                  value={pendingDues}
+                  prefix="₹"
+                  sub={`${pendingAdmissionsCount} new enquiries`}
+                  icon={CalendarClock}
+                  tone={pendingDues > 0 ? 'warn' : 'ok'}
+                  badge={
+                    pendingDues > 0 ? (
+                      <AdminStatusBadge tone="warn">Follow-up</AdminStatusBadge>
+                    ) : (
+                      <AdminStatusBadge tone="ok">Clear</AdminStatusBadge>
+                    )
+                  }
+                  onClick={
+                    canAccessModule(effectiveRole, effectiveApproval, 'billing')
+                      ? () => {
+                          setActiveKey('billing');
+                          props.onTrackModule('billing');
+                        }
+                      : undefined
+                  }
+                  style={{ transitionDelay: '135ms' }}
+                  className={moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}
+                />
               </div>
 
-              <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                {[
-                  {
-                    label: 'Students Enrolled',
-                    num: props.students.length,
-                    prefix: '',
-                    valueClass: 'text-[#0F2942]',
-                    sub: `${props.classes.length} active classes`,
-                  },
-                  {
-                    label: 'Present Today (NFC)',
-                    num: todayPresent,
-                    prefix: '',
-                    valueClass: 'text-emerald-700',
-                    sub: `Cut-off ${props.settings.cutoffTime}`,
-                  },
-                  {
-                    label: 'Collected Billing',
-                    num: totalCollected,
-                    prefix: '₹',
-                    valueClass: 'text-[#0F2942]',
-                    sub: 'Fees + Books + Uniforms',
-                  },
-                  {
-                    label: 'Pending Dues',
-                    num: pendingDues,
-                    prefix: '₹',
-                    valueClass: 'text-amber-700',
-                    sub: `${props.admissions.filter((a) => a.status === 'pending').length} new enquiries`,
-                  },
-                ].map((stat, idx) => (
-                  <div
-                    key={stat.label}
-                    style={{ transitionDelay: `${idx * 40}ms` }}
-                    className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate,border-color,box-shadow] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:shadow-xs motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
-                      moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
-                    }`}
-                  >
-                    <p className="text-xs text-slate-500">{stat.label}</p>
-                    <p className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${stat.valueClass}`}>
-                      <RollingNumberText value={stat.num} prefix={stat.prefix} />
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500">{stat.sub}</p>
+              {/* Real Operational Health & Class Strength Visualization */}
+              <div
+                style={{ transitionDelay: '120ms' }}
+                className={`grid grid-cols-1 gap-6 lg:grid-cols-12 transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
+                  moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+                }`}
+              >
+                <AdminSectionCard
+                  title="Class Enrollment Distribution"
+                  subtitle={`Top ${Math.min(6, classDistribution.length)} classes from live student records`}
+                  icon={BarChart3}
+                  className="lg:col-span-7"
+                  action={
+                    canAccessModule(effectiveRole, effectiveApproval, 'people') ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveKey('people');
+                          props.onTrackModule('people');
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[#0F2942] transition-colors hover:bg-slate-100 cursor-pointer"
+                      >
+                        Manage
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : undefined
+                  }
+                >
+                  {classDistribution.length === 0 ? (
+                    <EmptyStateCard
+                      compact
+                      icon={Users}
+                      title="No classes or students yet"
+                      subtitle="Add classes and enroll students in People & Admissions to see live enrollment distribution."
+                    />
+                  ) : (
+                    <div className="space-y-3">
+                      {classDistribution.map((row) => (
+                        <div key={row.label} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-700 truncate">{row.label}</span>
+                            <span className="ml-2 shrink-0 font-mono text-[11px] font-semibold tabular-nums text-[#0F2942]">
+                              {row.count} {row.count === 1 ? 'student' : 'students'}
+                            </span>
+                          </div>
+                          <AdminProgressBar
+                            value={row.count}
+                            max={maxClassCount}
+                            tone="navy"
+                            heightClassName="h-2"
+                            label={`${row.label}: ${row.count} students`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </AdminSectionCard>
+
+                <AdminSectionCard
+                  title="Campus Pulse"
+                  subtitle="Computed from today’s attendance, billing, and staffing records"
+                  icon={TrendingUp}
+                  className="lg:col-span-5"
+                >
+                  <div className="space-y-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-700">Today’s Attendance Rate</span>
+                        <span className="font-mono font-semibold tabular-nums text-emerald-700">
+                          {attendancePct}%
+                        </span>
+                      </div>
+                      <AdminProgressBar
+                        value={todayPresent}
+                        max={props.students.length || 1}
+                        tone="ok"
+                        heightClassName="h-2"
+                        label="Today's attendance rate"
+                      />
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {todayPresent} of {props.students.length} enrolled students tapped in
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-700">Fee Collection Ratio</span>
+                        <span className="font-mono font-semibold tabular-nums text-sky-700">
+                          {collectionPct}%
+                        </span>
+                      </div>
+                      <AdminProgressBar
+                        value={totalCollected}
+                        max={totalBilledPool || 1}
+                        tone="info"
+                        heightClassName="h-2"
+                        label="Fee collection ratio"
+                      />
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        ₹{totalCollected.toLocaleString('en-IN')} collected · ₹{pendingDues.toLocaleString('en-IN')} pending
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 border-t border-slate-100 pt-3.5 text-xs">
+                      <div className="rounded-lg bg-slate-50 px-3 py-2.5">
+                        <p className="text-[11px] text-slate-500">Staff Members</p>
+                        <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#0F2942]">
+                          {props.staff.length}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 px-3 py-2.5">
+                        <p className="text-[11px] text-slate-500">Active Readers</p>
+                        <p className="mt-0.5 font-mono text-base font-semibold tabular-nums text-[#0F2942]">
+                          {props.readers.filter((r) => r.approved).length}
+                          <span className="ml-1 text-[11px] font-normal text-slate-400">
+                            / {props.readers.length}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                ))}
+                </AdminSectionCard>
               </div>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                <div
-                  style={{ transitionDelay: '120ms' }}
-                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
+                <AdminSectionCard
+                  title="Quick Actions"
+                  subtitle="Jump straight into your daily operations"
+                  icon={LayoutDashboard}
+                  style={{ transitionDelay: '150ms' }}
+                  className={`transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                     moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                   }`}
                 >
-                  <h2 className="text-sm font-semibold text-[#0F2942]">Quick Actions</h2>
                   {quickActions.length > 0 ? (
-                    <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
-                      {quickActions.map((action, idx) => (
-                        <button
-                          key={action.key}
-                          type="button"
-                          onClick={() => {
-                            setActiveKey(action.key);
-                            props.onTrackModule(action.key);
-                          }}
-                          style={{ transitionDelay: `${140 + idx * 35}ms` }}
-                          className={`min-h-[44px] rounded-md border border-slate-200 bg-slate-50/80 p-3 text-left transition-[opacity,translate,border-color,background-color] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#0F2942] hover:bg-white cursor-pointer motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
-                            moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
-                          }`}
-                        >
-                          <p className="font-semibold text-[#0F2942]">{action.title}</p>
-                          <p className="mt-0.5 text-slate-500">{action.description}</p>
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+                      {quickActions.map((action, idx) => {
+                        const ActionIcon = action.icon;
+                        return (
+                          <button
+                            key={action.key}
+                            type="button"
+                            onClick={() => {
+                              setActiveKey(action.key);
+                              props.onTrackModule(action.key);
+                            }}
+                            style={{ transitionDelay: `${160 + idx * 35}ms` }}
+                            className={`group flex min-h-[60px] items-start gap-3 rounded-xl border border-slate-200/90 bg-slate-50/60 p-3.5 text-left transition-[opacity,translate,border-color,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#0F2942]/35 hover:bg-white hover:shadow-xs cursor-pointer motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
+                              moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
+                            }`}
+                          >
+                            <span
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#0F2942] ring-1 ring-slate-200 transition-colors group-hover:bg-[#0F2942] group-hover:text-amber-200 group-hover:ring-[#0F2942]"
+                              aria-hidden="true"
+                            >
+                              <ActionIcon className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1">
+                                <p className="font-semibold text-[#0F2942] truncate">{action.title}</p>
+                                <ChevronRight
+                                  className="h-3.5 w-3.5 shrink-0 text-slate-300 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[#0F2942]"
+                                  aria-hidden="true"
+                                />
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-slate-500 truncate">{action.description}</p>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : (
                     <EmptyStateCard
@@ -952,40 +1321,70 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
                       icon={LayoutDashboard}
                       title="All set to get started"
                       subtitle="Use the navigation menu on the left to open your assigned school modules."
-                      className="mt-3"
                     />
                   )}
-                </div>
+                </AdminSectionCard>
 
-                <div
-                  style={{ transitionDelay: '160ms' }}
-                  className={`rounded-lg border border-slate-200 bg-white p-5 transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
+                <AdminSectionCard
+                  title="Recent Audit Activity"
+                  subtitle="Latest verified changes across school records"
+                  icon={ShieldCheck}
+                  action={
+                    canAccessModule(effectiveRole, effectiveApproval, 'audit') ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveKey('audit');
+                          props.onTrackModule('audit');
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[#0F2942] transition-colors hover:bg-slate-100 cursor-pointer"
+                      >
+                        View all
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : undefined
+                  }
+                  style={{ transitionDelay: '185ms' }}
+                  bodyClassName="p-0"
+                  className={`transition-[opacity,translate] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none motion-reduce:translate-none motion-reduce:opacity-100 ${
                     moduleEntered ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
                   }`}
                 >
-                  <h2 className="text-sm font-semibold text-[#0F2942]">Recent Audit Activity</h2>
                   {props.auditLogs.length === 0 ? (
-                    <EmptyStateCard
-                      compact
-                      icon={ShieldCheck}
-                      title="No recent activity yet"
-                      subtitle="Changes to students, fees, notices, and settings will appear here as they happen."
-                      className="mt-3"
-                    />
+                    <div className="p-5">
+                      <EmptyStateCard
+                        compact
+                        icon={ShieldCheck}
+                        title="No recent activity yet"
+                        subtitle="Changes to students, fees, notices, and settings will appear here as they happen."
+                      />
+                    </div>
                   ) : (
-                    <div className="mt-3 divide-y divide-slate-100 text-xs">
-                      {props.auditLogs.slice(0, 4).map((log) => (
-                        <div key={log.id} className="py-2.5 flex justify-between gap-3">
-                          <div>
-                            <p className="font-medium text-slate-900">{log.action} · {log.entityId}</p>
-                            <p className="text-slate-500">{log.reason}</p>
+                    <div className="divide-y divide-slate-100 text-xs">
+                      {props.auditLogs.slice(0, 5).map((log) => (
+                        <div
+                          key={log.id}
+                          className="flex items-start justify-between gap-3 px-5 py-3 transition-colors hover:bg-slate-50/70"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <AdminStatusBadge tone={getAuditTone(log.action)}>
+                                {log.action.replace(/_/g, ' ')}
+                              </AdminStatusBadge>
+                              <span className="font-mono text-[11px] text-slate-500 truncate">
+                                {log.entityId}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 leading-snug">{log.reason}</p>
                           </div>
-                          <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">{log.actorName}</span>
+                          <span className="shrink-0 rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 whitespace-nowrap">
+                            {log.actorName}
+                          </span>
                         </div>
                       ))}
                     </div>
                   )}
-                </div>
+                </AdminSectionCard>
               </div>
             </div>
           )}

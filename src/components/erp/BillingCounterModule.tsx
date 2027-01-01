@@ -5,6 +5,7 @@ import { CheckCircle2, Download, Loader2, Package, Printer, Receipt, RotateCcw, 
 import { formatClassLabel } from '../../lib/erpHelpers';
 import type { FeeBill, InventoryItem, SchoolClass, StudentRecord } from '../../types/erp';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
+import { AdminPageHeader } from '../ui/AdminPrimitives';
 import {
   FeeManagementSubTabs,
   FeeSubTabBar,
@@ -241,26 +242,24 @@ export const BillingCounterModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 no-print">
-        <div>
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Unified Billing Counter</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Fees, book sets, stationery & uniforms · Mark paid, return with stock restore, delete cancelled/returned bills
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {activeSubTab === 'counter' && (
+      <AdminPageHeader
+        icon={Receipt}
+        title="Unified Billing Counter"
+        subtitle="Fees, book sets, stationery & uniforms · Mark paid, return with stock restore, delete cancelled/returned bills"
+        className="no-print"
+        actions={
+          activeSubTab === 'counter' ? (
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-[#0F2942] cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Export CSV
             </button>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       <FeeSubTabBar
         activeTab={activeSubTab}

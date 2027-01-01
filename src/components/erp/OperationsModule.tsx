@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Package, Plus, RefreshCw, Search, Send, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
+import { AdminPageHeader } from '../ui/AdminPrimitives';
+import { SlidingTabPill } from '../ui/motion';
 import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
@@ -532,37 +534,31 @@ export const OperationsModule: React.FC<Props> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
-          <div>
-            <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Academics, Timetable & Exam Marks</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Publish homework/exams and send subject marks directly to students and their assigned class teacher.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setAcSubTab('schedule')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                  acSubTab === 'schedule' ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                Homework & Exams
-              </button>
-              <button
-                type="button"
-                onClick={() => setAcSubTab('marks')}
-                className={`inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                  acSubTab === 'marks' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                <Award className="h-3.5 w-3.5" />
-                Exam Marks Entry
-              </button>
-            </div>
-          </div>
-        </div>
+        <AdminPageHeader
+          icon={BookOpen}
+          title="Academics, Timetable & Exam Marks"
+          subtitle="Publish homework/exams and send subject marks directly to students and their assigned class teacher."
+          actions={
+            <SlidingTabPill
+              items={[
+                { value: 'schedule', label: 'Homework & Exams' },
+                {
+                  value: 'marks',
+                  label: 'Exam Marks Entry',
+                  icon: <Award className="h-3.5 w-3.5" aria-hidden="true" />,
+                },
+              ]}
+              value={acSubTab}
+              onChange={setAcSubTab}
+              ariaLabel="Academics view mode"
+              size="sm"
+              className="border border-slate-200/90 bg-slate-100/90"
+              activeTabClassName="text-white"
+              inactiveTabClassName="text-slate-600 hover:text-[#0F2942]"
+              pillClassName="bg-[#0F2942] shadow-sm"
+            />
+          }
+        />
 
         {acSubTab === 'marks' ? (
           <form onSubmit={(e) => void handleSubmitMarks(e)} className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
@@ -695,8 +691,13 @@ export const OperationsModule: React.FC<Props> = ({
                     })}
                     {classStudents.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                          No students enrolled in {activeMkClassTag} yet.
+                        <td colSpan={4} className="p-6">
+                          <EmptyStateCard
+                            compact
+                            icon={Users}
+                            title={`No students enrolled in ${activeMkClassTag} yet`}
+                            subtitle="Enroll students in People & Admissions or select a different class above to enter exam marks."
+                          />
                         </td>
                       </tr>
                     )}
@@ -1078,10 +1079,20 @@ export const OperationsModule: React.FC<Props> = ({
 
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
-          <div>
-            <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Notices, Reminders & WhatsApp</h2>
-            <p className="mt-1 text-sm text-slate-600">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200/90 pb-4">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0F2942]/[0.07] text-[#0F2942] ring-1 ring-[#0F2942]/10"
+                aria-hidden="true"
+              >
+                <Bell className="h-4 w-4" />
+              </span>
+              <h2 className="font-display text-2xl font-semibold tracking-tight text-[#0F2942]">
+                Notices, Reminders &amp; WhatsApp
+              </h2>
+            </div>
+            <p className="text-sm text-slate-600">
               {sectionsEnabled
                 ? 'Publish notices to everyone, a specific class/section, or directly to an individual student.'
                 : 'Publish notices to everyone, a specific class, or directly to an individual student.'}
@@ -1379,10 +1390,11 @@ export const OperationsModule: React.FC<Props> = ({
   if (section === 'operations') {
     return (
       <div className="space-y-6">
-        <div className="border-b border-slate-200 pb-4">
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Library, Inventory & Calendar</h2>
-          <p className="mt-1 text-sm text-slate-600">Full CRUD for books, library issue/return & fines, uniforms, lab assets, and holidays.</p>
-        </div>
+        <AdminPageHeader
+          icon={Package}
+          title="Library, Inventory & Calendar"
+          subtitle="Full CRUD for books, library issue/return & fines, uniforms, lab assets, and holidays."
+        />
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8 space-y-4">
@@ -1686,22 +1698,23 @@ export const OperationsModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Audit Log</h2>
-          <p className="mt-1 text-sm text-slate-600">Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes.</p>
-        </div>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-          <input
-            aria-label="Search audit log"
-            value={auditSearch}
-            onChange={(e) => setAuditSearch(e.target.value)}
-            placeholder="Search action, actor, ID..."
-            className="rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
-          />
-        </div>
-      </div>
+      <AdminPageHeader
+        icon={ShieldCheck}
+        title="Users, Audit & Alerts"
+        subtitle="Immutable record tracking who, when, and why for marks, fees, attendance, and CMS changes."
+        actions={
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <input
+              aria-label="Search audit log"
+              value={auditSearch}
+              onChange={(e) => setAuditSearch(e.target.value)}
+              placeholder="Search action, actor, ID..."
+              className="min-h-[40px] rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-1.5 text-xs shadow-xs transition-colors focus:border-[#0F2942] focus:outline-none"
+            />
+          </div>
+        }
+      />
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
           <div>

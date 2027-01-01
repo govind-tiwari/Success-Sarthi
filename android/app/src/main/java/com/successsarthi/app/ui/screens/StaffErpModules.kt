@@ -1857,7 +1857,9 @@ fun InventoryModule(
             parsedStock < 0 -> "Stock cannot be negative."
             else -> null
         }
-        if (skuError != null || titleError != null || priceError != null || stockError != null) {
+        if (skuError != null || titleError != null || priceError != null || stockError != null ||
+            parsedPrice == null || parsedStock == null
+        ) {
             formError = "Please fix the highlighted fields."
             return
         }

@@ -35,6 +35,7 @@ import {
 import { formatClassLabel } from '../../lib/erpHelpers';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import { ModalDialog } from '../ui/ModalDialog';
+import { SlidingTabPill } from '../ui/motion';
 import { UnifiedFileUploader, type UploadedAsset, type UploadFolder } from '../ui/UnifiedFileUploader';
 import type {
   BillingSettings,
@@ -78,43 +79,44 @@ export const FeeSubTabBar: React.FC<FeeSubTabBarProps> = ({
   onTabChange,
   pendingCount = 0,
 }) => {
-  return (
-    <div
-      role="tablist"
-      aria-label="Fee management sections"
-      className="flex gap-1.5 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 p-1 no-print"
-    >
-      {FEE_SUB_TABS.map((tab) => {
-        const Icon = tab.icon;
-        const active = activeTab === tab.key;
-        return (
-          <button
-            key={tab.key}
-            role="tab"
-            type="button"
-            aria-selected={active}
-            onClick={() => onTabChange(tab.key)}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 cursor-pointer whitespace-nowrap ${
-              active
-                ? 'bg-[#0F2942] text-white shadow-sm'
-                : 'text-slate-600 hover:bg-white/70 hover:text-[#0F2942]'
+  const items = FEE_SUB_TABS.map((tab) => {
+    const Icon = tab.icon;
+    const active = activeTab === tab.key;
+    return {
+      value: tab.key,
+      icon: <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />,
+      label: (
+        <>
+          <span className="hidden sm:inline">{tab.label}</span>
+          <span className="sm:hidden">{tab.shortLabel}</span>
+        </>
+      ),
+      badge:
+        tab.key === 'verifications' && pendingCount > 0 ? (
+          <span
+            className={`ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+              active ? 'bg-amber-400 text-[#0F2942]' : 'bg-amber-100 text-amber-800 border border-amber-300'
             }`}
           >
-            <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">{tab.label}</span>
-            <span className="sm:hidden">{tab.shortLabel}</span>
-            {tab.key === 'verifications' && pendingCount > 0 && (
-              <span
-                className={`ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
-                  active ? 'bg-amber-400 text-[#0F2942]' : 'bg-amber-100 text-amber-800 border border-amber-300'
-                }`}
-              >
-                {pendingCount}
-              </span>
-            )}
-          </button>
-        );
-      })}
+            {pendingCount}
+          </span>
+        ) : undefined,
+    };
+  });
+
+  return (
+    <div className="overflow-x-auto no-print">
+      <SlidingTabPill
+        items={items}
+        value={activeTab}
+        onChange={onTabChange}
+        ariaLabel="Fee management sections"
+        size="sm"
+        className="border border-slate-200/90 bg-slate-100/90"
+        activeTabClassName="text-white"
+        inactiveTabClassName="text-slate-600 hover:text-[#0F2942]"
+        pillClassName="bg-[#0F2942] shadow-sm"
+      />
     </div>
   );
 };

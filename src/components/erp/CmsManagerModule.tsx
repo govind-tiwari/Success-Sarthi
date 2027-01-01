@@ -23,6 +23,8 @@ import { SafeImage } from '../SafeImage';
 import { PublicWebsite } from '../PublicWebsite';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ModalDialog } from '../ui/ModalDialog';
+import { AdminPageHeader } from '../ui/AdminPrimitives';
+import { SlidingTabPill } from '../ui/motion';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { isOwnerRole, normalizeRole } from '../../lib/auth/permissions';
 import { DEFAULT_WEBSITE_CONFIG } from '../../lib/seedData';
@@ -375,38 +377,38 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">Public Website Builder &amp; CMS</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Reorder and style website sections, preview drafts, publish versioned snapshots, and manage banners, catalog, gallery, and notices.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-lg bg-slate-100 p-1 text-xs font-medium">
-          {canUseBuilder && (
-            <button
-              type="button"
-              onClick={() => setCmsView('builder')}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 cursor-pointer ${
-                cmsView === 'builder' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'
-              }`}
-            >
-              <LayoutTemplate className="h-3.5 w-3.5" />
-              Website Builder
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setCmsView('items')}
-            className={`rounded-md px-3.5 py-1.5 cursor-pointer ${
-              cmsView === 'items' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-700 hover:text-slate-900'
-            }`}
-          >
-            CMS Content Items ({items.length})
-          </button>
-        </div>
-      </div>
+      <AdminPageHeader
+        icon={LayoutTemplate}
+        title="Public Website Builder & CMS"
+        subtitle="Reorder and style website sections, preview drafts, publish versioned snapshots, and manage banners, catalog, gallery, and notices."
+        actions={
+          <SlidingTabPill
+            items={[
+              ...(canUseBuilder
+                ? [
+                    {
+                      value: 'builder' as const,
+                      label: 'Website Builder',
+                      icon: <LayoutTemplate className="h-3.5 w-3.5" aria-hidden="true" />,
+                    },
+                  ]
+                : []),
+              {
+                value: 'items' as const,
+                label: `CMS Content Items (${items.length})`,
+              },
+            ]}
+            value={cmsView}
+            onChange={setCmsView}
+            ariaLabel="CMS view switcher"
+            size="sm"
+            className="border border-slate-200/90 bg-slate-100/90"
+            activeTabClassName="text-white"
+            inactiveTabClassName="text-slate-600 hover:text-[#0F2942]"
+            pillClassName="bg-[#0F2942] shadow-sm"
+          />
+        }
+      />
 
       {cmsView === 'builder' && canUseBuilder && (
         <div className="space-y-6">

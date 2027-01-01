@@ -26,6 +26,8 @@ import {
 import { SafeImage } from '../SafeImage';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { ModalDialog } from '../ui/ModalDialog';
+import { AdminPageHeader } from '../ui/AdminPrimitives';
+import { SlidingTabPill } from '../ui/motion';
 import { ClientPaginationBar, useClientPagination } from '../ui/ClientPaginationBar';
 import { UnifiedFileUploader } from '../ui/UnifiedFileUploader';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
@@ -921,28 +923,41 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-4 no-print">
-        <div>
-          <h2 className="font-display text-2xl font-semibold text-[#0F2942]">People, Admissions & Classes</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Complete A-to-Z CRUD with Admin-controlled Student ID sequence, class manager assignments, marks, staff leave & payslips.
-          </p>
-        </div>
-        <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
-          {(['students', 'admissions', 'classes', 'staff'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setSubTab(t)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-[color,background-color,border-color,transform] duration-150 ease-out active:scale-[0.97] cursor-pointer ${
-                subTab === t ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-      </div>
+      <AdminPageHeader
+        icon={Users}
+        title="People, Admissions & Classes"
+        subtitle="Complete A-to-Z CRUD with Admin-controlled Student ID sequence, class manager assignments, marks, staff leave & payslips."
+        className="no-print"
+        actions={
+          <SlidingTabPill
+            items={(['students', 'admissions', 'classes', 'staff'] as const).map((t) => {
+              const pendingAdm = t === 'admissions' ? admissions.filter((a) => a.status === 'pending').length : 0;
+              return {
+                value: t,
+                label: t.charAt(0).toUpperCase() + t.slice(1),
+                badge:
+                  pendingAdm > 0 ? (
+                    <span
+                      className={`ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                        subTab === t ? 'bg-amber-400 text-[#0F2942]' : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {pendingAdm}
+                    </span>
+                  ) : undefined,
+              };
+            })}
+            value={subTab}
+            onChange={setSubTab}
+            ariaLabel="People and admissions sections"
+            size="sm"
+            className="border border-slate-200/90 bg-slate-100/90"
+            activeTabClassName="text-white"
+            inactiveTabClassName="text-slate-600 hover:text-[#0F2942]"
+            pillClassName="bg-[#0F2942] shadow-sm"
+          />
+        }
+      />
 
       {/* STUDENTS TAB */}
       {subTab === 'students' && (

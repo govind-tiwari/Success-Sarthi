@@ -100,22 +100,22 @@ export const ClientPaginationBar: React.FC<ClientPaginationBarProps> = ({
 
   return (
     <div
-      className={`flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-[11px] text-slate-600 ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/90 bg-slate-50/80 px-4 py-3 text-xs text-slate-600 ${className}`}
     >
       <span className="tabular-nums">
-        Showing <strong className="font-medium text-slate-900">{displayStart}</strong>–
-        <strong className="font-medium text-slate-900">{endIndex}</strong> of{' '}
-        <strong className="font-medium text-slate-900">{totalItems}</strong> {label}
+        Showing <strong className="font-semibold text-slate-900">{displayStart}</strong>–
+        <strong className="font-semibold text-slate-900">{endIndex}</strong> of{' '}
+        <strong className="font-semibold text-slate-900">{totalItems}</strong> {label}
       </span>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2.5">
         <label className="inline-flex items-center gap-1.5 text-slate-500">
           <span>Rows</span>
           <select
             aria-label={`Rows per page for ${label}`}
             value={pageSize}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] text-slate-800"
+            className="min-h-[36px] rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 transition-colors hover:border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2942]"
           >
             {pageSizeOptions.map((opt) => (
               <option key={opt} value={opt}>
@@ -126,18 +126,18 @@ export const ClientPaginationBar: React.FC<ClientPaginationBarProps> = ({
         </label>
 
         <span className="tabular-nums text-slate-500">
-          Page {page} / {totalPages}
+          Page <strong className="font-semibold text-slate-800">{page}</strong> / {totalPages}
         </span>
 
-        <div className="inline-flex items-center gap-1">
+        <div className="inline-flex items-center gap-1.5">
           <button
             type="button"
             onClick={onPrev}
             disabled={page <= 1}
             aria-label={`Previous page of ${label}`}
-            className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-[background-color,border-color,color] duration-150 hover:border-slate-300 hover:bg-slate-100 hover:text-[#0F2942] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
           >
-            <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Prev
           </button>
           <button
@@ -145,10 +145,10 @@ export const ClientPaginationBar: React.FC<ClientPaginationBarProps> = ({
             onClick={onNext}
             disabled={page >= totalPages}
             aria-label={`Next page of ${label}`}
-            className="inline-flex items-center gap-0.5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-[background-color,border-color,color] duration-150 hover:border-slate-300 hover:bg-slate-100 hover:text-[#0F2942] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
           >
             Next
-            <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>

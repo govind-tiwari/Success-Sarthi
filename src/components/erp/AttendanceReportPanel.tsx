@@ -4,6 +4,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileSpreadsheet, Printer, User } from 'lucide-react';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
 import { normalizeRole } from '../../lib/auth/permissions';
+import { EmptyStateCard } from '../ui/EmptyStateCard';
 import type { AttendanceEvent, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface AttendanceReportPanelProps {
@@ -464,8 +465,13 @@ export const AttendanceReportPanel: React.FC<AttendanceReportPanelProps> = ({
             <tbody className="divide-y divide-slate-100">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    No students found in {scopeLabel}.
+                  <td colSpan={6} className="p-6">
+                    <EmptyStateCard
+                      compact
+                      icon={User}
+                      title={`No students found in ${scopeLabel}`}
+                      subtitle="Enroll students or switch the class filter above to view the daily attendance register."
+                    />
                   </td>
                 </tr>
               ) : (
