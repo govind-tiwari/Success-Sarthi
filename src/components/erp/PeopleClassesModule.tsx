@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Briefcase,
@@ -56,6 +56,7 @@ import {
   normalizeEnrollmentType,
   normalizeNfcUid, newRecordId } from '../../lib/erpHelpers';
 import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { reconcileEditingDraft } from '../../lib/snapshotMerge';
 
 interface Props {
   settings: SchoolSettings;
@@ -157,7 +158,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
 }) => {
   const sectionsEnabled = areSectionsEnabled(settings);
   const [subTab, setSubTab] = useState<'students' | 'admissions' | 'classes' | 'staff'>('students');
-  const [selectedStudent, setSelectedStudent] = useState<StudentRecord | null>(null);
+  // Derive the certificate preview from the authoritative students list
+  // by id: a copied record went stale after snapshot updates and stayed
+  // printable after the student was deleted.
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const selectedStudent = useMemo(
+    () => students.find((s) => s.id === selectedStudentId) ?? null,
+    [students, selectedStudentId],
+  );
   const [docType, setDocType] = useState<'id' | 'bonafide' | 'transfer' | 'character'>('id');
 
   // Inline delete confirm state: `${entity}:${id}`
@@ -229,6 +237,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stuDob, setStuDob] = useState('');
   const [stuAddress, setStuAddress] = useState('');
   const [stuClass, setStuClass] = useState(classes[0]?.name || 'Grade 5');
+  const stuClassTouchedRef = useRef(false);
   const [stuSection, setStuSection] = useState(classes[0]?.section || 'A');
   const [stuCard, setStuCard] = useState('');
   const [stuCardUid, setStuCardUid] = useState('');
@@ -262,6 +271,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
   // Full Student Edit Modal
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [editStudentStaleNotice, setEditStudentStaleNotice] = useState<string | null>(null);
+  const editingStudentBaseRef = useRef<{
+    id: string;
+    baseAuthoritativeJson: string;
+    baseDraftJson: string;
+    warnedJson?: string;
+  } | null>(null);
   const [editStudentErr, setEditStudentErr] = useState<string | null>(null);
   const [editNumericDrafts, setEditNumericDrafts] = useState<Record<string, string>>({});
   const [editNewPhoneInput, setEditNewPhoneInput] = useState('');
@@ -281,11 +297,19 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [admDocError, setAdmDocError] = useState<string | null>(null);
   const [admApplicant, setAdmApplicant] = useState('');
   const [admClass, setAdmClass] = useState(classes[0]?.name || 'Grade 5');
+  const admClassTouchedRef = useRef(false);
   const [admGuardian, setAdmGuardian] = useState('');
   const [admPhone, setAdmPhone] = useState('');
   const [admEmail, setAdmEmail] = useState('');
   const [admNotes, setAdmNotes] = useState('');
   const [editingAdm, setEditingAdm] = useState<AdmissionRecord | null>(null);
+  const [editAdmStaleNotice, setEditAdmStaleNotice] = useState<string | null>(null);
+  const editingAdmBaseRef = useRef<{
+    id: string;
+    baseAuthoritativeJson: string;
+    baseDraftJson: string;
+    warnedJson?: string;
+  } | null>(null);
   const [admFeedback, setAdmFeedback] = useState<string | null>(null);
 
   // Classes create/edit state
@@ -296,6 +320,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [clsCap, setClsCap] = useState('');
   const [clsFee, setClsFee] = useState('3000');
   const [clsTeacherId, setClsTeacherId] = useState(teachers[0]?.id || '');
+  const clsTeacherTouchedRef = useRef(false);
   const [clsCoTeachers, setClsCoTeachers] = useState<string[]>([]);
 
   // Staff create/edit/payslip state
@@ -317,7 +342,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stPhotoUrl, setStPhotoUrl] = useState('');
   const [stPhotoR2Key, setStPhotoR2Key] = useState('');
   const [staffFormError, setStaffFormError] = useState<string | null>(null);
-  const [payslipStaff, setPayslipStaff] = useState<StaffRecord | null>(null);
+  const [payslipStaffId, setPayslipStaffId] = useState<string | null>(null);
+  const payslipStaff = useMemo(
+    () => staff.find((s) => s.id === payslipStaffId) ?? null,
+    [staff, payslipStaffId],
+  );
   const [leaveDate, setLeaveDate] = useState('');
   const [leaveReason, setLeaveReason] = useState('');
   const [leaveTargetStaffId, setLeaveTargetStaffId] = useState<string | null>(null);
@@ -421,13 +450,197 @@ export const PeopleClassesModule: React.FC<Props> = ({
     });
   };
 
-  // Keep Enrollment Billing monthly fee prefilled when selected class/section changes
+
+  // --- Edit-dialog reconciliation with authoritative snapshot updates ---
+  // Opening captures the authoritative record + normalized draft. A later
+  // snapshot closes the dialog if the record was deleted, refreshes an
+  // untouched draft, and flags (never silently discards) a dirty draft.
+  const closeEditStudent = () => {
+    editingStudentBaseRef.current = null;
+    setEditStudentStaleNotice(null);
+    setEditStudentErr(null);
+    setEditPhoneErr(null);
+    setEditNewPhoneInput('');
+    setEditNumericDrafts({});
+    setResetPasswordFeedback(null);
+    setEditingStudent(null);
+  };
+
+  const openEditStudent = (s: StudentRecord) => {
+    setEditStudentErr(null);
+    setEditPhoneErr(null);
+    setEditNewPhoneInput('');
+    setEditNumericDrafts({});
+    setNewAchievement('');
+    setNewMarkSubject('');
+    setNewMarkScore('');
+    setNewMarkMax('');
+    setEditStudentStaleNotice(null);
+    const cloned = structuredClone(s);
+    const normalizedPhones = dedupeGuardianPhones([
+      ...(cloned.guardianPhones || []),
+      ...(cloned.guardianPhone ? [cloned.guardianPhone] : []),
+    ]);
+    const draft: StudentRecord = {
+      ...cloned,
+      admissionType: cloned.admissionType || 'new',
+      joiningDate: cloned.joiningDate || todayLocalIso(),
+      pendingFromMonth:
+        cloned.pendingFromMonth || monthFromIsoDate(cloned.joiningDate || todayLocalIso()),
+      guardianPhones: normalizedPhones,
+      guardianPhone: normalizedPhones[0] || cloned.guardianPhone,
+    };
+    editingStudentBaseRef.current = {
+      id: s.id,
+      baseAuthoritativeJson: JSON.stringify(s),
+      baseDraftJson: JSON.stringify(draft),
+    };
+    setEditingStudent(draft);
+  };
+
+  React.useEffect(() => {
+    const base = editingStudentBaseRef.current;
+    if (!editingStudent || !base || base.id !== editingStudent.id) return;
+    const authoritative = students.find((s) => s.id === editingStudent.id) ?? null;
+    const action = reconcileEditingDraft({
+      authoritative,
+      draft: editingStudent,
+      baseAuthoritativeJson: base.baseAuthoritativeJson,
+      baseDraftJson: base.baseDraftJson,
+    });
+    if (action === 'close-deleted') {
+      closeEditStudent();
+      setStuFeedbackTone('err');
+      setStuFeedback('This student was removed in another session, so the edit dialog was closed.');
+    } else if (action === 'refresh' && authoritative) {
+      if (Object.keys(editNumericDrafts).length === 0 && !editNewPhoneInput.trim()) {
+        openEditStudent(authoritative);
+      } else if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setEditStudentStaleNotice(
+          'This student was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.',
+        );
+      }
+    } else if (action === 'keep-dirty-changed' && authoritative) {
+      if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setEditStudentStaleNotice(
+          'This student was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.',
+        );
+      }
+    }
+    // closeEditStudent/openEditStudent are stable enough for this guard;
+    // re-running on draft/aux changes is intentional (dirty detection).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [students, editingStudent, editNumericDrafts, editNewPhoneInput]);
+
+  const closeEditAdm = () => {
+    editingAdmBaseRef.current = null;
+    setEditAdmStaleNotice(null);
+    setEditingAdm(null);
+  };
+
+  const openEditAdm = (a: AdmissionRecord) => {
+    setEditAdmStaleNotice(null);
+    editingAdmBaseRef.current = {
+      id: a.id,
+      baseAuthoritativeJson: JSON.stringify(a),
+      baseDraftJson: JSON.stringify(a),
+    };
+    setEditingAdm({ ...a });
+  };
+
+  React.useEffect(() => {
+    const base = editingAdmBaseRef.current;
+    if (!editingAdm || !base || base.id !== editingAdm.id) return;
+    const authoritative = admissions.find((a) => a.id === editingAdm.id) ?? null;
+    const action = reconcileEditingDraft({
+      authoritative,
+      draft: editingAdm,
+      baseAuthoritativeJson: base.baseAuthoritativeJson,
+      baseDraftJson: base.baseDraftJson,
+    });
+    if (action === 'close-deleted') {
+      closeEditAdm();
+      setAdmFeedback('This enquiry was removed in another session, so the edit dialog was closed.');
+    } else if (action === 'refresh' && authoritative) {
+      openEditAdm(authoritative);
+    } else if (action === 'keep-dirty-changed' && authoritative) {
+      if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setEditAdmStaleNotice(
+          'This enquiry was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.',
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [admissions, editingAdm]);
+
+  // Defaults chosen before hydration (empty classes/staff) must not stick
+  // once the authoritative snapshot arrives, unless the user picked a value.
+  React.useEffect(() => {
+    if (classes.length > 0) {
+      if (!stuClassTouchedRef.current && !classes.some((c) => c.name === stuClass)) {
+        setStuClass(classes[0].name);
+        setStuSection(classes[0].section || 'A');
+      }
+      if (!admClassTouchedRef.current && !classes.some((c) => c.name === admClass)) {
+        setAdmClass(classes[0].name);
+      }
+      if (stuClassFilter !== 'all') {
+        const labels = new Set(
+          classes.flatMap((c) => [c.name, formatClassLabel(c.name, c.section, sectionsEnabled)]),
+        );
+        if (!labels.has(stuClassFilter)) setStuClassFilter('all');
+      }
+    }
+    if (
+      !editingClassId &&
+      !clsTeacherTouchedRef.current &&
+      teachers.length > 0 &&
+      !teachers.some((t) => t.id === clsTeacherId)
+    ) {
+      setClsTeacherId(teachers[0].id);
+    }
+    if (staff.length > 0 && clsCoTeachers.length > 0) {
+      const names = new Set(staff.map((s) => s.name));
+      if (clsCoTeachers.some((name) => !names.has(name))) {
+        setClsCoTeachers((prev) => prev.filter((name) => names.has(name)));
+      }
+    }
+  }, [classes, staff, teachers, stuClass, admClass, stuClassFilter, sectionsEnabled, editingClassId, clsTeacherId, clsCoTeachers]);
+
+  // A pending delete confirmation for a record another session removed
+  // must not linger (or fire) after the snapshot update.
+  React.useEffect(() => {
+    if (!confirmDeleteKey) return;
+    const [entity, id] = confirmDeleteKey.split(/:(.+)/);
+    const exists =
+      entity === 'stu'
+        ? students.some((s) => s.id === id)
+        : entity === 'adm'
+          ? admissions.some((a) => a.id === id)
+          : entity === 'cls'
+            ? classes.some((c) => c.id === id)
+            : entity === 'stf'
+              ? staff.some((s) => s.id === id)
+              : true;
+    if (!exists) setConfirmDeleteKey(null);
+  }, [confirmDeleteKey, students, admissions, classes, staff]);
+
+  // Prefill Enrollment Billing monthly fee when the selected class/section
+  // changes. Keyed by class identity, not the classes array: every snapshot
+  // poll replaces that array, which used to overwrite a manually edited fee.
+  const enrollFeeClassKeyRef = useRef<string | null>(null);
   React.useEffect(() => {
     const resolvedSection = sectionsEnabled ? stuSection : '';
+    const key = `${stuClass}|${resolvedSection}`;
+    if (enrollFeeClassKeyRef.current === key) return;
     const match = classes.find(
       (c) => c.name === stuClass && (!sectionsEnabled || c.section === resolvedSection)
     );
     if (match && typeof match.monthlyFee === 'number') {
+      enrollFeeClassKeyRef.current = key;
       setEnrollMonthlyFeeRupees(String(match.monthlyFee));
     }
   }, [stuClass, stuSection, sectionsEnabled, classes]);
@@ -891,6 +1104,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
     const classLabel = formatClassLabel(clsName.trim(), resolvedSection, sectionsEnabled);
     if (editingClassId) {
       const existing = classes.find((c) => c.id === editingClassId);
+      if (!existing) {
+        resetClassForm();
+        return;
+      }
       const updated: SchoolClass = {
         id: editingClassId,
         schoolId: existing?.schoolId || settings.schoolId,
@@ -967,6 +1184,22 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStPhotoR2Key(st.photoR2Key || '');
   };
 
+  // Inline class/staff edit forms hold field copies keyed by editing id.
+  // If another session deletes the record, reset instead of resurrecting
+  // it on save. (Authoritative edits to a still-existing record keep the
+  // user's draft; there is no safe field-level merge for these forms.)
+  React.useEffect(() => {
+    if (editingClassId && !classes.some((c) => c.id === editingClassId)) {
+      resetClassForm();
+    }
+    if (editingStaffId && !staff.some((s) => s.id === editingStaffId)) {
+      resetStaffForm();
+      setStaffFormError('This staff member was removed in another session, so the edit form was reset.');
+    }
+    // resetClassForm/resetStaffForm read current teachers/staff by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classes, staff, editingClassId, editingStaffId]);
+
   const handleSaveStaff = (e: React.FormEvent) => {
     e.preventDefault();
     if (!stName.trim()) return;
@@ -981,6 +1214,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
     }
     const prefix = stRole === 'teacher' ? 'TCH' : 'OFC';
     const existing = editingStaffId ? staff.find((s) => s.id === editingStaffId) : null;
+    if (editingStaffId && !existing) {
+      resetStaffForm();
+      setStaffFormError('This staff member was removed in another session, so these edits were not saved.');
+      return;
+    }
     const record: StaffRecord = {
       id: editingStaffId || newRecordId('stf'),
       schoolId: settings.schoolId,
@@ -1104,7 +1342,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
             onChange={setSubTab}
             ariaLabel="People and admissions sections"
             size="sm"
-            className="border border-slate-200/90 bg-slate-100/90"
+            className="max-w-full overflow-x-auto overscroll-x-contain border border-slate-200/90 bg-slate-100/90"
+            tabClassName="shrink-0"
             activeTabClassName="text-white"
             inactiveTabClassName="text-slate-600 hover:text-[#0F2942]"
             pillClassName="bg-[#0F2942] shadow-sm"
@@ -1187,13 +1426,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
             {seqSavedMsg && <p role="status" aria-live="polite" className="anim-pulse-confirm mt-2 text-xs font-medium text-emerald-700">{seqSavedMsg}</p>}
           </form>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <div className="lg:col-span-7 space-y-4 no-print">
-              <form onSubmit={handleAddStudent} className="rounded-lg border border-slate-200 bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-[#0F2942]">Enrol Student or Import CSV/Excel</h3>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1 text-xs text-slate-700 hover:border-[#0F2942]">
-                    <Upload className="h-3.5 w-3.5" />
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+            <div className="@container min-w-0 space-y-4 no-print xl:col-span-7">
+              <form onSubmit={handleAddStudent} className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 space-y-3 sm:p-5">
+                <div className="flex flex-col gap-2 min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
+                  <h3 className="min-w-0 text-sm font-semibold text-[#0F2942] [overflow-wrap:anywhere]">Enrol Student or Import CSV/Excel</h3>
+                  <label className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:border-[#0F2942] focus-within:ring-2 focus-within:ring-[#0F2942]/30">
+                    <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
                     Import CSV
                     <input type="file" accept=".csv,.txt" className="sr-only" onChange={handleCsvImport} />
                   </label>
@@ -1236,25 +1475,26 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     }}
                   />
 
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 @min-[30rem]:grid-cols-2 @min-[44rem]:grid-cols-3">
                     <input
                       required
                       aria-label="Student Full Name"
                       value={stuName}
                       onChange={(e) => setStuName(e.target.value)}
                       placeholder="Student Name *"
-                      className="col-span-2 sm:col-span-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs @min-[30rem]:col-span-2 @min-[44rem]:col-span-1"
                     />
                     <select
                       aria-label="Student Class"
                       value={stuClass}
                       onChange={(e) => {
                         const nextClass = e.target.value;
+                        stuClassTouchedRef.current = true;
                         setStuClass(nextClass);
                         const secs = getSectionOptionsForClass(nextClass);
                         if (!secs.includes(stuSection)) setStuSection(secs[0] || 'A');
                       }}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
                     >
                       {classNameOptions.map((name) => (
                         <option key={name} value={name}>{name}</option>
@@ -1265,7 +1505,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         aria-label="Student Section"
                         value={stuSection}
                         onChange={(e) => setStuSection(e.target.value)}
-                        className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                        className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
                       >
                         {getSectionOptionsForClass(stuClass).map((sec) => (
                           <option key={sec} value={sec}>Section {sec}</option>
@@ -1278,9 +1518,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       value={stuGuardian}
                       onChange={(e) => setStuGuardian(e.target.value)}
                       placeholder="Parent / Guardian *"
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs"
                     />
                     <input
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
                       aria-label="Primary Guardian Mobile Number"
                       value={stuPhone}
                       onChange={(e) => {
@@ -1288,13 +1531,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         if (stuPhoneErr) setStuPhoneErr(null);
                       }}
                       placeholder="Primary Mobile"
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs"
                     />
                     <select
                       aria-label="NFC Card Status"
                       value={stuCardStatus}
                       onChange={(e) => setStuCardStatus(e.target.value as 'active' | 'unassigned' | 'revoked')}
-                      className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
                     >
                       <option value="active">Card Active</option>
                       <option value="unassigned">Card Unassigned</option>
@@ -1305,7 +1548,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         value={stuEnrollmentType}
                         onChange={(e) => setStuEnrollmentType(e.target.value as 'school' | 'coaching')}
                         aria-label="Enrollment type"
-                        className="rounded-md border border-indigo-300 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-950"
+                        className="min-h-[44px] w-full min-w-0 rounded-md border border-indigo-300 bg-indigo-50/70 px-3 py-2 text-xs font-medium text-indigo-950"
                       >
                         <option value="school">School Student</option>
                         <option value="coaching">Coaching Student</option>
@@ -1316,21 +1559,21 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       value={stuRollNo}
                       onChange={(e) => setStuRollNo(e.target.value)}
                       placeholder="Custom Roll No (optional)"
-                      className="rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 font-mono text-xs"
                     />
                     <PremiumDateInput
                       value={stuDob}
                       onChange={(e) => setStuDob(e.target.value)}
                       aria-label="Date of Birth"
                       title="Date of Birth"
-                      className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs"
                     />
                     <input
                       aria-label="Student Residential Address"
                       value={stuAddress}
                       onChange={(e) => setStuAddress(e.target.value)}
                       placeholder="Student Address"
-                      className={`${settings.hasCoaching ? 'col-span-2 sm:col-span-3' : 'col-span-2 sm:col-span-1'} rounded-md border border-slate-300 px-3 py-1.5 text-xs`}
+                      className={`${settings.hasCoaching ? '@min-[30rem]:col-span-2 @min-[44rem]:col-span-3' : '@min-[30rem]:col-span-2 @min-[44rem]:col-span-1'} min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs`}
                     />
                   </div>
                 </div>
@@ -1346,7 +1589,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => void handleScanWebNfc('add')}
-                        className="inline-flex items-center gap-1 rounded border border-[#0F2942] bg-[#0F2942] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded border border-[#0F2942] bg-[#0F2942] px-3 py-2 text-[11px] font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
                       >
                         <Nfc className="h-3 w-3" />
                         {nfcScanningFor === 'add' ? 'Tap card now…' : 'Tap NFC Card'}
@@ -1354,26 +1597,26 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => handleUseLastScanned('add')}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded border border-slate-300 bg-white px-3 py-2 text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer"
                       >
                         Use Last Scanned
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2 @min-[42rem]:grid-cols-2">
                     <input
                       aria-label="NFC Card Label or Code"
                       value={stuCard}
                       onChange={(e) => setStuCard(e.target.value)}
                       placeholder="Card Label / Code (e.g. NTAG-001)"
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
                     <input
                       aria-label="Hardware NFC UUID"
                       value={stuCardUid}
                       onChange={(e) => setStuCardUid(e.target.value)}
                       placeholder="Hardware NFC UUID (auto-filled on tap)"
-                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                     />
                   </div>
                   {(findDuplicateCardOwner(stuCardUid) || findDuplicateCardOwner(stuCard)) && (
@@ -1399,7 +1642,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   {(stuPhone.trim() || stuExtraPhones.length > 0) && (
                     <div className="flex flex-wrap gap-1.5">
                       {stuPhone.trim() && (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#0F2942]/20 bg-white px-2.5 py-0.5 font-mono text-[11px] text-[#0F2942]">
+                        <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-[#0F2942]/20 bg-white px-2.5 py-0.5 font-mono text-[11px] text-[#0F2942] [overflow-wrap:anywhere]">
                           <span className="rounded bg-[#0F2942] px-1 py-0.5 font-sans text-[9px] font-semibold text-white">
                             Primary
                           </span>
@@ -1409,14 +1652,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       {stuExtraPhones.map((ph) => (
                         <span
                           key={ph}
-                          className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700"
+                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700 [overflow-wrap:anywhere]"
                         >
                           {ph}
                           <button
                             type="button"
                             aria-label={`Remove phone ${ph}`}
                             onClick={() => setStuExtraPhones((prev) => prev.filter((p) => p !== ph))}
-                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="-mr-2 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-slate-400 hover:text-rose-600 cursor-pointer"
                           >
                             <X className="h-3 w-3" aria-hidden="true" />
                           </button>
@@ -1424,11 +1667,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       ))}
                     </div>
                   )}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="flex gap-1.5">
+                  <div className="grid grid-cols-1 gap-2 @min-[42rem]:grid-cols-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-col gap-1.5 min-[420px]:flex-row">
                         <input
                           type="tel"
+                          inputMode="tel"
+                          autoComplete="tel"
                           aria-label="Additional Guardian Contact Number"
                           value={stuNewPhoneInput}
                           onChange={(e) => {
@@ -1442,12 +1687,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             }
                           }}
                           placeholder="+91 98765 43210 (alternate)"
-                          className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs"
+                          className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
                         />
                         <button
                           type="button"
                           onClick={handleAddStuExtraPhone}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md border border-slate-300 bg-white px-3 py-2 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
                         >
                           <Plus className="h-3 w-3" aria-hidden="true" />
                           Add Phone
@@ -1469,7 +1714,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           if (stuEmailErr) setStuEmailErr(null);
                         }}
                         placeholder="Guardian Email (optional, for fee reminders)"
-                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                        className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
                       />
                       {stuEmailErr && (
                         <p role="alert" className="text-[10px] font-medium text-rose-700">
@@ -1483,16 +1728,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 {/* Joining & Fee Details Strip (New / Old Student + Monthly & Lump-Sum Opening Balance) */}
                 <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-[#0F2942] cursor-pointer">
+                    <label className="inline-flex min-h-[44px] min-w-0 items-center gap-2 text-[11px] font-semibold text-[#0F2942] cursor-pointer">
                       <input
                         type="checkbox"
+                        className="h-5 w-5 shrink-0"
                         checked={enrollFeeEnabled}
                         onChange={(e) => setEnrollFeeEnabled(e.target.checked)}
                       />
                       Joining &amp; Fee Details (optional)
                     </label>
                     {enrollFeeEnabled && enrollStartPeriodPreview && (
-                      <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800">
+                      <span className="max-w-full rounded border border-emerald-200 bg-emerald-50 px-2 py-1 font-mono text-[10px] font-medium text-emerald-800 [overflow-wrap:anywhere]">
                         Pending from: {enrollStartPeriodPreview}{' '}
                         {enrollAdmissionType === 'new' ? '(Full joining month)' : '(Custom)'}
                       </span>
@@ -1505,13 +1751,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         <div
                           role="group"
                           aria-label="Admission Type"
-                          className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px]"
+                          className="inline-flex max-w-full rounded-md border border-slate-300 bg-white p-0.5 text-[11px]"
                         >
                           <button
                             type="button"
                             onClick={() => setEnrollAdmissionType('new')}
                             aria-pressed={enrollAdmissionType === 'new'}
-                            className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                            className={`min-h-[44px] whitespace-nowrap rounded px-3 py-2 font-medium cursor-pointer transition-colors ${
                               enrollAdmissionType === 'new'
                                 ? 'bg-[#0F2942] text-white'
                                 : 'text-slate-600 hover:text-[#0F2942]'
@@ -1523,7 +1769,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             type="button"
                             onClick={() => setEnrollAdmissionType('old')}
                             aria-pressed={enrollAdmissionType === 'old'}
-                            className={`rounded px-2.5 py-1 font-medium cursor-pointer transition-colors ${
+                            className={`min-h-[44px] whitespace-nowrap rounded px-3 py-2 font-medium cursor-pointer transition-colors ${
                               enrollAdmissionType === 'old'
                                 ? 'bg-[#0F2942] text-white'
                                 : 'text-slate-600 hover:text-[#0F2942]'
@@ -1533,20 +1779,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           </button>
                         </div>
                       </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                        <div>
-                          <label htmlFor="enroll-billing-date" className="block text-[10px] font-medium text-slate-600">
+                      <div className="grid grid-cols-1 gap-3 @min-[34rem]:grid-cols-2">
+                        <div className="flex min-w-0 flex-col">
+                          <label htmlFor="enroll-billing-date" className="flex min-h-8 items-end text-[10px] font-medium text-slate-600">
                             Joining Date
                           </label>
                           <PremiumDateInput
                             id="enroll-billing-date"
                             value={enrollDate}
                             onChange={(e) => setEnrollDate(e.target.value)}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                            className="mt-0.5 min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
                           />
                         </div>
-                        <div>
-                          <label htmlFor="enroll-pending-month" className="block text-[10px] font-medium text-slate-600">
+                        <div className="flex min-w-0 flex-col">
+                          <label htmlFor="enroll-pending-month" className="flex min-h-8 items-end text-[10px] font-medium text-slate-600">
                             Pending From Month
                           </label>
                           <PremiumDateInput mode="month"
@@ -1554,11 +1800,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             value={enrollPendingFromMonth}
                             disabled={enrollAdmissionType === 'new'}
                             onChange={(e) => setEnrollPendingFromMonth(e.target.value)}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
+                            className="mt-0.5 min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs disabled:bg-slate-100 disabled:text-slate-500"
                           />
                         </div>
-                        <div>
-                          <label htmlFor="enroll-monthly-fee" className="block text-[10px] font-medium text-slate-600">
+                        <div className="flex min-w-0 flex-col">
+                          <label htmlFor="enroll-monthly-fee" className="flex min-h-8 items-end text-[10px] font-medium text-slate-600">
                             Monthly Fee (₹)
                           </label>
                           <PremiumNumberInput
@@ -1567,11 +1813,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             step="1"
                             value={enrollMonthlyFeeRupees}
                             onChange={(e) => setEnrollMonthlyFeeRupees(e.target.value)}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
+                            className="mt-0.5 min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
                           />
                         </div>
-                        <div>
-                          <label htmlFor="enroll-opening-balance" className="block text-[10px] font-medium text-slate-600">
+                        <div className="flex min-w-0 flex-col">
+                          <label htmlFor="enroll-opening-balance" className="flex min-h-8 items-end text-[10px] font-medium text-slate-600">
                             Lump-Sum / Opening Dues (₹)
                           </label>
                           <PremiumNumberInput
@@ -1580,7 +1826,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             step="1"
                             value={enrollOpeningBalanceRupees}
                             onChange={(e) => setEnrollOpeningBalanceRupees(e.target.value)}
-                            className="mt-0.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
+                            className="mt-0.5 min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 py-1 font-mono text-xs tabular-nums"
                           />
                         </div>
                       </div>
@@ -1591,24 +1837,24 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         value={enrollInitialNote}
                         onChange={(e) => setEnrollInitialNote(e.target.value)}
                         placeholder="Optional initial fee note (e.g. Admission fee paid, previous session balance carried forward)"
-                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"
+                        className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-2 @min-[36rem]:flex-row @min-[36rem]:items-center">
                   <input
                     aria-label="Custom Student Login ID"
                     value={stuLoginOverride}
                     onChange={(e) => setStuLoginOverride(e.target.value)}
                     placeholder={`Custom Student ID (blank = auto ${formatEnrollmentStudentId(settings, settings.hasCoaching ? stuEnrollmentType : 'school', (settings.hasCoaching && stuEnrollmentType === 'coaching' ? settings.coachingIdNextSeq : settings.studentIdNextSeq) ?? 1)})`}
-                    className="flex-1 min-w-[220px] rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs"
+                    className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs"
                   />
                   <button
                     type="submit"
                     disabled={isSavingStudent}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
+                    className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer @min-[36rem]:w-auto"
                   >
                     {isSavingStudent ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />}
                     {isSavingStudent ? 'Adding Student...' : 'Add Student'}
@@ -1626,22 +1872,22 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </form>
 
               {/* Filters */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[200px]">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              <div className="flex flex-col gap-2 @min-[36rem]:flex-row @min-[36rem]:flex-wrap @min-[36rem]:items-center">
+                <div className="relative w-full min-w-0 flex-1 @min-[36rem]:w-auto @min-[36rem]:basis-56">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
                   <input
                     aria-label="Search students by name, ID, card, or parent"
                     value={stuSearch}
                     onChange={(e) => setStuSearch(e.target.value)}
                     placeholder="Search name, ID, card, parent..."
-                    className="w-full min-h-[36px] rounded-md border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+                    className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs"
                   />
                 </div>
                 <select
                   aria-label="Filter students by class"
                   value={stuClassFilter}
                   onChange={(e) => setStuClassFilter(e.target.value)}
-                  className="flex-1 sm:flex-none min-w-[130px] min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs @min-[36rem]:w-auto @min-[36rem]:basis-36"
                 >
                   <option value="all">All Classes</option>
                   {Array.from(
@@ -1658,7 +1904,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   aria-label="Filter students by status"
                   value={stuStatusFilter}
                   onChange={(e) => setStuStatusFilter(e.target.value)}
-                  className="flex-1 sm:flex-none min-w-[120px] min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs @min-[36rem]:w-auto @min-[36rem]:basis-32"
                 >
                   <option value="all">All Status</option>
                   <option value="active">Active</option>
@@ -1670,7 +1916,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     aria-label="Filter students by stream"
                     value={stuStreamFilter}
                     onChange={(e) => setStuStreamFilter(e.target.value as 'all' | 'school' | 'coaching')}
-                    className="flex-1 sm:flex-none min-w-[140px] min-h-[36px] rounded-md border border-indigo-200 bg-indigo-50/60 px-2.5 py-1.5 text-xs text-indigo-900"
+                    className="min-h-[44px] w-full min-w-0 flex-1 rounded-md border border-indigo-200 bg-indigo-50/60 px-3 py-2 text-xs text-indigo-900 @min-[36rem]:w-auto @min-[36rem]:basis-40"
                   >
                     <option value="all">School + Coaching</option>
                     <option value="school">School Only</option>
@@ -1721,14 +1967,14 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                 </div>
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <p className="font-semibold text-slate-900 truncate">{s.name}</p>
+                                    <p className="min-w-0 font-semibold text-slate-900 [overflow-wrap:anywhere]">{s.name}</p>
                                     {s.enrollmentType === 'coaching' && (
                                       <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 border border-indigo-200">
                                         Coaching
                                       </span>
                                     )}
                                   </div>
-                                  <p className="font-mono text-[11px] text-slate-500">
+                                  <p className="font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">
                                     {s.loginId} · Roll #{s.rollNo} · {s.cardCode}
                                   </p>
                                   {(s.cardUid || s.dateOfBirth) && (
@@ -1753,7 +1999,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                   onUpdateStudent(next);
                                   onAddAudit('UPDATE_CONSENT', 'student', s.loginId, `Parental consent set to ${next.parentalConsent}`);
                                 }}
-                                className={`rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                                className={`inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded px-3 py-2 text-[11px] font-medium cursor-pointer ${
                                   s.parentalConsent
                                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                                     : 'bg-slate-100 text-slate-700 border border-slate-300'
@@ -1769,35 +2015,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedStudent(s)}
-                                  className="rounded px-2 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                                  onClick={() => setSelectedStudentId(s.id)}
+                                  aria-label={`Certificate and ID card for ${s.name}`}
+                                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center whitespace-nowrap rounded px-3 py-2 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
                                 >
                                   PDF
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setEditStudentErr(null);
-                                    setEditPhoneErr(null);
-                                    setEditNewPhoneInput('');
-                                    const cloned = structuredClone(s);
-                                    const normalizedPhones = dedupeGuardianPhones([
-                                      ...(cloned.guardianPhones || []),
-                                      ...(cloned.guardianPhone ? [cloned.guardianPhone] : []),
-                                    ]);
-                                    setEditingStudent({
-                                      ...cloned,
-                                      admissionType: cloned.admissionType || 'new',
-                                      joiningDate: cloned.joiningDate || todayLocalIso(),
-                                      pendingFromMonth:
-                                        cloned.pendingFromMonth ||
-                                        monthFromIsoDate(cloned.joiningDate || todayLocalIso()),
-                                      guardianPhones: normalizedPhones,
-                                      guardianPhone: normalizedPhones[0] || cloned.guardianPhone,
-                                    });
-                                  }}
+                                  onClick={() => openEditStudent(s)}
                                   aria-label={`Edit ${s.name}`}
-                                  className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded p-2 text-slate-600 hover:bg-slate-100 cursor-pointer"
                                   title="Edit student"
                                 >
                                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1808,18 +2036,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                       type="button"
                                       onClick={() => {
                                         onDeleteStudent(s.id);
-                                        if (selectedStudent?.id === s.id) setSelectedStudent(null);
+                                        if (selectedStudentId === s.id) setSelectedStudentId(null);
                                         onAddAudit('DELETE_STUDENT', 'student', s.loginId, `Deleted student ${s.name}`);
                                         setConfirmDeleteKey(null);
                                       }}
-                                      className="ring-1 ring-rose-300 rounded bg-rose-700 px-2 py-0.5 text-[10px] font-semibold text-white transition-transform active:scale-95 cursor-pointer"
+                                      className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded bg-rose-700 px-3 py-2 text-[11px] font-semibold text-white ring-1 ring-rose-300 transition-transform active:scale-95 cursor-pointer"
                                     >
                                       Confirm
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteKey(null)}
-                                      className="text-[10px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-2 py-2 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
                                     >
                                       No
                                     </button>
@@ -1829,7 +2057,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                                     type="button"
                                     onClick={() => setConfirmDeleteKey(delKey)}
                                     aria-label={`Delete ${s.name}`}
-                                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded p-2 text-rose-600 hover:bg-rose-50 cursor-pointer"
                                     title="Delete student"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1875,18 +2103,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
             </div>
 
             {/* Printable Profile & Certificate Generator */}
-            <div className="lg:col-span-5 rounded-lg border border-slate-200 bg-white p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 no-print">
-                <h3 className="text-sm font-semibold text-[#0F2942]">ID Card & Certificate PDF</h3>
+            <div className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 sm:p-6 xl:col-span-5">
+              <div className="flex flex-col gap-2 no-print min-[420px]:flex-row min-[420px]:items-center min-[420px]:justify-between">
+                <h3 className="min-w-0 text-sm font-semibold text-[#0F2942] [overflow-wrap:anywhere]">ID Card & Certificate PDF</h3>
                 {selectedStudent && (
                   <button
                     type="button"
                     onClick={() => window.print()}
                     disabled={docType === 'transfer'}
                     title={docType === 'transfer' ? 'Transfer Certificate is draft-only until formal issuance is implemented' : undefined}
-                    className="inline-flex items-center gap-1 rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <Printer className="h-3.5 w-3.5" />
+                    <Printer className="h-4 w-4 shrink-0" aria-hidden="true" />
                     {docType === 'transfer' ? 'Print disabled (draft)' : 'Print'}
                   </button>
                 )}
@@ -1894,13 +2122,13 @@ export const PeopleClassesModule: React.FC<Props> = ({
 
               {selectedStudent ? (
                 <div className="mt-4 space-y-4">
-                  <div className="flex flex-wrap gap-1 rounded bg-slate-100 p-1 no-print">
+                  <div className="grid grid-cols-2 gap-1 rounded bg-slate-100 p-1 no-print min-[420px]:flex min-[420px]:flex-wrap">
                     {(['id', 'bonafide', 'transfer', 'character'] as const).map((k) => (
                       <button
                         key={k}
                         type="button"
                         onClick={() => setDocType(k)}
-                        className={`rounded px-2.5 py-1 text-[11px] font-medium capitalize cursor-pointer ${
+                        className={`inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded px-3 py-2 text-[11px] font-medium capitalize cursor-pointer ${
                           docType === k ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600'
                         }`}
                       >
@@ -1909,10 +2137,10 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     ))}
                   </div>
 
-                  <div className="print-only-area rounded-lg border border-slate-300 p-5 text-xs">
-                    <div className="border-b border-slate-200 pb-3 flex items-center justify-between">
-                      <div>
-                        <p className="font-display text-lg font-semibold text-[#0F2942]">{settings.schoolName}</p>
+                  <div className="print-only-area min-w-0 rounded-lg border border-slate-300 p-4 text-xs sm:p-5">
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
+                      <div className="min-w-0">
+                        <p className="font-display text-lg font-semibold text-[#0F2942] [overflow-wrap:anywhere]">{settings.schoolName}</p>
                         <p className="text-[11px] text-slate-500">
                           {docType === 'id' && 'Student Identity Card · Session 2026–27'}
                           {docType === 'bonafide' && 'Bonafide Student Certificate'}
@@ -1920,11 +2148,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           {docType === 'character' && 'Character & Conduct Certificate'}
                         </p>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-500">{selectedStudent.loginId}</span>
+                      <span className="shrink-0 font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">{selectedStudent.loginId}</span>
                     </div>
 
                     {docType === 'id' ? (
-                      <div className="mt-4 flex items-start gap-4">
+                      <div className="mt-4 flex flex-col gap-4 min-[420px]:flex-row min-[420px]:items-start">
                         <div className="h-[96px] w-[72px] shrink-0 overflow-hidden rounded border border-slate-300 bg-slate-50 flex items-center justify-center">
                           {(selectedStudent.photoUrl || selectedStudent.photoR2Key) ? (
                             <SafeImage
@@ -1940,9 +2168,9 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             <User className="h-7 w-7 text-slate-300" />
                           )}
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="min-w-0 space-y-1.5 [overflow-wrap:anywhere]">
                           <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-base font-semibold text-slate-900">{selectedStudent.name}</p>
+                            <p className="min-w-0 text-base font-semibold text-slate-900">{selectedStudent.name}</p>
                             {selectedStudent.enrollmentType === 'coaching' && (
                               <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 border border-indigo-200">
                                 Coaching
@@ -1995,7 +2223,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       </p>
                     )}
 
-                    <div className="mt-6 flex justify-between border-t border-slate-200 pt-3 text-[11px] text-slate-500">
+                    <div className="mt-6 flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-3 text-[11px] text-slate-500">
                       <span>Issued: {new Date().toISOString().slice(0, 10)}</span>
                       <span>Principal Signature</span>
                     </div>
@@ -2018,29 +2246,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
       {/* FULL STUDENT EDIT MODAL */}
       <ModalDialog
         open={Boolean(editingStudent)}
-        onClose={() => {
-          setEditStudentErr(null);
-          setEditingStudent(null);
-          setResetPasswordFeedback(null);
-        }}
+        onClose={closeEditStudent}
         titleId="edit-student-modal-title"
         maxWidthClass="max-w-2xl"
-        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 no-print"
-        panelClassName="max-h-[90vh] w-full overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-5"
+        overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 no-print sm:p-4"
+        panelClassName="max-h-[92dvh] w-full min-w-0 overflow-y-auto rounded-xl bg-white p-4 shadow-xl space-y-5 sm:p-6"
       >
         {editingStudent && (
           <>
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
+            <div className="flex flex-col gap-3 border-b border-slate-200 pb-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="min-w-0">
                 <h3 id="edit-student-modal-title" className="font-display text-lg font-semibold text-[#0F2942]">
                   Edit Student Profile
                 </h3>
-                <p className="text-xs font-mono text-slate-500">
+                <p className="font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">
                   Login ID: {editingStudent.loginId} ·{' '}
                   {editingStudent.mustChangePassword === false ? 'Custom password set' : 'Default password ("password") — reset required on first login'}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {onResetStudentPassword && (
                   <button
                     type="button"
@@ -2052,6 +2276,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       setResetPasswordFeedback(null);
                       try {
                         await onResetStudentPassword(targetStudent);
+                        const base = editingStudentBaseRef.current;
+                        if (base && base.id === targetStudent.id) {
+                          const draftBase = JSON.parse(base.baseDraftJson) as Record<string, unknown>;
+                          draftBase.mustChangePassword = true;
+                          base.baseDraftJson = JSON.stringify(draftBase);
+                          const authBase = JSON.parse(base.baseAuthoritativeJson) as Record<string, unknown>;
+                          authBase.mustChangePassword = true;
+                          base.baseAuthoritativeJson = JSON.stringify(authBase);
+                        }
                         setEditingStudent((prev) =>
                           prev && prev.id === targetStudent.id ? { ...prev, mustChangePassword: true } : prev
                         );
@@ -2071,7 +2304,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         setIsResettingPassword(false);
                       }
                     }}
-                    className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
+                    className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-60 cursor-pointer"
                   >
                     {isResettingPassword && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
                     {isResettingPassword ? 'Resetting…' : 'Reset Password'}
@@ -2080,12 +2313,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <button
                 type="button"
                 aria-label="Close"
-                onClick={() => {
-                  setEditStudentErr(null);
-                  setEditingStudent(null);
-                  setResetPasswordFeedback(null);
-                }}
-                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                onClick={closeEditStudent}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded p-2 text-slate-500 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -2103,6 +2332,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 }`}
               >
                 {resetPasswordFeedback.text}
+              </div>
+            )}
+
+            {editStudentStaleNotice && (
+              <div role="status" aria-live="polite" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {editStudentStaleNotice}
               </div>
             )}
 
@@ -2155,7 +2390,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => void handleScanWebNfc('edit')}
-                    className="inline-flex items-center gap-1 rounded bg-[#0F2942] px-2.5 py-1 text-[11px] font-medium text-white cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1 whitespace-nowrap rounded bg-[#0F2942] px-3 py-2 text-[11px] font-medium text-white cursor-pointer"
                   >
                     <Nfc className="h-3 w-3" aria-hidden="true" />
                     {nfcScanningFor === 'edit' ? 'Tap card now…' : 'Tap NFC to Map'}
@@ -2163,18 +2398,18 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => handleUseLastScanned('edit')}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded border border-slate-300 bg-white px-3 py-2 text-[11px] cursor-pointer"
                   >
                     Use Last Scanned
                   </button>
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   <input
                     aria-label="NFC Hardware UUID"
                     value={editingStudent.cardUid || ''}
                     onChange={(e) => setEditingStudent({ ...editingStudent, cardUid: e.target.value.toUpperCase() })}
                     placeholder="NFC Hardware UUID"
-                    className="rounded border border-slate-300 bg-white px-2 py-1 font-mono"
+                    className="min-h-[44px] w-full min-w-0 rounded border border-slate-300 bg-white px-3 py-2 font-mono"
                   />
                   <select
                     aria-label="NFC Card Status"
@@ -2185,7 +2420,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         cardStatus: e.target.value as StudentRecord['cardStatus'],
                       })
                     }
-                    className="rounded border border-slate-300 bg-white px-2 py-1"
+                    className="min-h-[44px] w-full min-w-0 rounded border border-slate-300 bg-white px-3 py-2"
                   >
                     <option value="active">Card Active</option>
                     <option value="unassigned">Card Unassigned</option>
@@ -2203,7 +2438,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
               <div>
                 <label htmlFor="edit-stu-name" className="block font-medium text-slate-600">Full Name</label>
                 <input
@@ -2296,7 +2531,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
                 />
               </div>
-              <div className={settings.hasCoaching ? 'sm:col-span-1' : 'sm:col-span-2'}>
+              <div className="sm:col-span-2">
                 <label htmlFor="edit-stu-address" className="block font-medium text-slate-600">Address</label>
                 <input
                   id="edit-stu-address"
@@ -2318,6 +2553,9 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <div>
                 <label htmlFor="edit-stu-phone" className="block font-medium text-slate-600">Guardian Phone</label>
                 <input
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
                   id="edit-stu-phone"
                   value={editingStudent.guardianPhone}
                   onChange={(e) => setEditingStudent({ ...editingStudent, guardianPhone: e.target.value })}
@@ -2405,7 +2643,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       })
                     }
                     aria-pressed={(editingStudent.admissionType || 'new') === 'new'}
-                    className={`rounded px-2.5 py-0.5 font-medium cursor-pointer ${
+                    className={`min-h-[44px] whitespace-nowrap rounded px-3 py-2 font-medium cursor-pointer ${
                       (editingStudent.admissionType || 'new') === 'new'
                         ? 'bg-[#0F2942] text-white'
                         : 'text-slate-600 hover:text-[#0F2942]'
@@ -2417,7 +2655,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     type="button"
                     onClick={() => setEditingStudent({ ...editingStudent, admissionType: 'old' })}
                     aria-pressed={editingStudent.admissionType === 'old'}
-                    className={`rounded px-2.5 py-0.5 font-medium cursor-pointer ${
+                    className={`min-h-[44px] whitespace-nowrap rounded px-3 py-2 font-medium cursor-pointer ${
                       editingStudent.admissionType === 'old'
                         ? 'bg-[#0F2942] text-white'
                         : 'text-slate-600 hover:text-[#0F2942]'
@@ -2427,9 +2665,9 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <div>
-                  <label htmlFor="edit-stu-joining" className="block font-medium text-slate-600">Joining Date</label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex min-w-0 flex-col">
+                  <label htmlFor="edit-stu-joining" className="flex min-h-8 items-end font-medium text-slate-600">Joining Date</label>
                   <PremiumDateInput
                     id="edit-stu-joining"
                     value={editingStudent.joiningDate || ''}
@@ -2444,11 +2682,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             : editingStudent.pendingFromMonth,
                       });
                     }}
-                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
+                    className="mt-1 min-h-[44px] w-full min-w-0 rounded border border-slate-300 bg-white px-2.5 py-1.5"
                   />
                 </div>
-                <div>
-                  <label htmlFor="edit-stu-pending-month" className="block font-medium text-slate-600">Pending From Month</label>
+                <div className="flex min-w-0 flex-col">
+                  <label htmlFor="edit-stu-pending-month" className="flex min-h-8 items-end font-medium text-slate-600">Pending From Month</label>
                   <PremiumDateInput mode="month"
                     id="edit-stu-pending-month"
                     value={editingStudent.pendingFromMonth || ''}
@@ -2458,8 +2696,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
                   />
                 </div>
-                <div>
-                  <label htmlFor="edit-stu-opening-balance" className="block font-medium text-slate-600">
+                <div className="flex min-w-0 flex-col sm:col-span-2">
+                  <label htmlFor="edit-stu-opening-balance" className="flex min-h-8 items-end font-medium text-slate-600">
                     Opening / Lump-Sum Dues (₹)
                   </label>
                   <PremiumNumberInput
@@ -2492,7 +2730,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   ]).map((ph, idx, arr) => (
                     <span
                       key={ph}
-                      className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700"
+                      className="inline-flex max-w-full items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 font-mono text-[11px] text-slate-700 [overflow-wrap:anywhere]"
                     >
                       {idx === 0 && (
                         <span className="rounded bg-[#0F2942] px-1 py-0.5 font-sans text-[9px] font-semibold text-white">
@@ -2512,7 +2750,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                               guardianPhone: nextPhones[0] || '',
                             });
                           }}
-                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                          className="-mr-2 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-slate-400 hover:text-rose-600 cursor-pointer"
                         >
                           <X className="h-3 w-3" aria-hidden="true" />
                         </button>
@@ -2521,10 +2759,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   ))}
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <div className="flex gap-1.5">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-col gap-1.5 min-[420px]:flex-row">
                       <input
                         type="tel"
+                        inputMode="tel"
+                        autoComplete="tel"
                         aria-label="Add guardian phone number"
                         value={editNewPhoneInput}
                         onChange={(e) => {
@@ -2538,12 +2778,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           }
                         }}
                         placeholder="Add phone number..."
-                        className="flex-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-mono"
+                        className="min-h-[44px] w-full min-w-0 flex-1 rounded border border-slate-300 bg-white px-3 py-2 font-mono"
                       />
                       <button
                         type="button"
                         onClick={handleAddEditPhone}
-                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+                        className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-3 py-2 font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
                       >
                         <Plus className="h-3 w-3" aria-hidden="true" /> Add
                       </button>
@@ -2560,7 +2800,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       setEditingStudent({ ...editingStudent, guardianEmail: e.target.value })
                     }
                     placeholder="Guardian Email (optional)"
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1"
+                    className="min-h-[44px] w-full min-w-0 rounded border border-slate-300 bg-white px-3 py-2"
                   />
                 </div>
               </div>
@@ -2573,7 +2813,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 rows={2}
                 value={editingStudent.lastRemarks}
                 onChange={(e) => setEditingStudent({ ...editingStudent, lastRemarks: e.target.value })}
-                className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5"
+                className="mt-1 w-full min-w-0 rounded border border-slate-300 px-3 py-2"
               />
             </div>
 
@@ -2593,25 +2833,25 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           achievements: editingStudent.achievements.filter((_, i) => i !== idx),
                         })
                       }
-                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center text-slate-500 hover:text-rose-600 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center text-slate-500 hover:text-rose-600 cursor-pointer"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
                     </button>
                   </span>
                 ))}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 min-[420px]:flex-row">
                 <input
                   aria-label="Add achievement"
                   value={newAchievement}
                   onChange={(e) => setNewAchievement(e.target.value)}
                   placeholder="Add achievement..."
-                  className="flex-1 rounded border border-slate-300 px-2.5 py-1.5"
+                  className="min-h-[44px] w-full min-w-0 flex-1 rounded border border-slate-300 px-3 py-2"
                 />
                 <button
                   type="button"
                   onClick={handleAddAchievementToEditing}
-                  className="rounded border border-slate-300 px-3 py-1.5 font-medium hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50 cursor-pointer"
                 >
                   Add
                 </button>
@@ -2632,7 +2872,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                         copy[idx] = { ...copy[idx], subject: e.target.value };
                         setEditingStudent({ ...editingStudent, marks: copy });
                       }}
-                      className="flex-1 rounded border border-slate-200 px-2 py-1"
+                      className="min-h-[44px] w-full min-w-0 flex-1 rounded border border-slate-200 px-3 py-2"
                     />
                     <PremiumNumberInput
                       aria-label={`Score for ${m.subject}`}
@@ -2680,7 +2920,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           marks: editingStudent.marks.filter((_, i) => i !== idx),
                         })
                       }
-                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center text-rose-600 hover:bg-rose-50 rounded p-1 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded p-2 text-rose-600 hover:bg-rose-50 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2739,14 +2979,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
             {editStudentErr && (
               <p role="alert" className="text-xs font-medium text-rose-700">{editStudentErr}</p>
             )}
-            <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+            <div className="flex flex-col-reverse gap-2 border-t border-slate-200 pt-4 min-[420px]:flex-row min-[420px]:justify-end">
               <button
                 type="button"
-                onClick={() => {
-                  setEditStudentErr(null);
-                  setEditingStudent(null);
-                }}
-                className="rounded-md border border-slate-300 px-4 py-2 text-xs text-slate-700 cursor-pointer"
+                onClick={closeEditStudent}
+                className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-md border border-slate-300 px-4 py-2 text-xs text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
@@ -2818,12 +3055,17 @@ export const PeopleClassesModule: React.FC<Props> = ({
                     cardUid: normalizeNfcUid(editingStudent.cardUid) || undefined,
                     cardCode: editingStudent.cardCode?.trim().toUpperCase() || editingStudent.cardCode,
                   };
+                  if (!students.some((s) => s.id === normalizedEdit.id)) {
+                    closeEditStudent();
+                    setStuFeedbackTone('err');
+                    setStuFeedback('This student was removed in another session, so these edits were not saved.');
+                    return;
+                  }
                   onUpdateStudent(normalizedEdit);
-                  if (selectedStudent?.id === normalizedEdit.id) setSelectedStudent(normalizedEdit);
                   onAddAudit('UPDATE_STUDENT', 'student', normalizedEdit.loginId, `Updated profile, marks or dues for ${normalizedEdit.name}`);
-                  setEditingStudent(null);
+                  closeEditStudent();
                 }}
-                className="rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] cursor-pointer"
               >
                 Save Student Changes
               </button>
@@ -2849,7 +3091,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <select
                 aria-label="Target Class"
                 value={admClass}
-                onChange={(e) => setAdmClass(e.target.value)}
+                onChange={(e) => { admClassTouchedRef.current = true; setAdmClass(e.target.value); }}
                 className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
               >
                 {Array.from(new Set([...classes.map((c) => c.name), 'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10'])).map((name) => (
@@ -3023,7 +3265,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             <button
                               type="button"
                               aria-label={`Edit enquiry for ${a.applicantName}`}
-                              onClick={() => setEditingAdm({ ...a })}
+                              onClick={() => openEditAdm(a)}
                               className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                             >
                               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3108,7 +3350,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       {/* EDIT ADMISSION MODAL */}
       <ModalDialog
         open={Boolean(editingAdm)}
-        onClose={() => setEditingAdm(null)}
+        onClose={closeEditAdm}
         title="Edit Admission Enquiry"
         showCloseButton
         closeButtonLabel="Close"
@@ -3118,6 +3360,11 @@ export const PeopleClassesModule: React.FC<Props> = ({
       >
         {editingAdm && (
           <>
+            {editAdmStaleNotice && (
+              <div role="status" aria-live="polite" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                {editAdmStaleNotice}
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
               <input aria-label="Applicant name" value={editingAdm.applicantName} onChange={(e) => setEditingAdm({ ...editingAdm, applicantName: e.target.value })} placeholder="Applicant" className="rounded border border-slate-300 px-3 py-1.5" />
               <select
@@ -3143,15 +3390,20 @@ export const PeopleClassesModule: React.FC<Props> = ({
             </div>
             <textarea aria-label="Admission enquiry notes" rows={2} value={editingAdm.notes} onChange={(e) => setEditingAdm({ ...editingAdm, notes: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5 text-xs" />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingAdm(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">Cancel</button>
+              <button type="button" onClick={closeEditAdm} className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded border border-slate-300 px-4 py-2 text-xs cursor-pointer">Cancel</button>
               <button
                 type="button"
                 onClick={() => {
+                  if (!admissions.some((a) => a.id === editingAdm.id)) {
+                    closeEditAdm();
+                    setAdmFeedback('This enquiry was removed in another session, so these edits were not saved.');
+                    return;
+                  }
                   onUpdateAdmission(editingAdm);
                   onAddAudit('UPDATE_ADMISSION', 'admission', editingAdm.id, `Updated enquiry for ${editingAdm.applicantName}`);
-                  setEditingAdm(null);
+                  closeEditAdm();
                 }}
-                className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer"
               >
                 Save Enquiry
               </button>
@@ -3303,7 +3555,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
               <label className="block font-medium text-slate-700 mb-1">Primary Class Teacher (Manager)</label>
               <select
                 value={clsTeacherId}
-                onChange={(e) => setClsTeacherId(e.target.value)}
+                onChange={(e) => { clsTeacherTouchedRef.current = true; setClsTeacherId(e.target.value); }}
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
               >
                 <option value="">Unassigned</option>
@@ -3418,7 +3670,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                             <div className="inline-flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => setPayslipStaff(st)}
+                                onClick={() => setPayslipStaffId(st.id)}
                                 className="rounded px-2 py-1 text-[11px] text-[#0F2942] hover:bg-slate-100 cursor-pointer"
                               >
                                 Payslip
@@ -3763,7 +4015,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       {/* PRINTABLE PAYSLIP MODAL */}
       <ModalDialog
         open={Boolean(payslipStaff)}
-        onClose={() => setPayslipStaff(null)}
+        onClose={() => setPayslipStaffId(null)}
         titleId="payslip-modal-title"
         maxWidthClass="max-w-md"
         panelClassName="w-full rounded-xl bg-white p-6 shadow-xl space-y-4"
@@ -3783,7 +4035,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 <button
                   type="button"
                   aria-label="Close"
-                  onClick={() => setPayslipStaff(null)}
+                  onClick={() => setPayslipStaffId(null)}
                   className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 hover:bg-slate-100 cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />

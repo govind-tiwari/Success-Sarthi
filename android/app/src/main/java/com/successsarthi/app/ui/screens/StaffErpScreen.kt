@@ -759,6 +759,7 @@ fun StaffErpScreen(
                         CloudScopeSettingsModule(
                             state = state,
                             isSaving = "settings_save" in state.busyKeys,
+                            canWrite = canWritePreviewAware("settings"),
                             settings = snapshot.settings,
                             students = snapshot.students,
                             onSaveSettings = if (isReadOnlyPreview) { _, cb -> cb(false) } else onSaveSettings,

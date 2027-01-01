@@ -57,8 +57,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 @Serializable
 private data class ContentListEnvelope(
@@ -99,11 +104,66 @@ class UatApiRepository(
     private val schoolId: String get() = envConfig.schoolId
 
     // Conditional snapshot fetch (ETag/304). Cache is keyed by school +
-    // token fingerprint so a different signed-in user never reuses it.
+    // a SHA-256 token fingerprint (never the raw token, and stronger than
+    // the previous 32-bit hashCode) so a different signed-in user, or the
+    // same user after a token/role change, never reuses a stale snapshot.
+    // The server ETag covers role + row identity/updated_at + settings, so
+    // an unchanged poll is a cheap 304 and any other user's save forces a
+    // full authoritative snapshot on the next poll.
+    private val snapshotMutex = Mutex()
     private var snapshotEtag: String? = null
     private var snapshotCacheKey: String? = null
     private var snapshotCache: ErpSnapshot? = null
+
+    // Per-record server revisions (_revision = erp_records.updated_at)
+    // captured from the last snapshot. Sent back as baseRevisions on
+    // upsert so the server can compare-and-swap: if another admin saved
+    // the same record first, the write is rejected with 409 instead of
+    // silently overwriting their change with this device's stale copy.
+    private val recordRevisions = mutableMapOf<String, String>()
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun snapshotCacheKeyFor(idToken: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$schoolId:$idToken".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    override fun invalidateSnapshotCache() {
+        synchronized(recordRevisions) {
+            snapshotEtag = null
+            snapshotCacheKey = null
+            snapshotCache = null
+            recordRevisions.clear()
+        }
+    }
+
+    private fun captureRecordRevisions(snapshotJson: String) {
+        val collections = listOf(
+            "content", "classes", "students", "staff", "admissions",
+            "readers", "attendance", "inventory", "bills", "notices",
+            "academics", "holidays", "audit_logs", "users",
+        )
+        runCatching {
+            val root = api.json.parseToJsonElement(snapshotJson).jsonObject
+            synchronized(recordRevisions) {
+                recordRevisions.clear()
+                for (collection in collections) {
+                    val rows = root[collection]?.let { runCatching { it.jsonArray }.getOrNull() }
+                        ?: continue
+                    for (row in rows) {
+                        val obj = runCatching { row.jsonObject }.getOrNull() ?: continue
+                        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
+                        val revision = obj["_revision"]?.jsonPrimitive?.contentOrNull ?: continue
+                        if (id.isNotBlank() && revision.isNotBlank()) {
+                            recordRevisions["$collection:$id"] = revision
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override suspend fun checkHealth(): HealthStatus {
         val raw = api.get("/api/health")
@@ -198,36 +258,64 @@ class UatApiRepository(
         )
     }
 
-    override suspend fun loadErpSnapshot(idToken: String): ErpSnapshot {
-        val cacheKey = "$schoolId:${idToken.hashCode()}"
-        val headers = if (snapshotCacheKey == cacheKey && !snapshotEtag.isNullOrBlank()) {
-            mapOf("If-None-Match" to snapshotEtag!!)
-        } else {
-            emptyMap()
-        }
-        val raw = api.getRaw(
-            "/api/uat/erp?schoolId=${enc(schoolId)}",
-            bearerToken = idToken,
-            extraHeaders = headers,
-        )
-        if (raw.statusCode == 304) {
-            snapshotCache?.takeIf { snapshotCacheKey == cacheKey }?.let { return it }
-            // No usable cache (should not happen): refetch unconditionally.
-            val retry = api.get("/api/uat/erp?schoolId=${enc(schoolId)}", bearerToken = idToken)
-            return api.json.decodeFromString(ErpSnapshot.serializer(), retry)
-        }
-        if (raw.statusCode !in 200..299) {
-            throw ApiException(
-                raw.statusCode,
-                "Snapshot load failed (HTTP ${raw.statusCode}). Check the app environment/server."
+    override suspend fun loadErpSnapshot(idToken: String): ErpSnapshot =
+        // Serialize conditional fetches: poll, resume, push and
+        // refetch-after-save can race, and interleaved ETag/cache writes
+        // could resurrect a stale snapshot over a newer one.
+        snapshotMutex.withLock {
+            val cacheKey = snapshotCacheKeyFor(idToken)
+            val headers = synchronized(recordRevisions) {
+                if (snapshotCacheKey == cacheKey && !snapshotEtag.isNullOrBlank()) {
+                    mapOf("If-None-Match" to snapshotEtag!!)
+                } else {
+                    emptyMap()
+                }
+            }
+            val raw = api.getRaw(
+                "/api/uat/erp?schoolId=${enc(schoolId)}",
+                bearerToken = idToken,
+                extraHeaders = headers,
             )
+            if (raw.statusCode == 304) {
+                synchronized(recordRevisions) {
+                    snapshotCache?.takeIf { snapshotCacheKey == cacheKey }?.let { return@withLock it }
+                }
+                // No usable cache (should not happen): refetch
+                // unconditionally and cache that response properly.
+                val retry = api.getRaw(
+                    "/api/uat/erp?schoolId=${enc(schoolId)}",
+                    bearerToken = idToken,
+                )
+                if (retry.statusCode !in 200..299) {
+                    throw ApiException(
+                        retry.statusCode,
+                        "Snapshot load failed (HTTP ${retry.statusCode}). Check the app environment/server."
+                    )
+                }
+                val snapshot = api.json.decodeFromString(ErpSnapshot.serializer(), retry.body)
+                synchronized(recordRevisions) {
+                    snapshotEtag = retry.header("ETag")
+                    snapshotCacheKey = cacheKey
+                    snapshotCache = snapshot
+                }
+                captureRecordRevisions(retry.body)
+                return@withLock snapshot
+            }
+            if (raw.statusCode !in 200..299) {
+                throw ApiException(
+                    raw.statusCode,
+                    "Snapshot load failed (HTTP ${raw.statusCode}). Check the app environment/server."
+                )
+            }
+            val snapshot = api.json.decodeFromString(ErpSnapshot.serializer(), raw.body)
+            synchronized(recordRevisions) {
+                snapshotEtag = raw.header("ETag")
+                snapshotCacheKey = cacheKey
+                snapshotCache = snapshot
+            }
+            captureRecordRevisions(raw.body)
+            snapshot
         }
-        val snapshot = api.json.decodeFromString(ErpSnapshot.serializer(), raw.body)
-        snapshotEtag = raw.header("ETag")
-        snapshotCacheKey = cacheKey
-        snapshotCache = snapshot
-        return snapshot
-    }
 
     override suspend fun <T : Any> upsertRecords(
         idToken: String,
@@ -235,12 +323,60 @@ class UatApiRepository(
         records: List<T>,
         serializer: KSerializer<T>,
     ) {
+        val recordsElement = api.json.encodeToJsonElement(ListSerializer(serializer), records)
+        val baseRevisions = synchronized(recordRevisions) {
+            buildMap {
+                for (element in recordsElement.jsonArray) {
+                    val id = runCatching {
+                        element.jsonObject["id"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull() ?: continue
+                    recordRevisions["$collection:$id"]?.let { put(id, it) }
+                }
+            }
+        }
         val payload = buildJsonObject {
             put("schoolId", schoolId)
             put("collection", collection)
-            put("records", api.json.encodeToJsonElement(ListSerializer(serializer), records))
+            put("records", recordsElement)
+            if (baseRevisions.isNotEmpty()) {
+                put(
+                    "baseRevisions",
+                    buildJsonObject {
+                        baseRevisions.forEach { (id, revision) -> put(id, revision) }
+                    },
+                )
+            }
         }.toString()
-        api.put("/api/uat/erp", payload, bearerToken = idToken)
+        try {
+            val response = api.put("/api/uat/erp", payload, bearerToken = idToken)
+            // Record the new server revisions so a follow-up save of the
+            // same record in this session does not false-conflict.
+            runCatching {
+                val revisions = api.json.parseToJsonElement(response)
+                    .jsonObject["revisions"]?.jsonObject
+                if (revisions != null) {
+                    synchronized(recordRevisions) {
+                        revisions.forEach { (id, revision) ->
+                            revision.jsonPrimitive.contentOrNull?.let {
+                                recordRevisions["$collection:$id"] = it
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: ApiException) {
+            if (e.statusCode == 409) {
+                // Another admin saved first. Drop the conditional cache so
+                // the immediate refetch is authoritative, and surface the
+                // conflict instead of retrying over their change.
+                synchronized(recordRevisions) {
+                    snapshotEtag = null
+                    snapshotCache = null
+                    snapshotCacheKey = null
+                }
+            }
+            throw e
+        }
     }
 
     override suspend fun deleteRecord(idToken: String, collection: String, id: String) {
@@ -248,6 +384,9 @@ class UatApiRepository(
             "/api/uat/erp?schoolId=${enc(schoolId)}&collection=${enc(collection)}&id=${enc(id)}",
             bearerToken = idToken,
         )
+        synchronized(recordRevisions) {
+            recordRevisions.remove("$collection:$id")
+        }
     }
 
     override suspend fun saveSettings(idToken: String, settings: SchoolSettings) {

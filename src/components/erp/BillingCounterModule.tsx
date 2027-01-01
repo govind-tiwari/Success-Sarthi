@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Package, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { formatClassLabel, newRecordId } from '../../lib/erpHelpers';
 import { auth } from '../../lib/firebase';
@@ -49,6 +49,7 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [activeSubTab, setActiveSubTab] = useState<FeeSubTabKey>('counter');
   const [pendingVerificationsCount, setPendingVerificationsCount] = useState(0);
   const [lookup, setLookup] = useState(students[0]?.loginId || '');
+  const lookupTouchedRef = useRef(false);
   const [includeTuition, setIncludeTuition] = useState(true);
   const [tuitionAmountText, setTuitionAmountText] = useState('');
   const [selectedSkus, setSelectedSkus] = useState<string[]>([]);
@@ -61,7 +62,15 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [gatewaySignature, setGatewaySignature] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string; seq?: number } | null>(null);
   const [isIssuing, setIsIssuing] = useState(false);
-  const [activeReceipt, setActiveReceipt] = useState<FeeBill | null>(null);
+  const [activeReceiptId, setActiveReceiptId] = useState<string | null>(null);
+  const [activeReceiptFallback, setActiveReceiptFallback] = useState<FeeBill | null>(null);
+  const activeReceipt =
+    bills.find((b) => b.id === activeReceiptId) ??
+    (activeReceiptFallback?.id === activeReceiptId ? activeReceiptFallback : null);
+  const showReceipt = (bill: FeeBill) => {
+    setActiveReceiptId(bill.id);
+    setActiveReceiptFallback(bill);
+  };
   const [returnBillId, setReturnBillId] = useState<string | null>(null);
   const [returnReason, setReturnReason] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -109,9 +118,55 @@ export const BillingCounterModule: React.FC<Props> = ({
     return cls?.monthlyFee && cls.monthlyFee > 0 ? cls.monthlyFee : 0;
   }, [matchedStudent, classes]);
 
+  // Apply the suggested tuition once per matched student. Depending on
+  // suggestedTuition alone overwrote a manually edited amount whenever a
+  // snapshot changed the class fee / feeDue for the same student.
+  const tuitionSuggestionStudentRef = useRef<string | null>(null);
   useEffect(() => {
-    setTuitionAmountText(suggestedTuition > 0 ? String(suggestedTuition) : '');
-  }, [matchedStudent?.id, suggestedTuition]);
+    if (!matchedStudent) return;
+    if (tuitionSuggestionStudentRef.current === matchedStudent.id) return;
+    if (suggestedTuition > 0) {
+      tuitionSuggestionStudentRef.current = matchedStudent.id;
+      setTuitionAmountText(String(suggestedTuition));
+    } else if (matchedStudent.feeDue > 0) {
+      tuitionSuggestionStudentRef.current = matchedStudent.id;
+      setTuitionAmountText('');
+    }
+  }, [matchedStudent, suggestedTuition]);
+
+  // Lookup default chosen before hydration must not stick at ''.
+  useEffect(() => {
+    if (!lookupTouchedRef.current && !lookup && students.length > 0) {
+      setLookup(students[0].loginId);
+    }
+  }, [students, lookup]);
+
+  // Once the receipt bill is in the authoritative list, drop the local
+  // fallback so a later delete/status change is reflected immediately.
+  useEffect(() => {
+    if (activeReceiptId && activeReceiptFallback && bills.some((b) => b.id === activeReceiptId)) {
+      setActiveReceiptFallback(null);
+    }
+  }, [bills, activeReceiptId, activeReceiptFallback]);
+
+  // Prune selections/confirms for records a snapshot removed or sold out.
+  useEffect(() => {
+    if (inventoryEnabled && inventory.length > 0 && selectedSkus.length > 0) {
+      const sellable = new Set(sellableItems.map((i) => i.sku));
+      if (selectedSkus.some((sku) => !sellable.has(sku))) {
+        setSelectedSkus((prev) => prev.filter((sku) => sellable.has(sku)));
+      }
+    }
+    if (returnBillId && !bills.some((b) => b.id === returnBillId)) {
+      setReturnBillId(null);
+      setReturnReason('');
+    }
+    if (confirmDeleteId && !bills.some((b) => b.id === confirmDeleteId)) {
+      setConfirmDeleteId(null);
+    }
+    // sellableItems is derived from inventory/inventoryEnabled each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inventory, inventoryEnabled, selectedSkus, bills, returnBillId, confirmDeleteId]);
 
   const tuitionPrice = !matchedStudent
     ? 0
@@ -235,7 +290,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             text: `Bill ${billNumber} saved as PENDING, but payment was not verified: staff sign-in token unavailable. Sign in again, then verify or mark paid manually.`,
             seq: (prev?.seq ?? 0) + 1,
           }));
-          setActiveReceipt(bill);
+          showReceipt(bill);
           return;
         }
         const res = await fetch('/api/payments/verify', {
@@ -262,7 +317,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             text: `Bill ${billNumber} saved as PENDING. Payment verification failed: ${verify?.error || `HTTP ${res.status}`}. The bill was not marked paid.`,
             seq: (prev?.seq ?? 0) + 1,
           }));
-          setActiveReceipt(bill);
+          showReceipt(bill);
           return;
         }
         finalBill = { ...bill, status: 'paid' };
@@ -272,7 +327,7 @@ export const BillingCounterModule: React.FC<Props> = ({
       }
 
       onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${finalBill.status} bill ₹${total} via ${paymentMode.toUpperCase()}`);
-      setActiveReceipt(finalBill);
+      showReceipt(finalBill);
       setSelectedSkus([]);
       setDiscount(0);
       setLateFee(0);
@@ -398,7 +453,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                 id="billing-student-lookup"
                 type="text"
                 value={lookup}
-                onChange={(e) => setLookup(e.target.value)}
+                onChange={(e) => { lookupTouchedRef.current = true; setLookup(e.target.value); }}
                 placeholder="SS-2026-101 or NTAG-..."
                 aria-invalid={noLookupMatch ? 'true' : undefined}
                 className={`mt-1 w-full rounded-md border px-3 py-2 text-xs font-mono ${
@@ -729,7 +784,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                     <div className="inline-flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setActiveReceipt(b)}
+                        onClick={() => showReceipt(b)}
                         className="text-[#0F2942] hover:underline cursor-pointer"
                       >
                         PDF

@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="attendance_reports" path="reports/" />
     <cache-path name="camera_images" path="camera_images/" />
+    <files-path name="camera_images_private" path="camera_images/" />
 </paths>

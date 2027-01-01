@@ -3,6 +3,8 @@ import {
   MAGIC_HEADER_BYTES,
   MAX_IMAGE_BYTES,
   bytesToHex,
+  folderAllowsSelectedMime,
+  folderMimeError,
   normalizeClaimedMime,
   sha256Hex,
   sniffMime,
@@ -27,7 +29,13 @@ export type R2Folder =
 export interface R2UploadResult {
   key: string;
   url: string;
-  mode: 'cloudflare-r2' | 'prototype-local';
+  downloadUrl?: string;
+  contentType?: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  contentHash?: string;
+  mode: 'cloudflare-r2' | 'aws-s3';
   message?: string;
 }
 
@@ -58,36 +66,26 @@ const DEFAULT_ALLOWED_TYPES = [
 /** Leading bytes read for sniffing/dimensions (HEIC ispe can sit deeper). */
 const HEADER_SLICE_BYTES = 256 * 1024;
 
-function readImageDimensions(file: File): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
+async function readImageDimensions(
+  file: File
+): Promise<{ width?: number; height?: number; loadFailed?: boolean }> {
   if (typeof window === 'undefined' || typeof Image === 'undefined') {
-    return Promise.resolve({});
+    return {};
   }
-  return new Promise((resolve) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    const timer = window.setTimeout(() => {
-      URL.revokeObjectURL(objectUrl);
-      resolve({});
-    }, 3000);
-    img.onload = () => {
-      window.clearTimeout(timer);
-      const width = img.naturalWidth;
-      const height = img.naturalHeight;
-      URL.revokeObjectURL(objectUrl);
-      resolve({ width, height });
-    };
-    img.onerror = () => {
-      window.clearTimeout(timer);
-      URL.revokeObjectURL(objectUrl);
-      resolve({ loadFailed: true });
-    };
-    img.src = objectUrl;
-  });
+  try {
+    const { decodeImageOnce, releaseDecodedImage } = await import('./decodeImage');
+    const decoded = await decodeImageOnce(file);
+    const dims = { width: decoded.width, height: decoded.height };
+    releaseDecodedImage(file);
+    return dims;
+  } catch {
+    return { loadFailed: true };
+  }
 }
 
 export async function validateUploadFile(
   file: File,
-  options?: { maxBytes?: number; allowedTypes?: string[] }
+  options?: { maxBytes?: number; allowedTypes?: string[]; folder?: R2Folder }
 ): Promise<FileValidationResult> {
   if (!file || typeof file.size !== 'number' || file.size <= 0) {
     return { ok: false, error: 'Selected file is empty (0 bytes).' };
@@ -122,6 +120,9 @@ export async function validateUploadFile(
   const allowedTypes = options?.allowedTypes ?? DEFAULT_ALLOWED_TYPES;
   if (!allowedTypes.includes(validation.contentType)) {
     return { ok: false, error: `Unsupported file type "${validation.contentType}".` };
+  }
+  if (options?.folder && !folderAllowsSelectedMime(options.folder, validation.contentType)) {
+    return { ok: false, error: folderMimeError(options.folder, validation.contentType) };
   }
 
   let width = validation.dimensions?.width;
@@ -171,6 +172,7 @@ export async function uploadAssetToR2WithProgress(
   const hasAuth = Boolean(headers.Authorization);
   const publicAdmission = !hasAuth && folder === 'admissions';
   let validation = await validateUploadFile(file, {
+    folder,
     maxBytes: publicAdmission ? 5 * 1024 * 1024 : DEFAULT_MAX_PDF_BYTES,
     allowedTypes: publicAdmission
       ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/heic', 'image/heif', 'application/pdf']
@@ -186,6 +188,7 @@ export async function uploadAssetToR2WithProgress(
     const { convertImageFileToStoredFormat } = await import('./convertImage');
     uploadFile = await convertImageFileToStoredFormat(file, validation.contentType);
     validation = await validateUploadFile(uploadFile, {
+      folder,
       maxBytes: publicAdmission ? 5 * 1024 * 1024 : DEFAULT_MAX_PDF_BYTES,
     });
     if (!validation.ok) {
@@ -222,13 +225,27 @@ export async function uploadAssetToR2WithProgress(
     uploadUrl?: string;
     key?: string;
     publicUrl?: string;
+    downloadUrl?: string;
+    mode?: string;
+    contentType?: string;
+    size?: number;
+    width?: number;
+    height?: number;
+    contentHash?: string;
     message?: string;
   };
   if (!res.ok) {
     throw new Error(data.error || 'Failed to prepare Cloudflare R2 upload.');
   }
+  if (!data.configured || !data.uploadUrl || !data.key) {
+    throw new Error(
+      data.error ||
+        data.message ||
+        'File storage is not configured on this server yet. The file was not uploaded.'
+    );
+  }
 
-  const key = data.key || `${schoolId}/${folder}/${uploadFile.name}`;
+  const key = data.key;
 
   if (data.configured && data.uploadUrl) {
     const uploadUrl = data.uploadUrl;
@@ -284,17 +301,17 @@ export async function uploadAssetToR2WithProgress(
     return {
       key,
       url: data.publicUrl || '',
-      mode: 'cloudflare-r2',
+      downloadUrl: data.downloadUrl || undefined,
+      contentType: data.contentType || resolvedContentType,
+      size: typeof data.size === 'number' ? data.size : uploadFile.size,
+      width: data.width ?? validation.width,
+      height: data.height ?? validation.height,
+      contentHash: data.contentHash || validation.contentHash,
+      mode: data.mode === 'aws-s3' ? 'aws-s3' : 'cloudflare-r2',
     };
   }
 
-  options?.onProgress?.(100);
-  return {
-    key,
-    url: '',
-    mode: 'prototype-local',
-    message: data.message,
-  };
+  throw new Error('File storage is not configured on this server yet. The file was not uploaded.');
 }
 
 export async function uploadAssetToR2(

@@ -18,6 +18,8 @@ import {
   allocateNextStudentId,
   appendAuditLog,
   deleteErpRecord,
+  fetchSyncVersion,
+  invalidateSnapshotCache,
   loadAllErpData,
   persistSchoolSettings,
   recordActivity,
@@ -27,6 +29,15 @@ import {
   upsertErpRecords,
 } from './lib/db/provider';
 import { areSectionsEnabled, computeToppers, downloadJsonFile, formatClassLabel, newRecordId } from './lib/erpHelpers';
+import { mergeAuthoritativeRecord } from './lib/snapshotMerge';
+import {
+  OWN_SAVE_REFETCH_DEBOUNCE_MS,
+  PUBLIC_VERSION_POLL_MS,
+  STAFF_VERSION_POLL_MS,
+  STUDENT_VERSION_POLL_MS,
+  SYNC_FOCUS_COOLDOWN_MS,
+  syncVersionChanged,
+} from './lib/sync/realtime';
 import {
   DEFAULT_WEBSITE_CONFIG,
   INITIAL_ACADEMICS,
@@ -299,8 +310,21 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   const authListenerUnsubRef = useRef<(() => void) | null>(null);
   const pendingPortalAfterSignInRef = useRef(false);
   const snapshotInFlightRef = useRef<{ schoolId: string; promise: Promise<void> } | null>(null);
+  // Settings form edits are local-only until Save (onUpdateSettings is
+  // setSettings), so a snapshot poll must not revert typing. Track the
+  // last authoritative settings + a mirror of current settings and
+  // three-way merge on hydrate (see lib/snapshotMerge).
+  const settingsRef = useRef(settings);
+  const lastAuthoritativeSettingsRef = useRef<SchoolSettings | null>(null);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
   const studentRefreshInFlightRef = useRef<Promise<boolean> | null>(null);
   const lastSyncAtRef = useRef<number>(0);
+  const syncVersionRef = useRef<string | null>(null);
+  const pendingMutationsRef = useRef(0);
+  const ownSaveRefetchTimerRef = useRef<number>(0);
+  const hydrateSnapshotRef = useRef<((schoolId?: string) => Promise<void>) | null>(null);
   const superAdminSnapshotRef = useRef<{
     view: 'website' | 'portal' | 'student_portal';
     schoolId: string;
@@ -452,26 +476,59 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
   };
 
+  // After our own save succeeds, refetch authoritatively (debounced, and
+  // only once no optimistic mutations are in flight) instead of trusting
+  // the optimistic copy. Server normalization/CAS revisions then replace
+  // local state; a conflict/failure rolls back to server truth.
+  const scheduleAuthoritativeRefetch = () => {
+    window.clearTimeout(ownSaveRefetchTimerRef.current);
+    ownSaveRefetchTimerRef.current = window.setTimeout(() => {
+      if (pendingMutationsRef.current > 0) {
+        scheduleAuthoritativeRefetch();
+        return;
+      }
+      invalidateSnapshotCache();
+      syncVersionRef.current = null;
+      void hydrateSnapshotRef.current?.();
+    }, OWN_SAVE_REFETCH_DEBOUNCE_MS);
+  };
+
   const persistOne = async <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string): Promise<void> => {
     if (!hydrated) return;
+    pendingMutationsRef.current += 1;
     await upsertErpRecord(collection, record)
-      .then(() => flashStatus(`Saved ${label}`))
+      .then(() => {
+        flashStatus(`Saved ${label}`);
+        scheduleAuthoritativeRefetch();
+      })
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
         flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
         // Roll optimistic state back to the shared server truth.
+        invalidateSnapshotCache();
         void hydrateSnapshot();
+      })
+      .finally(() => {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       });
   };
 
   const persistMany = <T extends { id: string }>(collection: ErpCollectionKey, records: T[], label: string) => {
     if (!hydrated || !records.length) return;
+    pendingMutationsRef.current += 1;
     upsertErpRecords(collection, records)
-      .then(() => flashStatus(`Saved ${label}`))
+      .then(() => {
+        flashStatus(`Saved ${label}`);
+        scheduleAuthoritativeRefetch();
+      })
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
         flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
+        invalidateSnapshotCache();
         void hydrateSnapshot();
+      })
+      .finally(() => {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       });
   };
 
@@ -503,7 +560,18 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           } else {
             snap = await loadAllErpData();
           }
-          setSettings(snap.settings);
+          const localSettings = settingsRef.current;
+          const lastAuthoritative = lastAuthoritativeSettingsRef.current;
+          lastAuthoritativeSettingsRef.current = snap.settings;
+          setSettings(
+            !lastAuthoritative || snap.settings.schoolId !== localSettings.schoolId
+              ? snap.settings
+              : mergeAuthoritativeRecord(
+                  lastAuthoritative as unknown as Record<string, unknown>,
+                  localSettings as unknown as Record<string, unknown>,
+                  snap.settings as unknown as Record<string, unknown>,
+                ) as unknown as SchoolSettings,
+          );
           setContent(snap.content);
           setClasses(snap.classes);
           setStudents(snap.students);
@@ -537,6 +605,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     [adapter.kind, envConfig.schoolId]
   );
 
+  hydrateSnapshotRef.current = hydrateSnapshot;
+
   const removeOne = (
     collection: ErpCollectionKey,
     id: string,
@@ -548,8 +618,12 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       flashStatus(`Still loading campus data — please retry deleting ${label}`, 5000);
       return;
     }
+    pendingMutationsRef.current += 1;
     deleteErpRecord(collection, id)
-      .then(() => flashStatus(`Deleted ${label}`))
+      .then(() => {
+        flashStatus(`Deleted ${label}`);
+        scheduleAuthoritativeRefetch();
+      })
       .catch((err) => {
         console.error(`Failed deleting ${collection}:`, err);
         onRollback?.();
@@ -557,7 +631,11 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           `Delete failed (${label}): ${err instanceof Error ? err.message : 'Please retry'}`,
           6000
         );
+        invalidateSnapshotCache();
         void hydrateSnapshot();
+      })
+      .finally(() => {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       });
   };
 
@@ -565,7 +643,8 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     if (!isServerApiBackend) return;
     try {
       const res = await fetch(
-        `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`
+        `/api/uat/erp?collection=public_overview&schoolId=${encodeURIComponent(envConfig.schoolId)}`,
+        { cache: 'no-store' }
       );
       if (!res.ok) return;
       const data = (await res.json()) as {
@@ -578,7 +657,16 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         classCount?: number;
       } | null;
       if (!data) return;
-      if (data.settings) setSettings((prev) => ({ ...prev, ...data.settings }));
+      if (data.settings) {
+        const publicSettings = data.settings;
+        setSettings((prev) => ({
+          ...prev,
+          ...publicSettings,
+          // Explicit empty must clear a removed logo, not keep the stale one.
+          schoolLogoUrl: publicSettings.schoolLogoUrl ?? '',
+          schoolLogoKey: publicSettings.schoolLogoKey ?? '',
+        }));
+      }
       if (Array.isArray(data.items)) setContent(data.items);
       if (Array.isArray(data.classes)) {
         setClasses(
@@ -883,22 +971,48 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
   }, []);
 
-  // Silent cross-platform background sync for logged-in staff/admin or student sessions
+  // Version-checked background sync for every audience (see
+  // lib/sync/realtime for exact latency; this is polling, not push):
+  // staff/teacher/admin probe every 10s, public/student every 15s, only
+  // while visible; focus/visibility/online probes immediately. A changed
+  // version triggers the authoritative refetch for that audience.
   useEffect(() => {
+    if (!isServerApiBackend) return;
     const isStaffActive = Boolean(user) && !impersonatedStudentMode;
     const isStudentActive =
       Boolean(studentSession) &&
       studentSession?.source === 'server' &&
       view === 'student_portal';
-    if (!isStaffActive && !isStudentActive) return;
+    const isPublicActive = !user && !studentSession && view === 'website';
+    if (!isStaffActive && !isStudentActive && !isPublicActive) return;
 
-    const SYNC_COOLDOWN_MS = 15_000;
-    const SYNC_INTERVAL_MS = 45_000;
+    const intervalMs = isStaffActive
+      ? STAFF_VERSION_POLL_MS
+      : isStudentActive
+        ? STUDENT_VERSION_POLL_MS
+        : PUBLIC_VERSION_POLL_MS;
+    let cancelled = false;
 
-    const runSilentSync = (respectCooldown: boolean) => {
+    const runSync = async (forceRefetch: boolean) => {
+      if (cancelled) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (respectCooldown && Date.now() - lastSyncAtRef.current < SYNC_COOLDOWN_MS) return;
+      if (pendingMutationsRef.current > 0) return;
+      const now = Date.now();
+      if (!forceRefetch && now - lastSyncAtRef.current < SYNC_FOCUS_COOLDOWN_MS) return;
+      lastSyncAtRef.current = now;
+
+      const version = await fetchSyncVersion(
+        isStaffActive ? activeSchoolIdRef.current || envConfig.schoolId : envConfig.schoolId
+      );
+      if (cancelled) return;
+      const changed = syncVersionChanged(syncVersionRef.current, version);
+      if (version) syncVersionRef.current = version;
+      // First probe after mount only records the version (initial data
+      // was just loaded); later changes refetch. A null version (probe
+      // unavailable) falls back to a direct refetch on wake events.
+      if (!changed && version) return;
+      if (!version && !forceRefetch) return;
 
       if (isStaffActive) {
         void hydrateSnapshot();
@@ -906,36 +1020,44 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         void loadRemoteStudentPortalData(studentSession.loginId, studentSession.studentId).catch(
           () => {}
         );
+        void refreshPublicOverview();
+      } else if (isPublicActive) {
+        void refreshPublicOverview();
       }
     };
 
+    const onWake = () => void runSync(true);
     const onVisibilityChange = () => {
-      if (!document.hidden) runSilentSync(true);
+      if (!document.hidden) onWake();
     };
-    const onFocus = () => runSilentSync(true);
-
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', onFocus);
-    // Jittered polling so several admin sessions do not hit the snapshot
-    // endpoint in lockstep; hidden/offline tabs already skip in runSilentSync.
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
     let timer = 0;
     const schedule = () => {
-      timer = window.setTimeout(() => {
-        runSilentSync(false);
-        schedule();
-      }, SYNC_INTERVAL_MS + Math.floor(Math.random() * 15_000));
+      timer = window.setTimeout(
+        () => {
+          void runSync(false);
+          schedule();
+        },
+        intervalMs + Math.floor(Math.random() * 2_000)
+      );
     };
     schedule();
 
     return () => {
+      cancelled = true;
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
       window.clearTimeout(timer);
     };
   }, [
+    envConfig.schoolId,
     hydrateSnapshot,
     impersonatedStudentMode,
     loadRemoteStudentPortalData,
+    refreshPublicOverview,
     studentSession,
     user,
     view,
@@ -1180,6 +1302,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
 
     if (snap) {
       syncAdapterSchoolId(snap.schoolId);
+      lastAuthoritativeSettingsRef.current = snap.settings;
       setSettings(snap.settings);
       setContent(snap.content);
       setClasses(snap.classes);
@@ -1344,8 +1467,22 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   const handleSaveSettings = async (next: SchoolSettings) => {
+    const previous = settingsRef.current;
     setSettings(next);
-    await persistSchoolSettings(next);
+    try {
+      const authoritative = await persistSchoolSettings(next);
+      const saved: SchoolSettings = authoritative ? authoritative : next;
+      lastAuthoritativeSettingsRef.current = saved;
+      setSettings(saved);
+      syncVersionRef.current = null;
+    } catch (err) {
+      // No stale optimistic logo/settings: roll back, then refetch truth
+      // (covers the 409 settings-conflict case).
+      setSettings(previous);
+      invalidateSnapshotCache();
+      void hydrateSnapshot();
+      throw err;
+    }
     flashStatus('Saved settings & Student ID sequence');
   };
 
@@ -1355,7 +1492,10 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       websiteDraft: draft,
     };
     setSettings(next);
-    await persistSchoolSettings(next);
+    const authoritative = await persistSchoolSettings(next);
+    const saved: SchoolSettings = authoritative ? authoritative : next;
+    lastAuthoritativeSettingsRef.current = saved;
+    setSettings(saved);
     flashStatus('Saved website draft');
   };
 
@@ -1377,6 +1517,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         version?: number;
         websiteConfig?: WebsiteConfig;
         websiteHistory?: WebsiteSnapshotVersion[];
+        settingsRevision?: string;
         error?: string;
       } | null;
       if (!res.ok || !data?.ok || !data.websiteConfig) {
@@ -1387,7 +1528,19 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         websiteConfig: data.websiteConfig,
         websiteHistory: data.websiteHistory ?? prev.websiteHistory,
         websiteDraft: undefined,
+        settingsRevision: data.settingsRevision ?? prev.settingsRevision,
       }));
+      if (lastAuthoritativeSettingsRef.current) {
+        lastAuthoritativeSettingsRef.current = {
+          ...lastAuthoritativeSettingsRef.current,
+          websiteConfig: data.websiteConfig,
+          websiteHistory: data.websiteHistory ?? lastAuthoritativeSettingsRef.current.websiteHistory,
+          websiteDraft: undefined,
+          settingsRevision:
+            data.settingsRevision ?? lastAuthoritativeSettingsRef.current.settingsRevision,
+        };
+      }
+      syncVersionRef.current = null;
       flashStatus(`Published website v${data.version ?? data.websiteConfig.version}`);
       return;
     }
@@ -1441,6 +1594,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         restoredFromVersion?: number;
         websiteConfig?: WebsiteConfig;
         websiteHistory?: WebsiteSnapshotVersion[];
+        settingsRevision?: string;
         error?: string;
       } | null;
       if (!res.ok || !data?.ok || !data.websiteConfig) {
@@ -1451,7 +1605,19 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
         websiteConfig: data.websiteConfig,
         websiteHistory: data.websiteHistory ?? prev.websiteHistory,
         websiteDraft: undefined,
+        settingsRevision: data.settingsRevision ?? prev.settingsRevision,
       }));
+      if (lastAuthoritativeSettingsRef.current) {
+        lastAuthoritativeSettingsRef.current = {
+          ...lastAuthoritativeSettingsRef.current,
+          websiteConfig: data.websiteConfig,
+          websiteHistory: data.websiteHistory ?? lastAuthoritativeSettingsRef.current.websiteHistory,
+          websiteDraft: undefined,
+          settingsRevision:
+            data.settingsRevision ?? lastAuthoritativeSettingsRef.current.settingsRevision,
+        };
+      }
+      syncVersionRef.current = null;
       flashStatus(`Restored website from v${version} as v${data.version ?? data.websiteConfig.version}`);
       return;
     }
@@ -1739,6 +1905,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   const handleResetDemoData = async () => {
     const snap = await resetErpSnapshot();
     if (!snap) return;
+    lastAuthoritativeSettingsRef.current = snap.settings;
     setSettings(snap.settings);
     setContent(snap.content);
     setClasses(snap.classes);

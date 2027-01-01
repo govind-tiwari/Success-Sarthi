@@ -605,6 +605,33 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  /* Premium date fields: segments (DD/MM/YYYY) must stay on one line.
+     Callers pass conflicting padding utilities alongside fieldClass, and
+     stylesheet order (not class order) decides those, so the group padding
+     is pinned here, after the Tailwind utilities in the same layer.
+     Icon buttons are full 44px targets; grids must give the field room
+     (see PeopleClassesModule container-query tracks) instead of squeezing
+     the segments into a vertical stack. */
+  .premium-date-group {
+    flex-wrap: nowrap;
+    padding-inline: 0.5rem;
+    padding-block: 0;
+  }
+  .premium-date-segments {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+  .premium-date-segment {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .premium-date-icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    flex-shrink: 0;
+  }
   @media (max-width: 30rem) {
     .portal-action-row > :where(button, a) {
       flex: 1 1 calc(50% - 0.25rem);

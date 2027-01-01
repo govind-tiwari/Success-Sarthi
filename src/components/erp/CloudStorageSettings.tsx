@@ -16,6 +16,12 @@ import {
 } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
 import { parseOptionalNumber, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import {
+  MAX_INLINE_LOGO_BYTES,
+  acceptForFolder,
+  assetMetadataFromUrl,
+  inlineLogoDataUrlFits,
+} from '../../lib/storage/imageUpload';
 
 interface InfraStatus {
   schoolId: string;
@@ -350,7 +356,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                 {settings.schoolLogoUrl && (
                   <button
                     type="button"
-                    onClick={() => onUpdateSettings({ ...settings, schoolLogoUrl: undefined })}
+                    onClick={() => onUpdateSettings({ ...settings, schoolLogoUrl: '', schoolLogoKey: '', schoolLogoContentType: undefined, schoolLogoSize: undefined, schoolLogoWidth: undefined, schoolLogoHeight: undefined })}
                     className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -373,71 +379,77 @@ export const CloudStorageSettings: React.FC<Props> = ({
               schoolId={settings.schoolId}
               cropPreset="logo"
               allowCamera
+              accept={acceptForFolder('logo')}
               schoolLogoUrl={settings.schoolLogoUrl}
               schoolName={settings.schoolName}
               label="Upload or Capture School Logo"
-              hint="Square 1:1 crop recommended · PNG, JPG, WebP, GIF, BMP, HEIC, HEIF or SVG up to 5 MB"
+              hint="Square 1:1 crop recommended. Logo is stored in object storage; saving publishes it to web and app."
               value={
-                settings.schoolLogoUrl
-                  ? {
-                      key: 'school-logo',
-                      url: settings.schoolLogoUrl,
-                      name: `${settings.schoolName} Logo`,
-                      contentType: 'image/png',
-                      size: 0,
-                      mode: 'prototype-local',
-                    }
+                settings.schoolLogoUrl || settings.schoolLogoKey
+                  ? (() => {
+                      const meta = assetMetadataFromUrl(settings.schoolLogoUrl);
+                      return {
+                        key: settings.schoolLogoKey || meta.key,
+                        url: settings.schoolLogoUrl || '',
+                        name: meta.name,
+                        contentType: settings.schoolLogoContentType || meta.contentType,
+                        size: settings.schoolLogoSize ?? meta.size,
+                        width: settings.schoolLogoWidth,
+                        height: settings.schoolLogoHeight,
+                        mode: settings.schoolLogoKey || meta.key ? 'cloudflare-r2' : 'inline',
+                      };
+                    })()
                   : null
               }
               onUploaded={(asset) => {
                 const single = Array.isArray(asset) ? asset[0] : asset;
                 if (!single) return;
-                if (single.url.startsWith('blob:')) {
-                  void fetch(single.url)
-                    .then((res) => res.blob())
-                    .then((blob) => {
-                      const MAX_INLINE_LOGO_BYTES = 40 * 1024;
-                      if (blob.size > MAX_INLINE_LOGO_BYTES) {
-                        setSavedNotice({
-                          tone: 'err',
-                          text: `R2 public URL is not configured and this logo (${Math.ceil(blob.size / 1024)} KB) exceeds the 40 KB inline limit. Configure R2_PUBLIC_BASE_URL or upload a smaller cropped logo (<= 40 KB).`,
-                        });
-                        return;
-                      }
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === 'string') {
-                          onUpdateSettings({ ...settings, schoolLogoUrl: reader.result });
-                          setSavedNotice({
-                            tone: 'ok',
-                            text: 'Logo encoded inline (<= 40 KB). Click "Save Branding & Settings" to persist.',
-                          });
-                        }
-                      };
-                      reader.onerror = () => {
-                        setSavedNotice({
-                          tone: 'err',
-                          text: 'Could not read logo file. Configure R2_PUBLIC_BASE_URL or try a smaller PNG/WebP logo.',
-                        });
-                      };
-                      reader.readAsDataURL(blob);
-                    })
-                    .catch(() => {
-                      setSavedNotice({
-                        tone: 'err',
-                        text: 'Could not persist temporary logo preview. Configure R2_PUBLIC_BASE_URL or upload a logo <= 40 KB.',
-                      });
-                    });
+                // Never clear the existing logo on a failed/empty upload:
+                // storage failures now throw in the uploader, and an asset
+                // without a real key or URL is not a successful logo.
+                const hasRealKey = Boolean(single.key && single.key.includes('/logo/'));
+                const hasRealUrl = Boolean(single.url && !single.url.startsWith('blob:'));
+                if (!hasRealKey && !hasRealUrl) {
+                  setSavedNotice({
+                    tone: 'err',
+                    text: 'Logo was not stored (no storage key returned). Your current logo was kept. Check storage configuration and retry.',
+                  });
                   return;
                 }
-                onUpdateSettings({ ...settings, schoolLogoUrl: single.url });
+                if (
+                  single.url.startsWith('data:') &&
+                  !inlineLogoDataUrlFits(single.url)
+                ) {
+                  setSavedNotice({
+                    tone: 'err',
+                    text: `Inline logo exceeds the safe limit (about ${Math.floor(MAX_INLINE_LOGO_BYTES / 1024)} KB). Your current logo was kept.`,
+                  });
+                  return;
+                }
+                onUpdateSettings({
+                  ...settings,
+                  schoolLogoUrl: hasRealUrl ? single.url : '',
+                  schoolLogoKey: hasRealKey ? single.key : '',
+                  schoolLogoContentType: single.contentType,
+                  schoolLogoSize: single.size,
+                  schoolLogoWidth: single.width,
+                  schoolLogoHeight: single.height,
+                });
                 setSavedNotice({
                   tone: 'ok',
-                  text: 'Logo uploaded. Click "Save Branding & Settings" to persist.',
+                  text: 'Logo uploaded. Click "Save Branding & Settings" to publish it to web and app.',
                 });
               }}
               onRemove={() => {
-                onUpdateSettings({ ...settings, schoolLogoUrl: undefined });
+                onUpdateSettings({
+                  ...settings,
+                  schoolLogoUrl: '',
+                  schoolLogoKey: '',
+                  schoolLogoContentType: undefined,
+                  schoolLogoSize: undefined,
+                  schoolLogoWidth: undefined,
+                  schoolLogoHeight: undefined,
+                });
               }}
             />
           </div>

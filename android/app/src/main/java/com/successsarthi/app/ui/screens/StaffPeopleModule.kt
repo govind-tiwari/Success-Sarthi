@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -458,10 +459,17 @@ private fun StudentsSubSection(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Student Directory (${filteredStudents.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                Text(
+                    "Student Directory (${filteredStudents.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = SarthiColors.Navy,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 if (canWriteStudents) {
                     OutlinedButton(
                         onClick = {
@@ -477,23 +485,28 @@ private fun StudentsSubSection(
                     ) {
                         Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (formOpen) "Close" else "Add Student")
+                        Text(if (formOpen) "Close" else "Add Student", maxLines = 1, softWrap = false)
                     }
                 }
             }
             if (canWriteStudents) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = { csvLauncher.launch(arrayOf("text/csv", "text/plain", "text/comma-separated-values")) },
                         enabled = "student_csv_import" !in busyKeys,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text(if ("student_csv_import" in busyKeys) "Importing..." else "Import CSV")
+                        Text(
+                            if ("student_csv_import" in busyKeys) "Importing..." else "Import CSV",
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                     Text(
                         "Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)",
                         style = MaterialTheme.typography.bodySmall,
                         color = SarthiColors.InkMuted,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 csvFeedback?.let { (message, isError) ->
@@ -540,6 +553,7 @@ private fun StudentsSubSection(
                             UnifiedFileUploaderBar(
                                 label = "Passport Photo (3:4)",
                                 folder = "students",
+                                enabled = canWriteStudents,
                                 allowDocuments = false,
                                 allowCrop = true,
                                 defaultAspectRatio = 3f / 4f,
@@ -617,21 +631,25 @@ private fun StudentsSubSection(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "Guardian Phone Numbers (${normalizedPreviewPhones.size})",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = SarthiColors.Navy,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
                                 TextButton(
                                     onClick = { extraPhones = extraPhones + "" },
                                     enabled = extraPhones.size < 4,
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
                                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Add Phone")
+                                    Text("Add Phone", maxLines = 1, softWrap = false)
                                 }
                             }
                             OutlinedTextField(
@@ -707,7 +725,10 @@ private fun StudentsSubSection(
 
                         HorizontalDivider(color = SarthiColors.Border)
                         Text("Admission Type & Fee Profile", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             FilterChip(
                                 selected = admissionType != "old",
                                 onClick = {
@@ -733,22 +754,54 @@ private fun StudentsSubSection(
                                 ),
                             )
                         }
-                        SarthiDateField(
-                            value = joiningDate,
-                            onValueChange = { joiningDate = it },
-                            label = "Joining Date",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = pendingFromMonth,
-                            onValueChange = { pendingFromMonth = it.trim() },
-                            label = { Text("Pending From (YYYY-MM)") },
-                            placeholder = { Text("YYYY-MM") },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        // Web parity: two columns from 34rem (544dp) container
+                        // width, stacked full-width below it so neither the
+                        // date picker nor the month field is squeezed.
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            if (maxWidth >= 544.dp) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    SarthiDateField(
+                                        value = joiningDate,
+                                        onValueChange = { joiningDate = it },
+                                        label = "Joining Date",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedTextField(
+                                        value = pendingFromMonth,
+                                        onValueChange = { pendingFromMonth = it.trim() },
+                                        label = { Text("Pending From (YYYY-MM)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        placeholder = { Text("YYYY-MM") },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SarthiDateField(
+                                        value = joiningDate,
+                                        onValueChange = { joiningDate = it },
+                                        label = "Joining Date",
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = pendingFromMonth,
+                                        onValueChange = { pendingFromMonth = it.trim() },
+                                        label = { Text("Pending From (YYYY-MM)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        placeholder = { Text("YYYY-MM") },
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SarthiNumericField(
                                 value = monthlyFeeText,
@@ -1094,14 +1147,18 @@ private fun StudentsSubSection(
                                 }
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     Text(
                                         stu.name,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = SarthiColors.Ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier.weight(1f),
                                     )
                                     if (stu.enrollmentType.equals("coaching", ignoreCase = true)) {
                                         StatusPill("Coaching", SarthiColors.CoachingBg, SarthiColors.CoachingText)
@@ -2179,6 +2236,7 @@ private fun StaffSubSection(
                             UnifiedFileUploaderBar(
                                 label = "Passport Photo (3:4)",
                                 folder = "staff",
+                                enabled = canWriteStaff,
                                 allowDocuments = false,
                                 allowCrop = true,
                                 defaultAspectRatio = 3f / 4f,

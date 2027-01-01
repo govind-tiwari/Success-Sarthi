@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { DEFAULT_WEBSITE_CONFIG, INITIAL_SETTINGS } from '@/lib/seedData';
 import { getServerSupabaseForUat, recordAccountAudit, requireSuperAdmin } from '@/lib/server/auth';
-import { normalizeSchoolPhones } from '@/lib/server/publicMedia';
+import { normalizeSchoolPhones, resolveSchoolLogoUrl } from '@/lib/server/publicMedia';
 
 const SCHOOL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,60}[a-z0-9]$/;
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
       .in('collection', ['students', 'classes', 'staff']),
     supabase
       .from('erp_records')
-      .select('school_id, data')
+      .select('school_id, data, updated_at')
       .eq('collection', 'settings')
       .eq('id', 'branding'),
   ]);
@@ -52,8 +52,11 @@ export async function GET(request: Request) {
   }
 
   const brandingBySchool = new Map<string, Record<string, unknown>>();
+  const brandingRevisionBySchool = new Map<string, string>();
   for (const b of brandingRes.data ?? []) {
     brandingBySchool.set(String(b.school_id), (b.data as Record<string, unknown>) ?? {});
+    const rev = (b as { updated_at?: string }).updated_at;
+    if (rev) brandingRevisionBySchool.set(String(b.school_id), rev);
   }
 
   const settingsBySchool = new Map<string, Record<string, unknown>>();
@@ -67,9 +70,10 @@ export async function GET(request: Request) {
     ...erpCounts.keys(),
   ]);
 
-  const schools = Array.from(allSchoolIds)
-    .sort()
-    .map((schoolId) => {
+  const schools = await Promise.all(
+    Array.from(allSchoolIds)
+      .sort()
+      .map(async (schoolId) => {
       const s = settingsBySchool.get(schoolId);
       const b = brandingBySchool.get(schoolId);
       const u = userCounts.get(schoolId) ?? { total: 0, active: 0, owners: 0 };
@@ -94,8 +98,15 @@ export async function GET(request: Request) {
         staffCount: e.staff,
         hasSettingsRow: Boolean(s),
         updatedAt: s?.updated_at ? String(s.updated_at) : null,
+        ...(await resolveSchoolLogoUrl({
+          schoolLogoUrl: typeof b?.schoolLogoUrl === 'string' ? b.schoolLogoUrl : '',
+          schoolLogoKey: typeof b?.schoolLogoKey === 'string' ? b.schoolLogoKey : '',
+          settingsRevision: brandingRevisionBySchool.get(schoolId) ?? '',
+        })),
+        settingsRevision: brandingRevisionBySchool.get(schoolId) ?? '',
       };
-    });
+      })
+  );
 
   return NextResponse.json({
     schools,

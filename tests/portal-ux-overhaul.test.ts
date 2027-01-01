@@ -94,7 +94,7 @@ test('image upload requirements and recovery are shown before failure', () => {
   assert.match(crop, /94dvh/);
   assert.match(android, /up to 5 MB each/);
   assert.match(android, /Could not open the photo picker/);
-  assert.match(android, /Preview could not be generated for this ratio/);
+  assert.match(android, /Preview could not be generated/);
   assert.match(android, /Use Original Image/);
   assert.match(android, /forceNoCrop = true/);
 });

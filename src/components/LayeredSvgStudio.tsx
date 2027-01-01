@@ -157,11 +157,9 @@ export const LayeredSvgStudio: React.FC<{ schoolId: string }> = ({ schoolId }) =
     try {
       const file = new File([sanitizedSvg], `sarthi-layer-${Date.now()}.svg`, { type: 'image/svg+xml' });
       const result = await uploadAssetToR2(file, 'svg-studio', schoolId);
-      setStatusMessage(
-        result.mode === 'cloudflare-r2'
-          ? `Uploaded SVG to Cloud Storage: ${result.key}`
-          : `Prepared storage key (${result.key}). Add cloud storage credentials on the Cloud Backend to persist remotely.`
-      );
+      // uploadAssetToR2 throws when storage is unavailable, so reaching
+      // here means the object was really stored (R2 or S3).
+      setStatusMessage(`Uploaded SVG to Cloud Storage: ${result.key}`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Upload failed.');
     }

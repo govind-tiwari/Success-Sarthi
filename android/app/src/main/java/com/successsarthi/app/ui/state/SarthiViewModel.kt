@@ -312,6 +312,30 @@ class SarthiViewModel(
     private var lastSilentRefreshAtMs: Long = 0L
     private val tokenRefreshMutex = Mutex()
 
+    // Realtime propagation: foreground polling is version-checked on the
+    // server (ETag/304 for the ERP snapshot), so an unchanged poll is
+    // cheap and any other user's save appears within one poll interval
+    // plus request time. Resume/push refresh immediately (short throttle),
+    // and own saves trigger an immediate authoritative refetch (see
+    // scheduleAuthoritativeRefetch), so local optimistic merges are only
+    // ever a bridge to the server copy, never the final state.
+    private var staffRefreshJob: Job? = null
+    private var staffRefreshPending: Boolean = false
+    private var studentRefreshJob: Job? = null
+    private var studentRefreshPending: Boolean = false
+    private var authoritativeRefetchJob: Job? = null
+    private var pollCycle: Long = 0L
+    private var lastAdminBillingStatusFilter: String = "pending_verification"
+    private var adminBillingLoaded: Boolean = false
+    private var studentFeeOverviewLoaded: Boolean = false
+
+    companion object {
+        /** Foreground staff/student sync interval. */
+        const val REALTIME_POLL_INTERVAL_MS: Long = 12_000L
+        /** Public home refreshes every Nth poll (~36s). */
+        const val PUBLIC_POLL_EVERY_CYCLES: Long = 3L
+    }
+
     // Pending CSV import records with already-allocated IDs, kept so a
     // retry of the same file reuses the same record/Login IDs instead of
     // allocating new ones or duplicating students.
@@ -334,7 +358,84 @@ class SarthiViewModel(
         viewModelScope.launch {
             NotificationEventBus.incomingEvents.collect {
                 refreshNotifications(reset = true)
-                refreshActiveSessionSilently(minIntervalMs = 5_000L)
+                refreshActiveSessionSilently(minIntervalMs = 2_000L)
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                delay(REALTIME_POLL_INTERVAL_MS)
+                pollActiveData()
+            }
+        }
+    }
+
+    /**
+     * One foreground sync tick. Skipped while offline, while a refresh is
+     * already running, or while any mutation is in flight (the mutation's
+     * own authoritative refetch runs when it finishes), so a poll can
+     * never overwrite an in-progress save with a pre-save snapshot.
+     */
+    private fun pollActiveData() {
+        val state = _uiState.value
+        if (state.isOffline || state.isRefreshing || state.busyKeys.isNotEmpty()) return
+        pollCycle += 1
+        when {
+            state.staffSession != null && Permissions.isApproved(state.staffSession.approvalStatus) -> {
+                lastSilentRefreshAtMs = System.currentTimeMillis()
+                refreshStaffWorkspace(silent = true)
+                if (adminBillingLoaded) {
+                    loadAdminBillingData(lastAdminBillingStatusFilter, silent = true)
+                }
+                if (!state.notificationsLoading) {
+                    refreshNotifications(reset = true)
+                }
+            }
+            state.studentSession != null && !state.studentSession.mustChangePassword -> {
+                lastSilentRefreshAtMs = System.currentTimeMillis()
+                refreshStudentPortal(silent = true)
+                if (studentFeeOverviewLoaded) {
+                    loadStudentFeeOverview(silent = true)
+                }
+                if (!state.notificationsLoading) {
+                    refreshNotifications(reset = true)
+                }
+            }
+            state.route == AppRoute.PUBLIC_HOME && pollCycle % PUBLIC_POLL_EVERY_CYCLES == 0L -> {
+                loadPublicHome(silent = true)
+            }
+        }
+    }
+
+    /**
+     * Immediate authoritative refetch after an own save/delete/conflict.
+     * Debounced briefly to coalesce multi-step saves (bill + side effects,
+     * gallery batch) into one snapshot load, and forced: if a refresh is
+     * already in flight from before the save, another one is queued after
+     * it instead of trusting its possibly pre-save result.
+     */
+    fun scheduleAuthoritativeRefetch() {
+        authoritativeRefetchJob?.cancel()
+        authoritativeRefetchJob = viewModelScope.launch {
+            delay(250L)
+            val state = _uiState.value
+            if (state.isOffline) return@launch
+            when {
+                state.staffSession != null &&
+                    Permissions.isApproved(state.staffSession.approvalStatus) -> {
+                    lastSilentRefreshAtMs = System.currentTimeMillis()
+                    refreshStaffWorkspace(silent = true, force = true)
+                    if (adminBillingLoaded) {
+                        loadAdminBillingData(lastAdminBillingStatusFilter, silent = true)
+                    }
+                }
+                state.studentSession != null && !state.studentSession.mustChangePassword -> {
+                    lastSilentRefreshAtMs = System.currentTimeMillis()
+                    refreshStudentPortal(silent = true, force = true)
+                    if (studentFeeOverviewLoaded) {
+                        loadStudentFeeOverview(silent = true)
+                    }
+                }
+                state.route == AppRoute.PUBLIC_HOME -> loadPublicHome(silent = true)
             }
         }
     }
@@ -343,9 +444,9 @@ class SarthiViewModel(
      * Silently refreshes the active portal session on resume or push event,
      * throttled to avoid redundant network bursts.
      */
-    fun refreshActiveSessionSilently(minIntervalMs: Long = 20_000L) {
+    fun refreshActiveSessionSilently(minIntervalMs: Long = 2_000L) {
         val state = _uiState.value
-        if (state.isOffline || state.isRefreshing) return
+        if (state.isOffline || state.isRefreshing || state.busyKeys.isNotEmpty()) return
         val now = System.currentTimeMillis()
         if (now - lastSilentRefreshAtMs < minIntervalMs) return
 
@@ -354,11 +455,21 @@ class SarthiViewModel(
         when {
             staff != null && Permissions.isApproved(staff.approvalStatus) -> {
                 lastSilentRefreshAtMs = now
-                refreshStaffWorkspace()
+                refreshStaffWorkspace(silent = true)
+                if (adminBillingLoaded) {
+                    loadAdminBillingData(lastAdminBillingStatusFilter, silent = true)
+                }
             }
             student != null && !student.mustChangePassword -> {
                 lastSilentRefreshAtMs = now
-                refreshStudentPortal()
+                refreshStudentPortal(silent = true)
+                if (studentFeeOverviewLoaded) {
+                    loadStudentFeeOverview(silent = true)
+                }
+            }
+            state.route == AppRoute.PUBLIC_HOME -> {
+                lastSilentRefreshAtMs = now
+                loadPublicHome(silent = true)
             }
         }
     }
@@ -415,6 +526,9 @@ class SarthiViewModel(
             _uiState.update { it.copy(isOffline = false, offlineBannerVisible = false) }
             if (prev == true) {
                 viewModelScope.launch { autoSyncPendingNfcQueue() }
+                // Back online: sync now instead of waiting for the poll.
+                lastSilentRefreshAtMs = 0L
+                refreshActiveSessionSilently(minIntervalMs = 0L)
             }
         }
     }
@@ -557,9 +671,11 @@ class SarthiViewModel(
         _uiState.update { it.copy(voluntaryPasswordChangeOpen = false) }
     }
 
-    fun loadPublicHome() {
+    fun loadPublicHome(silent: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            if (!silent) {
+                _uiState.update { it.copy(isLoading = true) }
+            }
             try {
                 val overview = repo.loadPublicOverview()
                 _uiState.update {
@@ -574,16 +690,23 @@ class SarthiViewModel(
                         isLoading = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
-                try {
-                    val items = repo.loadPublicContent()
-                    _uiState.update { it.copy(publicContent = items, isLoading = false) }
-                } catch (_: Exception) {
-                    // Public campus cards still render bundled photography if offline
-                    _uiState.update { it.copy(isLoading = false) }
+                if (!silent) {
+                    try {
+                        val items = repo.loadPublicContent()
+                        _uiState.update { it.copy(publicContent = items, isLoading = false) }
+                    } catch (_: Exception) {
+                        // Public campus cards still render bundled photography if offline
+                        _uiState.update { it.copy(isLoading = false) }
+                    }
                 }
+                // Silent poll failure keeps the last good public data.
             }
-            checkServerHealth()
+            if (!silent) {
+                checkServerHealth()
+            }
         }
     }
 
@@ -786,12 +909,29 @@ class SarthiViewModel(
         }
     }
 
-    fun refreshStudentPortal(tokenOverride: String? = null, navigateToPortal: Boolean = false) {
+    fun refreshStudentPortal(
+        tokenOverride: String? = null,
+        navigateToPortal: Boolean = false,
+        silent: Boolean = false,
+        force: Boolean = false,
+    ) {
         val token = tokenOverride ?: _uiState.value.studentSession?.token ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+        if (studentRefreshJob?.isActive == true) {
+            // A refresh started before an own save may return pre-save
+            // data; queue one more instead of trusting it.
+            if (force) studentRefreshPending = true
+            return
+        }
+        studentRefreshJob = viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            }
             try {
                 val data = repo.loadStudentPortal(token)
+                // Ignore a late result for a signed-out / switched session.
+                if (_uiState.value.studentSession?.token != token && tokenOverride == null) {
+                    return@launch
+                }
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
@@ -803,14 +943,28 @@ class SarthiViewModel(
                         },
                     )
                 }
-                refreshNotifications(reset = true)
-                registerDeviceFcmToken()
+                if (!silent) {
+                    refreshNotifications(reset = true)
+                    registerDeviceFcmToken()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isRefreshing = false,
-                        errorMessage = e.message ?: "Could not load student portal.",
-                    )
+                if (!silent) {
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            errorMessage = e.message ?: "Could not load student portal.",
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                }
+            } finally {
+                studentRefreshJob = null
+                if (studentRefreshPending) {
+                    studentRefreshPending = false
+                    refreshStudentPortal(silent = true)
                 }
             }
         }
@@ -872,10 +1026,20 @@ class SarthiViewModel(
         }
     }
 
-    fun refreshStaffWorkspace(tokenOverride: String? = null) {
+    fun refreshStaffWorkspace(
+        tokenOverride: String? = null,
+        silent: Boolean = false,
+        force: Boolean = false,
+    ) {
         val currentSession = _uiState.value.staffSession ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+        if (staffRefreshJob?.isActive == true) {
+            if (force) staffRefreshPending = true
+            return
+        }
+        staffRefreshJob = viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            }
             try {
                 val token = tokenOverride ?: maybeRefreshStaffToken(currentSession).idToken
                 val prefetchAdmin = Permissions.canReadAdminConsole(currentSession.role, currentSession.approvalStatus)
@@ -896,6 +1060,10 @@ class SarthiViewModel(
                     }
                     snapshotDeferred.await() to adminDeferred?.await()
                 }
+                // Ignore a late result after sign-out / account switch.
+                if (_uiState.value.staffSession?.userId != currentSession.userId) {
+                    return@launch
+                }
                 val updatedSession = currentSession.copy(
                     idToken = token,
                     role = snapshot.role.ifBlank { currentSession.role },
@@ -906,13 +1074,15 @@ class SarthiViewModel(
                 val canReadAdmin = Permissions.canReadAdminConsole(updatedSession.role, updatedSession.approvalStatus)
                 val adminData = when {
                     !canReadAdmin -> null
-                    prefetchAdmin -> prefetchedAdminData
+                    // A failed admin-console poll keeps the last good data
+                    // instead of blanking the Users module every cycle.
+                    prefetchAdmin -> prefetchedAdminData ?: _uiState.value.adminConsole
                     else -> try {
                         repo.loadAdminConsole(token)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        null
+                        _uiState.value.adminConsole
                     }
                 }
 
@@ -922,25 +1092,47 @@ class SarthiViewModel(
                         staffSession = updatedSession,
                         erpSnapshot = snapshot,
                         adminConsole = adminData,
-                        availableReaders = it.availableReaders.ifEmpty { snapshot.readers },
+                        // Authoritative readers from the snapshot; the old
+                        // ifEmpty kept deleted/unapproved readers forever.
+                        availableReaders = if (snapshot.readers.isNotEmpty()) {
+                            snapshot.readers
+                        } else {
+                            it.availableReaders
+                        },
                         selectedReaderId = it.selectedReaderId.takeIf { id ->
                             snapshot.readers.any { r -> r.id == id && r.approved }
                         } ?: snapshot.readers.firstOrNull { r -> r.approved }?.id ?: it.selectedReaderId,
+                        // Keep public branding in sync with settings saves
+                        // made by any admin, not just this device.
+                        publicSettings = snapshot.settings,
                     )
                 }
-                if (Permissions.canAccessModule(updatedSession.role, updatedSession.approvalStatus, PortalModuleKey.ATTENDANCE)) {
-                    loadNfcReaderConfig()
+                if (!silent) {
+                    if (Permissions.canAccessModule(updatedSession.role, updatedSession.approvalStatus, PortalModuleKey.ATTENDANCE)) {
+                        loadNfcReaderConfig()
+                    }
+                    refreshNotifications(reset = true)
+                    registerDeviceFcmToken()
                 }
-                refreshNotifications(reset = true)
-                registerDeviceFcmToken()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isRefreshing = false,
-                        errorMessage = e.message ?: "Failed to load ERP data.",
-                    )
+                if (!silent) {
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            errorMessage = e.message ?: "Failed to load ERP data.",
+                        )
+                    }
+                } else {
+                    // Poll failure: keep last good snapshot, no error spam.
+                    _uiState.update { it.copy(isRefreshing = false) }
+                }
+            } finally {
+                staffRefreshJob = null
+                if (staffRefreshPending) {
+                    staffRefreshPending = false
+                    refreshStaffWorkspace(silent = true)
                 }
             }
         }
@@ -959,6 +1151,9 @@ class SarthiViewModel(
                 repo.studentLogout(studentToken)
             }
             VirtualCardStateHolder.clearOnSignOut()
+            repo.invalidateSnapshotCache()
+            adminBillingLoaded = false
+            studentFeeOverviewLoaded = false
             sessionStore.clearStudentSession()
             sessionStore.clearStaffSession()
             _uiState.update {
@@ -1054,7 +1249,19 @@ class SarthiViewModel(
                         pendingOfflineTapsCount = pendingCount,
                         erpSnapshot = state.erpSnapshot?.copy(
                             readers = cfg.readers,
-                            attendance = if (cfg.recentEvents.isNotEmpty()) cfg.recentEvents else state.erpSnapshot.attendance,
+                            // Merge recent events into the snapshot instead
+                            // of replacing its full attendance history with
+                            // the reader-config subset.
+                            attendance = if (cfg.recentEvents.isEmpty()) {
+                                state.erpSnapshot.attendance
+                            } else {
+                                val recentById = cfg.recentEvents.associateBy { it.id }
+                                val merged = state.erpSnapshot.attendance.map {
+                                    recentById[it.id] ?: it
+                                }
+                                val knownIds = merged.map { it.id }.toSet()
+                                merged + cfg.recentEvents.filterNot { it.id in knownIds }
+                            },
                         ),
                     )
                 }
@@ -1112,8 +1319,18 @@ class SarthiViewModel(
     }
 
     private fun setBusy(key: String, busy: Boolean) {
+        var becameIdle = false
         _uiState.update { current ->
-            current.copy(busyKeys = if (busy) current.busyKeys + key else current.busyKeys - key)
+            val next = if (busy) current.busyKeys + key else current.busyKeys - key
+            becameIdle = !busy && current.busyKeys.isNotEmpty() && next.isEmpty()
+            current.copy(busyKeys = next)
+        }
+        // Every busy key in this ViewModel is a mutation. When the last
+        // one finishes (success, failure or 409 conflict), replace local
+        // optimistic merges with the authoritative server snapshot right
+        // away instead of waiting for the next poll.
+        if (becameIdle) {
+            scheduleAuthoritativeRefetch()
         }
     }
 
@@ -1253,6 +1470,9 @@ class SarthiViewModel(
             }
             if (!silent || syncedCount > 0) {
                 loadNfcReaderConfig()
+            }
+            if (syncedCount > 0) {
+                scheduleAuthoritativeRefetch()
             }
         } catch (e: Exception) {
             _uiState.update {
@@ -2106,7 +2326,8 @@ class SarthiViewModel(
     /**
      * Shared ERP collection delete helper with optimistic UI removal and rollback on failure.
      * Immediately removes the item locally for snappy UX, verifies deletion on the server,
-     * shows success confirmation ONLY after server confirms, and restores the snapshot on error.
+     * shows success confirmation ONLY after server confirms, and re-inserts
+     * only the deleted record into the current snapshot on error.
      */
     fun deleteCollectionRecord(
         collection: String,
@@ -2165,11 +2386,67 @@ class SarthiViewModel(
             } catch (e: Exception) {
                 val msg = e.message ?: "Failed to delete $label."
                 _uiState.update { current ->
-                    if (current.staffSession?.userId != session.userId) current
-                    else current.copy(
-                        erpSnapshot = previousSnapshot ?: current.erpSnapshot,
-                        errorMessage = msg,
-                    )
+                    if (current.staffSession?.userId != session.userId) {
+                        current
+                    } else {
+                        // Re-insert only the deleted record into the
+                        // *current* snapshot. Restoring the whole previous
+                        // snapshot would erase other users' changes that
+                        // arrived (poll/push) while the delete was in flight.
+                        val cur = current.erpSnapshot
+                        val prev = previousSnapshot
+                        val restored = if (cur == null || prev == null) {
+                            cur ?: prev
+                        } else {
+                            when (collection) {
+                                "students" -> cur.copy(
+                                    students = if (cur.students.any { it.id == id }) cur.students
+                                    else cur.students + prev.students.filter { it.id == id },
+                                )
+                                "admissions" -> cur.copy(
+                                    admissions = if (cur.admissions.any { it.id == id }) cur.admissions
+                                    else cur.admissions + prev.admissions.filter { it.id == id },
+                                )
+                                "classes" -> cur.copy(
+                                    classes = if (cur.classes.any { it.id == id }) cur.classes
+                                    else cur.classes + prev.classes.filter { it.id == id },
+                                )
+                                "staff" -> cur.copy(
+                                    staff = if (cur.staff.any { it.id == id }) cur.staff
+                                    else cur.staff + prev.staff.filter { it.id == id },
+                                )
+                                "inventory" -> cur.copy(
+                                    inventory = if (cur.inventory.any { it.id == id || it.sku == id }) cur.inventory
+                                    else cur.inventory + prev.inventory.filter { it.id == id || it.sku == id },
+                                )
+                                "holidays" -> cur.copy(
+                                    holidays = if (cur.holidays.any { it.id == id }) cur.holidays
+                                    else cur.holidays + prev.holidays.filter { it.id == id },
+                                )
+                                "bills" -> cur.copy(
+                                    bills = if (cur.bills.any { it.id == id }) cur.bills
+                                    else cur.bills + prev.bills.filter { it.id == id },
+                                )
+                                "notices" -> cur.copy(
+                                    notices = if (cur.notices.any { it.id == id }) cur.notices
+                                    else cur.notices + prev.notices.filter { it.id == id },
+                                )
+                                "academics" -> cur.copy(
+                                    academics = if (cur.academics.any { it.id == id }) cur.academics
+                                    else cur.academics + prev.academics.filter { it.id == id },
+                                )
+                                "content" -> cur.copy(
+                                    content = if (cur.content.any { it.id == id }) cur.content
+                                    else cur.content + prev.content.filter { it.id == id },
+                                )
+                                else -> cur
+                            }
+                        }
+                        current.copy(
+                            erpSnapshot = restored,
+                            errorMessage = msg,
+                        )
+                    }
                 }
                 onComplete?.invoke(false, msg)
             } finally {
@@ -3308,10 +3585,14 @@ class SarthiViewModel(
         }
     }
 
-    fun loadStudentFeeOverview() {
+    fun loadStudentFeeOverview(silent: Boolean = false) {
         val token = _uiState.value.studentSession?.token ?: return
+        if (silent && _uiState.value.studentFeeLoading) return
+        studentFeeOverviewLoaded = true
         viewModelScope.launch {
-            _uiState.update { it.copy(studentFeeLoading = true, studentFeeError = null) }
+            if (!silent) {
+                _uiState.update { it.copy(studentFeeLoading = true, studentFeeError = null) }
+            }
             try {
                 val overview = repo.loadStudentFeeOverview(token)
                 _uiState.update {
@@ -3321,11 +3602,17 @@ class SarthiViewModel(
                         studentFeeError = null,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         studentFeeLoading = false,
-                        studentFeeError = e.message ?: "Unable to load fee details.",
+                        studentFeeError = if (silent) {
+                            it.studentFeeError
+                        } else {
+                            e.message ?: "Unable to load fee details."
+                        },
                     )
                 }
             }
@@ -3435,10 +3722,18 @@ class SarthiViewModel(
         _uiState.update { it.copy(activeFeeReceipt = null) }
     }
 
-    fun loadAdminBillingData(statusFilter: String = "pending_verification") {
+    fun loadAdminBillingData(
+        statusFilter: String = "pending_verification",
+        silent: Boolean = false,
+    ) {
         val session = _uiState.value.staffSession ?: return
+        if (silent && _uiState.value.adminFeeLoading) return
+        lastAdminBillingStatusFilter = statusFilter
+        adminBillingLoaded = true
         viewModelScope.launch {
-            _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
+            if (!silent) {
+                _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
+            }
             try {
                 val token = maybeRefreshStaffToken(session).idToken
                 val settingsResult = runCatching { repo.loadBillingSettings(token) }
@@ -3452,15 +3747,23 @@ class SarthiViewModel(
                         adminFeeOffers = offersResult.getOrNull() ?: prev.adminFeeOffers,
                         adminFeeSubmissions = submissionsResult.getOrNull() ?: prev.adminFeeSubmissions,
                         adminFeeLoading = false,
-                        // Never hide a sync failure behind stale cached data.
-                        adminFeeError = firstError?.message,
+                        // Never hide a sync failure behind stale cached data
+                        // on an explicit load; silent polls keep the last
+                        // error instead of spamming a new one each cycle.
+                        adminFeeError = if (silent) prev.adminFeeError else firstError?.message,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         adminFeeLoading = false,
-                        adminFeeError = e.message ?: "Unable to load billing data.",
+                        adminFeeError = if (silent) {
+                            it.adminFeeError
+                        } else {
+                            e.message ?: "Unable to load billing data."
+                        },
                     )
                 }
             }
@@ -3469,6 +3772,8 @@ class SarthiViewModel(
 
     fun loadAdminFeeSubmissions(statusFilter: String = "all") {
         val session = _uiState.value.staffSession ?: return
+        lastAdminBillingStatusFilter = statusFilter
+        adminBillingLoaded = true
         viewModelScope.launch {
             _uiState.update { it.copy(adminFeeLoading = true, adminFeeError = null) }
             try {

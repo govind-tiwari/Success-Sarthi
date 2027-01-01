@@ -61,8 +61,29 @@ export async function loadVisiblePublicContent(): Promise<PublicContentItem[]> {
   }
 }
 
-export async function persistSchoolSettings(settings: SchoolSettings): Promise<void> {
+export async function persistSchoolSettings(
+  settings: SchoolSettings
+): Promise<SchoolSettings | void> {
   return getBackendAdapter().persistSchoolSettings(settings);
+}
+
+export function invalidateSnapshotCache(): void {
+  getBackendAdapter().invalidateSnapshotCache?.();
+}
+
+/** Cheap version probe for short polling; null when unavailable. */
+export async function fetchSyncVersion(schoolId: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `/api/uat/erp?collection=version&schoolId=${encodeURIComponent(schoolId)}`,
+      { cache: 'no-store', credentials: 'include' }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { version?: string } | null;
+    return data?.version ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function upsertErpRecord<T extends { id: string }>(

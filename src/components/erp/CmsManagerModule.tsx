@@ -1,7 +1,7 @@
 'use client';
 import { newRecordId } from '../../lib/erpHelpers';
 
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -28,6 +28,7 @@ import { ModalDialog } from '../ui/ModalDialog';
 import { AdminPageHeader } from '../ui/AdminPrimitives';
 import { SlidingTabPill } from '../ui/motion';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
+import { assetMetadataFromUrl } from '../../lib/storage/imageUpload';
 import { isOwnerRole, normalizeRole } from '../../lib/auth/permissions';
 import { DEFAULT_WEBSITE_CONFIG } from '../../lib/seedData';
 import { deleteAssetFromR2 } from '../../lib/storage/r2';
@@ -44,6 +45,12 @@ import type {
 } from '../../types/erp';
 import { PremiumNumberInput } from '@/components/ui/FormControls';
 import { formatPublishedAt } from '../../lib/dateFormatting';
+import {
+  mergeAuthoritativeRecord,
+  reconcileEditingDraft,
+  recordsEqualIgnoringKeys,
+  snapshotJsonEqual,
+} from '../../lib/snapshotMerge';
 
 interface Props {
   items: PublicContentItem[];
@@ -119,10 +126,21 @@ export const CmsManagerModule: React.FC<Props> = ({
   const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
   const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
 
-  // Website Builder state
-  const [draftConfig, setDraftConfig] = useState<WebsiteConfig>(() =>
-    mergeWithDefaultSections(settings?.websiteDraft ?? settings?.websiteConfig)
-  );
+  // Website Builder state. The snapshot poll replaces settings with fresh
+  // objects every cycle, so draft sync must compare values, not identity:
+  // an unchanged authoritative config must never overwrite unsaved edits.
+  const initialDraftRef = useRef<WebsiteConfig | null>(null);
+  if (!initialDraftRef.current) {
+    initialDraftRef.current = mergeWithDefaultSections(
+      settings?.websiteDraft ?? settings?.websiteConfig
+    );
+  }
+  const [draftConfig, setDraftConfig] = useState<WebsiteConfig>(initialDraftRef.current);
+  const draftConfigRef = useRef(draftConfig);
+  draftConfigRef.current = draftConfig;
+  const lastAuthoritativeDraftRef = useRef<WebsiteConfig>(initialDraftRef.current);
+  const ownBuilderSyncRef = useRef(false);
+  const [builderStaleNotice, setBuilderStaleNotice] = useState<string | null>(null);
   const [expandedSectionId, setExpandedSectionId] = useState<string | null>('hero');
   const [draggedSectionId, setDraggedSectionId] = useState<string | null>(null);
   const [publishNote, setPublishNote] = useState('');
@@ -130,9 +148,44 @@ export const CmsManagerModule: React.FC<Props> = ({
   const [builderMsg, setBuilderMsg] = useState<{ tone: 'ok' | 'err'; text: string; seq?: number } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
 
-  // Sync draft when settings change remotely (publish/rollback/hydration)
+  // Reconcile the builder draft with authoritative settings changes
+  // (hydration, another session's draft/publish, own save echo, rollback).
+  // Clean drafts adopt the incoming config; dirty drafts keep the fields
+  // the user edited (top-level three-way merge) and surface a notice
+  // instead of silently losing typing on the next poll.
   useEffect(() => {
-    setDraftConfig(mergeWithDefaultSections(settings?.websiteDraft ?? settings?.websiteConfig));
+    const incoming = mergeWithDefaultSections(
+      settings?.websiteDraft ?? settings?.websiteConfig
+    );
+    const lastAuthoritative = lastAuthoritativeDraftRef.current;
+    if (snapshotJsonEqual(incoming, lastAuthoritative)) return;
+    const draft = draftConfigRef.current;
+    const adopt =
+      ownBuilderSyncRef.current ||
+      snapshotJsonEqual(draft, lastAuthoritative) ||
+      // Echo of this user's own save/publish: only version/timestamps moved.
+      recordsEqualIgnoringKeys(
+        draft as unknown as Record<string, unknown>,
+        incoming as unknown as Record<string, unknown>,
+        ['version', 'updatedAt', 'updatedBy']
+      );
+    ownBuilderSyncRef.current = false;
+    lastAuthoritativeDraftRef.current = incoming;
+    if (adopt) {
+      setDraftConfig(incoming);
+      setBuilderStaleNotice(null);
+      return;
+    }
+    setDraftConfig(
+      mergeAuthoritativeRecord(
+        lastAuthoritative as unknown as Record<string, unknown>,
+        draft as unknown as Record<string, unknown>,
+        incoming as unknown as Record<string, unknown>
+      ) as unknown as WebsiteConfig
+    );
+    setBuilderStaleNotice(
+      'The website configuration was updated in another session. Your unsaved builder edits are kept here; saving or publishing will overwrite that update.'
+    );
   }, [settings?.websiteConfig, settings?.websiteDraft]);
 
   // CMS Content Items state
@@ -150,6 +203,121 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   const [editing, setEditing] = useState<PublicContentItem | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingStaleNotice, setEditingStaleNotice] = useState<string | null>(null);
+  const [editingInvStaleNotice, setEditingInvStaleNotice] = useState<string | null>(null);
+  const [inventoryNotice, setInventoryNotice] = useState<string | null>(null);
+  const editingBaseRef = useRef<{
+    id: string;
+    baseAuthoritativeJson: string;
+    baseDraftJson: string;
+    warnedJson?: string;
+  } | null>(null);
+  const editingInvBaseRef = useRef<{
+    id: string;
+    baseAuthoritativeJson: string;
+    baseDraftJson: string;
+    warnedJson?: string;
+  } | null>(null);
+
+  const openEditing = (item: PublicContentItem) => {
+    editingBaseRef.current = {
+      id: item.id,
+      baseAuthoritativeJson: JSON.stringify(item),
+      baseDraftJson: JSON.stringify(item),
+    };
+    setEditingStaleNotice(null);
+    setEditing({ ...item });
+  };
+  const closeEditing = () => {
+    editingBaseRef.current = null;
+    setEditingStaleNotice(null);
+    setEditing(null);
+  };
+  const openEditingInv = (item: InventoryItem) => {
+    editingInvBaseRef.current = {
+      id: item.id,
+      baseAuthoritativeJson: JSON.stringify(item),
+      baseDraftJson: JSON.stringify(item),
+    };
+    setEditingInvStaleNotice(null);
+    setEditingInv({ ...item });
+  };
+  const closeEditingInv = () => {
+    editingInvBaseRef.current = null;
+    setEditingInvStaleNotice(null);
+    setEditingInv(null);
+  };
+
+  // Snapshot polls must not leave an edit dialog pointing at a record
+  // another session deleted (saving would resurrect it) or silently
+  // overwrite a dirty draft with a newer authoritative copy.
+  useEffect(() => {
+    const base = editingBaseRef.current;
+    if (!editing || !base || base.id !== editing.id) return;
+    const authoritative = items.find((i) => i.id === editing.id) ?? null;
+    const action = reconcileEditingDraft({
+      authoritative,
+      draft: editing,
+      baseAuthoritativeJson: base.baseAuthoritativeJson,
+      baseDraftJson: base.baseDraftJson,
+    });
+    if (action === 'close-deleted') {
+      closeEditing();
+      setMsg({
+        tone: 'err',
+        text: 'This entry was removed in another session, so the edit dialog was closed.',
+      });
+    } else if (action === 'refresh' && authoritative) {
+      openEditing(authoritative);
+    } else if (action === 'keep-dirty-changed' && authoritative) {
+      if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setEditingStaleNotice(
+          'This entry was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.'
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, editing]);
+
+  useEffect(() => {
+    const base = editingInvBaseRef.current;
+    if (!editingInv || !base || base.id !== editingInv.id) return;
+    const authoritative = inventory.find((i) => i.id === editingInv.id) ?? null;
+    const action = reconcileEditingDraft({
+      authoritative,
+      draft: editingInv,
+      baseAuthoritativeJson: base.baseAuthoritativeJson,
+      baseDraftJson: base.baseDraftJson,
+    });
+    if (action === 'close-deleted') {
+      closeEditingInv();
+      setInventoryNotice(
+        'This inventory item was removed in another session, so the edit dialog was closed.'
+      );
+    } else if (action === 'refresh' && authoritative) {
+      openEditingInv(authoritative);
+    } else if (action === 'keep-dirty-changed' && authoritative) {
+      if (base.warnedJson !== JSON.stringify(authoritative)) {
+        base.warnedJson = JSON.stringify(authoritative);
+        setEditingInvStaleNotice(
+          'This inventory item was updated in another session. Your unsaved edits are kept here; saving will overwrite that update.'
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inventory, editingInv]);
+
+  // A pending delete confirmation for a record another session removed
+  // must not linger (or fire) after the snapshot update.
+  useEffect(() => {
+    if (confirmDeleteId && !items.some((i) => i.id === confirmDeleteId)) {
+      setConfirmDeleteId(null);
+    }
+    if (confirmDeleteInvId && !inventory.some((i) => i.id === confirmDeleteInvId)) {
+      setConfirmDeleteInvId(null);
+    }
+  }, [items, inventory, confirmDeleteId, confirmDeleteInvId]);
 
   const filtered = useMemo(
     () =>
@@ -252,14 +420,21 @@ export const CmsManagerModule: React.FC<Props> = ({
     if (!onRollbackWebsite || builderAction) return;
     setBuilderAction('rollback');
     setBuilderMsg(null);
+    // The restored config is authoritative for this user too: adopt it
+    // wholesale instead of three-way merging the dirty draft over it.
+    ownBuilderSyncRef.current = true;
     try {
       await onRollbackWebsite(version);
+      window.setTimeout(() => {
+        ownBuilderSyncRef.current = false;
+      }, 3000);
       setBuilderMsg((prev) => ({
         tone: 'ok',
         text: `Restored website layout to version v${version}.`,
         seq: (prev?.seq ?? 0) + 1,
       }));
     } catch (err) {
+      ownBuilderSyncRef.current = false;
       setBuilderMsg((prev) => ({
         tone: 'err',
         text: err instanceof Error ? err.message : `Failed to restore version v${version}.`,
@@ -376,6 +551,14 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   const handleSaveEdit = async () => {
     if (!editing || isSavingEdit) return;
+    if (!items.some((i) => i.id === editing.id)) {
+      closeEditing();
+      setMsg({
+        tone: 'err',
+        text: 'This entry was removed in another session, so it was not saved again.',
+      });
+      return;
+    }
     if (editing.section !== 'gallery' && !editing.title.trim()) return;
     setIsSavingEdit(true);
     setMsg(null);
@@ -386,7 +569,7 @@ export const CmsManagerModule: React.FC<Props> = ({
       onUpdateItem(next);
       onAddAudit('CMS_UPDATE_CONTENT', 'public_content', next.id, `Updated ${next.section}: ${next.title}`);
       setMsg((prev) => ({ tone: 'ok', text: `Saved changes to "${next.title}".`, seq: (prev?.seq ?? 0) + 1 }));
-      setEditing(null);
+      closeEditing();
     } catch (err) {
       setMsg((prev) => ({
         tone: 'err',
@@ -557,6 +740,15 @@ export const CmsManagerModule: React.FC<Props> = ({
               </button>
             </div>
 
+            {builderStaleNotice && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+              >
+                {builderStaleNotice}
+              </p>
+            )}
             {builderMsg && (
               <p
                 key={`${builderMsg.tone}-${builderMsg.seq ?? builderMsg.text}`}
@@ -1107,7 +1299,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditing({ ...item })}
+                    onClick={() => openEditing(item)}
                     className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 cursor-pointer"
                     aria-label={`Edit ${item.title}`}
                   >
@@ -1156,6 +1348,15 @@ export const CmsManagerModule: React.FC<Props> = ({
 
       {cmsView === 'inventory' && (settings?.websiteConfig?.inventoryEnabled || draftConfig.inventoryEnabled) && (
         <div className="space-y-4">
+          {inventoryNotice && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+            >
+              {inventoryNotice}
+            </p>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1321,7 +1522,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                             <button
                               type="button"
                               aria-label={`Edit ${it.title}`}
-                              onClick={() => setEditingInv({ ...it })}
+                              onClick={() => openEditingInv(it)}
                               className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                             >
                               <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1372,7 +1573,7 @@ export const CmsManagerModule: React.FC<Props> = ({
       {/* Edit Inventory Item Modal */}
       <ModalDialog
         open={Boolean(editingInv)}
-        onClose={() => setEditingInv(null)}
+        onClose={closeEditingInv}
         title="Edit Inventory Item"
         showCloseButton
         closeButtonLabel="Close edit inventory dialog"
@@ -1381,6 +1582,11 @@ export const CmsManagerModule: React.FC<Props> = ({
       >
         {editingInv && (
           <div className="space-y-3 text-xs">
+            {editingInvStaleNotice && (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 font-medium text-amber-800">
+                {editingInvStaleNotice}
+              </p>
+            )}
             <div>
               <label className="block font-medium text-slate-600">Category</label>
               <select
@@ -1445,7 +1651,7 @@ export const CmsManagerModule: React.FC<Props> = ({
             <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
               <button
                 type="button"
-                onClick={() => setEditingInv(null)}
+                onClick={closeEditingInv}
                 className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer"
               >
                 Cancel
@@ -1454,6 +1660,13 @@ export const CmsManagerModule: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   if (!editingInv.title.trim() || !editingInv.sku.trim()) return;
+                  if (!inventory.some((i) => i.id === editingInv.id)) {
+                    closeEditingInv();
+                    setInventoryNotice(
+                      'This inventory item was removed in another session, so it was not saved again.'
+                    );
+                    return;
+                  }
                   onUpdateInventory?.({
                     ...editingInv,
                     sku: editingInv.sku.trim().toUpperCase(),
@@ -1461,7 +1674,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                     classTag: editingInv.classTag.trim() || 'All Grades',
                   });
                   onAddAudit('UPDATE_INVENTORY', 'inventory', editingInv.sku, `Updated ${editingInv.title} (qty: ${editingInv.stock})`);
-                  setEditingInv(null);
+                  closeEditingInv();
                 }}
                 className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
               >
@@ -1475,7 +1688,7 @@ export const CmsManagerModule: React.FC<Props> = ({
       {/* Edit CMS Item Modal */}
       <ModalDialog
         open={Boolean(editing)}
-        onClose={() => setEditing(null)}
+        onClose={closeEditing}
         title={editing ? `Edit ${editing.section.charAt(0).toUpperCase() + editing.section.slice(1)} Entry` : undefined}
         showCloseButton
         closeButtonLabel="Close edit entry dialog"
@@ -1484,6 +1697,11 @@ export const CmsManagerModule: React.FC<Props> = ({
       >
         {editing && (
           <>
+            {editingStaleNotice && (
+              <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+                {editingStaleNotice}
+              </p>
+            )}
             <div className="space-y-3 text-xs">
               {editing.section === 'gallery' && (
                 <p className="text-xs text-slate-500">
@@ -1535,17 +1753,17 @@ export const CmsManagerModule: React.FC<Props> = ({
                 label="Replace / Upload Media"
                 value={
                   editing.mediaUrl || editing.r2Key
-                    ? {
-                        key: editing.r2Key || `cms-${editing.id}`,
-                        url: editing.mediaUrl || '',
-                        name: editing.title || 'CMS Image',
-                        contentType: 'image/webp',
-                        size: 1,
-                        mode:
-                          editing.r2Key && editing.mediaUrl && !editing.mediaUrl.startsWith('blob:')
-                            ? 'cloudflare-r2'
-                            : 'prototype-local',
-                      }
+                    ? (() => {
+                        const meta = assetMetadataFromUrl(editing.mediaUrl);
+                        return {
+                          key: editing.r2Key || meta.key,
+                          url: editing.mediaUrl || '',
+                          name: meta.name !== 'image' ? meta.name : editing.title || 'CMS Image',
+                          contentType: meta.contentType,
+                          size: meta.size,
+                          mode: editing.r2Key || meta.key ? 'cloudflare-r2' : 'inline',
+                        };
+                      })()
                     : null
                 }
                 onUploaded={(asset) => {
@@ -1585,7 +1803,7 @@ export const CmsManagerModule: React.FC<Props> = ({
               </label>
             </div>
             <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
-              <button type="button" onClick={() => setEditing(null)} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">
+              <button type="button" onClick={closeEditing} className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer">
                 Cancel
               </button>
               <button

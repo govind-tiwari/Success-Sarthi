@@ -72,6 +72,13 @@ interface SchoolRepository {
 
     suspend fun loadErpSnapshot(idToken: String): ErpSnapshot
 
+    /**
+     * Drops any conditional-fetch (ETag) snapshot cache and known record
+     * revisions. Called on sign-out and after a revision conflict so the
+     * next load is authoritative and never reuses another user's cache.
+     */
+    fun invalidateSnapshotCache() {}
+
     suspend fun <T : Any> upsertRecords(
         idToken: String,
         collection: String,

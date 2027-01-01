@@ -285,13 +285,13 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
         className="block w-full min-w-0"
       >
         <Group
-          className={`${fieldClass} ${className} flex items-center gap-1.5 data-[focus-within]:border-[#0F2942] data-[focus-within]:ring-4 data-[focus-within]:ring-[#0F2942]/10`}
+          className={`${fieldClass} ${className} premium-date-group flex items-center gap-1 data-[focus-within]:border-[#0F2942] data-[focus-within]:ring-4 data-[focus-within]:ring-[#0F2942]/10`}
         >
-          <DateInput className="flex min-w-0 flex-1 items-center gap-0.5 tabular-nums">
+          <DateInput className="premium-date-segments flex min-w-0 flex-1 items-center gap-0.5 tabular-nums">
             {(segment) => (
               <DateSegment
                 segment={segment}
-                className="rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
+                className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
               />
             )}
           </DateInput>
@@ -305,16 +305,16 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
               type="button"
               aria-label={`Clear ${label}`}
               onClick={() => commit(null)}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 outline-none hover:bg-slate-100 hover:text-slate-700 focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="premium-date-icon-button flex items-center justify-center rounded-full text-slate-400 outline-none hover:bg-slate-100 hover:text-slate-700 focus-visible:ring-2 focus-visible:ring-amber-400"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4 shrink-0" aria-hidden="true" />
             </button>
           ) : null}
           <Button
             aria-label={`Open calendar for ${label}`}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0F2942]/5 text-[#0F2942] outline-none hover:bg-[#0F2942]/10 focus-visible:ring-2 focus-visible:ring-amber-400"
+            className="premium-date-icon-button flex items-center justify-center rounded-full bg-[#0F2942]/5 text-[#0F2942] outline-none hover:bg-[#0F2942]/10 focus-visible:ring-2 focus-visible:ring-amber-400"
           >
-            <CalendarDays className="h-4 w-4" />
+            <CalendarDays className="h-4 w-4 shrink-0" aria-hidden="true" />
           </Button>
         </Group>
         {localError ? (
@@ -418,23 +418,23 @@ export function PremiumDateRangeInput({
           {label}
           {required ? ' *' : ''}
         </Label>
-        <Group className={`${fieldClass} flex items-center gap-1.5`}>
-          <DateInput slot="start" className="flex min-w-0 flex-1">
+        <Group className={`${fieldClass} premium-date-group flex items-center gap-1`}>
+          <DateInput slot="start" className="premium-date-segments flex min-w-0 flex-1">
             {(segment) => (
               <DateSegment
                 segment={segment}
-                className="rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
+                className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
               />
             )}
           </DateInput>
           <span aria-hidden="true" className="shrink-0 text-slate-400">
             to
           </span>
-          <DateInput slot="end" className="flex min-w-0 flex-1">
+          <DateInput slot="end" className="premium-date-segments flex min-w-0 flex-1">
             {(segment) => (
               <DateSegment
                 segment={segment}
-                className="rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
+                className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
               />
             )}
           </DateInput>
@@ -443,16 +443,16 @@ export function PremiumDateRangeInput({
               type="button"
               aria-label={`Clear ${label}`}
               onClick={() => onChange('', '')}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              className="premium-date-icon-button flex items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4 shrink-0" aria-hidden="true" />
             </button>
           ) : null}
           <Button
             aria-label={`Open calendar for ${label}`}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0F2942]/5 text-[#0F2942] outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            className="premium-date-icon-button flex items-center justify-center rounded-full bg-[#0F2942]/5 text-[#0F2942] outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
-            <CalendarDays className="h-4 w-4" />
+            <CalendarDays className="h-4 w-4 shrink-0" aria-hidden="true" />
           </Button>
         </Group>
         {error ? (
@@ -732,7 +732,7 @@ export function SearchableSelect({
             onClick={() => (multiple ? onValuesChange?.([]) : onChange?.(''))}
             className="absolute right-9 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4 shrink-0" aria-hidden="true" />
           </button>
         ) : null}
       </div>
