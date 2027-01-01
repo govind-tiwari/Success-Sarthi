@@ -959,9 +959,8 @@ fun BillingModule(
                         TextButton(onClick = {
                             fun csvSafe(value: Any?): String {
                                 var text = value?.toString() ?: ""
-                                if (text.isNotEmpty() && text[0] in charArrayOf('=', '+', '-', '@', '	', '
-')) text = "'$text"
-                                return """ + text.replace(""", """") + """
+                                if (text.isNotEmpty() && text[0] in "=+-@\t\r") text = "'" + text
+                                return "\"" + text.replace("\"", "\"\"") + "\""
                             }
                             val csv = buildString {
                                 appendLine("Bill Number,Date,Student,Class,Subtotal,Discount,Late Fee,Total,Mode,Status,Reason")
