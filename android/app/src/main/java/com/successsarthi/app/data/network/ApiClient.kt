@@ -19,7 +19,39 @@ import java.util.concurrent.TimeUnit
 data class ApiRawResponse(
     val statusCode: Int,
     val body: String,
+    val headers: Map<String, String> = emptyMap(),
+) {
+    fun header(name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+}
+
+/** One measured HTTP attempt (genuine device-side timing, no fake metrics). */
+data class HttpAttemptMetric(
+    val method: String,
+    val path: String,
+    val statusCode: Int?,
+    val elapsedMs: Long,
+    val error: String? = null,
+    val atEpochMs: Long = System.currentTimeMillis(),
 )
+
+/** In-memory ring buffer of recent HTTP attempts for Developer Performance. */
+object HttpAttemptMetrics {
+    private const val MAX_ENTRIES = 100
+    private val entries = ArrayDeque<HttpAttemptMetric>()
+
+    @Synchronized
+    fun record(metric: HttpAttemptMetric) {
+        entries.addLast(metric)
+        while (entries.size > MAX_ENTRIES) entries.removeFirst()
+    }
+
+    @Synchronized
+    fun snapshot(): List<HttpAttemptMetric> = entries.toList().asReversed()
+
+    @Synchronized
+    fun clear() = entries.clear()
+}
 
 class ApiException(
     val statusCode: Int,
@@ -46,17 +78,39 @@ class ApiClient(
         .addInterceptor { chain ->
             val request = chain.request()
             val startNs = System.nanoTime()
-            val response = chain.proceed(request)
-            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            if (elapsedMs >= SLOW_REQUEST_THRESHOLD_MS) {
-                val serverTiming = response.header("Server-Timing")?.takeIf { it.isNotBlank() }
-                val timingSuffix = if (serverTiming != null) " server-timing=$serverTiming" else ""
-                Log.w(
-                    TAG,
-                    "Slow request: ${request.method} ${request.url.encodedPath} -> HTTP ${response.code} in ${elapsedMs}ms$timingSuffix",
+            try {
+                val response = chain.proceed(request)
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                HttpAttemptMetrics.record(
+                    HttpAttemptMetric(
+                        method = request.method,
+                        path = request.url.encodedPath,
+                        statusCode = response.code,
+                        elapsedMs = elapsedMs,
+                    )
                 )
+                if (elapsedMs >= SLOW_REQUEST_THRESHOLD_MS) {
+                    val serverTiming = response.header("Server-Timing")?.takeIf { it.isNotBlank() }
+                    val timingSuffix = if (serverTiming != null) " server-timing=$serverTiming" else ""
+                    Log.w(
+                        TAG,
+                        "Slow request: ${request.method} ${request.url.encodedPath} -> HTTP ${response.code} in ${elapsedMs}ms$timingSuffix",
+                    )
+                }
+                response
+            } catch (e: IOException) {
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                HttpAttemptMetrics.record(
+                    HttpAttemptMetric(
+                        method = request.method,
+                        path = request.url.encodedPath,
+                        statusCode = null,
+                        elapsedMs = elapsedMs,
+                        error = e.javaClass.simpleName,
+                    )
+                )
+                throw e
             }
-            response
         }
         .build()
 
@@ -108,6 +162,26 @@ class ApiClient(
             .build()
     )
 
+    /** Raw GET exposing status + headers (ETag/304 conditional fetch). */
+    suspend fun getRaw(
+        path: String,
+        bearerToken: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ApiRawResponse = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(resolveUrl(path))
+            .get()
+            .applyAuth(bearerToken, extraHeaders)
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            ApiRawResponse(
+                statusCode = response.code,
+                body = if (response.code == 304) "" else response.body?.string().orEmpty(),
+                headers = response.headers.names().associateWith { name -> response.headers[name].orEmpty() },
+            )
+        }
+    }
+
     suspend fun postRaw(path: String, bodyJson: String, bearerToken: String? = null): ApiRawResponse = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(resolveUrl(path))
@@ -118,6 +192,7 @@ class ApiClient(
             ApiRawResponse(
                 statusCode = response.code,
                 body = response.body?.string().orEmpty(),
+                headers = response.headers.names().associateWith { name -> response.headers[name].orEmpty() },
             )
         }
     }
@@ -199,7 +274,8 @@ class ApiClient(
                     val rawBody = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val parsedError = extractErrorMessage(rawBody)
-                            ?: "Request failed (HTTP ${response.code})"
+                            ?: "Request failed (HTTP ${response.code} on ${request.method} ${request.url.encodedPath}). " +
+                                "This build may be pointing at the wrong server; check the app environment."
                         throw ApiException(response.code, parsedError)
                     }
                     rawBody

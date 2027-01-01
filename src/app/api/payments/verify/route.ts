@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { NextResponse } from 'next/server';
 import { getServerSupabaseForUat, requireStaffOrAdmin } from '@/lib/server/auth';
+import { canWriteCollection } from '@/lib/auth/permissions';
 
 const HEX_SHA256_RE = /^[a-f0-9]{64}$/i;
 
@@ -54,6 +55,12 @@ export async function POST(req: Request) {
     } else {
       const authCheck = await requireStaffOrAdmin(supabase, req, schoolId);
       if (authCheck.errorResponse || !authCheck.user) return authCheck.errorResponse!;
+      if (!canWriteCollection(authCheck.user.role, authCheck.user.approvalStatus, 'bills')) {
+        return NextResponse.json(
+          { error: 'Your role is not authorized to verify billing payments.' },
+          { status: 403 }
+        );
+      }
     }
 
     const { gateway = 'razorpay', eventId, orderId, paymentId, signature, billNumber, amount } = body;
@@ -104,6 +111,13 @@ export async function POST(req: Request) {
         );
       }
 
+      if (cleanEventId !== paymentId.trim()) {
+        return NextResponse.json(
+          { error: 'eventId must equal the Razorpay paymentId.' },
+          { status: 400 }
+        );
+      }
+
       const expected = crypto
         .createHmac('sha256', keySecret)
         .update(`${orderId.trim()}|${paymentId.trim()}`)
@@ -144,6 +158,15 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     if (existingEvent?.data || feeBillRow?.gateway_event_id === cleanEventId) {
+      const recorded = (existingEvent?.data ?? {}) as Record<string, unknown>;
+      const recordedBill = typeof recorded.billNumber === 'string' ? recorded.billNumber : cleanBillNumber;
+      const recordedAmount = typeof recorded.amount === 'number' ? recorded.amount : amount;
+      if (recordedBill !== cleanBillNumber || Math.abs(recordedAmount - amount) > 0.01) {
+        return NextResponse.json(
+          { error: 'This payment event was already recorded for a different bill or amount.' },
+          { status: 409 }
+        );
+      }
       return NextResponse.json({
         duplicate: true,
         verified: true,

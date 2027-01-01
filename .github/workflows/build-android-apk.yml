@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       env_label:
-        description: 'Target environment (uat uses Vercel + Supabase; production uses AWS Amplify PostgreSQL)'
+        description: 'Target environment (production uses AWS Amplify PostgreSQL + www.successsarathi.com; uat uses Vercel + Supabase)'
         required: true
         type: choice
-        default: 'uat'
+        default: 'production'
         options:
           - uat
           - production
@@ -20,17 +20,16 @@ on:
           - auto
           - postgres
           - supabase
-          - aws
       app_url:
-        description: 'Live HTTPS API base URL (Vercel URL for uat, AWS Amplify URL e.g. https://successsarthi.com for production)'
+        description: 'Live HTTPS API base URL (production: https://www.successsarathi.com; uat: https://success-sarthi.vercel.app)'
         required: true
         type: string
-        default: 'https://success-sarthi.vercel.app'
+        default: 'https://www.successsarathi.com'
       build_type:
         description: 'APK build type'
         required: true
         type: choice
-        default: 'debug'
+        default: 'release'
         options:
           - debug
           - release
@@ -38,12 +37,12 @@ on:
         description: 'App version name (e.g. 1.0.0)'
         required: false
         type: string
-        default: '1.0.0'
+        default: '1.1.0'
       version_code:
         description: 'App version code (integer, increment for updates)'
         required: false
         type: string
-        default: '1'
+        default: '2'
   push:
     branches:
       - main
@@ -102,7 +101,7 @@ jobs:
           IN_VER_NAME: ${{ inputs.version_name }}
           IN_VER_CODE: ${{ inputs.version_code }}
         run: |
-          ENV_LABEL="${IN_ENV:-uat}"
+          ENV_LABEL="${IN_ENV:-production}"
           if [ "${IN_BACKEND:-auto}" = "auto" ] || [ -z "${IN_BACKEND:-}" ]; then
             if [ "$ENV_LABEL" = "production" ]; then
               BACKEND_PROVIDER="postgres"
@@ -112,10 +111,16 @@ jobs:
           else
             BACKEND_PROVIDER="$IN_BACKEND"
           fi
-          APP_URL="${IN_URL:-https://success-sarthi.vercel.app}"
-          BUILD_TYPE="${IN_BUILD:-debug}"
-          VER_NAME="${IN_VER_NAME:-1.0.0}"
-          VER_CODE="${IN_VER_CODE:-1}"
+          APP_URL="${IN_URL:-https://www.successsarathi.com}"
+          BUILD_TYPE="${IN_BUILD:-release}"
+          VER_NAME="${IN_VER_NAME:-1.1.0}"
+          VER_CODE="${IN_VER_CODE:-2}"
+          if [ "$ENV_LABEL" = "production" ]; then
+            BACKEND_PROVIDER="postgres"
+            case "$APP_URL" in
+              *vercel.app*) echo "::error::Production APK must not use the UAT Vercel URL. Use https://www.successsarathi.com"; exit 1 ;;
+            esac
+          fi
           if [ "$BUILD_TYPE" = "release" ]; then
             TASK="assembleRelease"
           else

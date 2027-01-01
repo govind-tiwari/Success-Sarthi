@@ -567,7 +567,7 @@ internal fun ApprovedReadersCard(
                                 )
                             } else {
                                 CardReaderDevice(
-                                    id = "rdr-${System.currentTimeMillis()}",
+                                    id = com.successsarthi.app.data.model.newRecordId("rdr"),
                                     name = cleanName,
                                     deviceCode = cleanCode,
                                     gate = gate.trim().ifBlank { "Main Gate" },

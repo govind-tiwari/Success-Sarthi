@@ -15,8 +15,7 @@ import {
   DEFAULT_SUBJECTS,
   calculateGrade,
   formatClassLabel,
-  splitClassTag,
-} from '../../lib/erpHelpers';
+  splitClassTag, newRecordId } from '../../lib/erpHelpers';
 import {
   ASSIGNABLE_ROLES,
   ROLE_LABELS,
@@ -467,6 +466,8 @@ export const OperationsModule: React.FC<Props> = ({
   const [ntTargetStudentId, setNtTargetStudentId] = useState(students[0]?.id || '');
   const [ntChannel, setNtChannel] = useState<NoticeRecord['channel']>('both');
   const [ntStatus, setNtStatus] = useState<NoticeRecord['status']>('sent');
+  const [ntScheduledAt, setNtScheduledAt] = useState('');
+  const [ntSubmitting, setNtSubmitting] = useState(false);
   const [editingNt, setEditingNt] = useState<NoticeRecord | null>(null);
 
   // Inventory CRUD
@@ -760,7 +761,7 @@ export const OperationsModule: React.FC<Props> = ({
             updatedStudents.push({ ...target, marks: nextMarks });
             if (mkNotifyStudent) {
               const nt: NoticeRecord = {
-                id: `nt-mk-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                id: newRecordId('nt-mk'),
                 schoolId,
                 title: `${effectiveExamName} Marks: ${activeMkSubject} (${entry.score}/${entry.maxScore})`,
                 body: `Dear ${target.name}, your ${activeMkSubject} score for ${effectiveExamName} is ${entry.score}/${entry.maxScore} (Grade ${grade}).${mkNotifyClassTeacher && matchedClassObj?.teacherName ? ` Copy shared with Class Teacher ${matchedClassObj.teacherName}.` : ''}`,
@@ -1039,7 +1040,7 @@ export const OperationsModule: React.FC<Props> = ({
                   ? acDueDate || tomorrowLocalDateKey()
                   : acDueDate || undefined;
               const item: AcademicItem = {
-                id: `ac-${Date.now()}`,
+                id: newRecordId('ac'),
                 kind: acKind,
                 className: acClass,
                 section: sectionsEnabled ? (acSection || 'A') : '',
@@ -1604,12 +1605,18 @@ export const OperationsModule: React.FC<Props> = ({
           </div>
           <button
             type="button"
-            disabled={pendingStudents.length === 0}
+            disabled={pendingStudents.length === 0 || ntSubmitting}
             onClick={() => {
+              if (ntSubmitting) return;
+              setNtSubmitting(true);
+              window.setTimeout(() => setNtSubmitting(false), 1500);
               const nowIso = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              pendingStudents.forEach((stu, idx) => {
+              const period = nowIso.slice(0, 7);
+              pendingStudents.forEach((stu) => {
                 onAddNotice({
-                  id: `nt-fee-${Date.now()}-${idx}`,
+                  // Deterministic per student+month: re-clicking overwrites
+                  // the same reminder instead of duplicating notices/pushes.
+                  id: `nt-fee-${stu.id}-${period}`,
                   schoolId,
                   title: `Pending Fee Reminder (${stu.name})`,
                   body: `Friendly reminder: ₹${stu.feeDue.toLocaleString('en-IN')} is pending for ${stu.name}. Please clear school tuition dues via the portal.`,
@@ -1638,7 +1645,15 @@ export const OperationsModule: React.FC<Props> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!ntTitle.trim() || !ntBody.trim()) return;
+            if (ntSubmitting || !ntTitle.trim() || !ntBody.trim()) return;
+            if (ntStatus === 'scheduled') {
+              const when = ntScheduledAt ? new Date(ntScheduledAt) : null;
+              if (!when || Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) {
+                setFeedback('Choose a future date and time for the scheduled notice.');
+                return;
+              }
+            }
+            setNtSubmitting(true);
             let resolvedTarget = 'All Families';
             let recipientCount = students.length;
             if (effectiveNtAudience === 'class') {
@@ -1656,7 +1671,7 @@ export const OperationsModule: React.FC<Props> = ({
               recipientCount = 1;
             }
             const rec: NoticeRecord = {
-              id: `nt-${Date.now()}`,
+              id: newRecordId('nt'),
               schoolId,
               title: ntTitle.trim(),
               body: ntBody.trim(),
@@ -1664,7 +1679,7 @@ export const OperationsModule: React.FC<Props> = ({
               targetValue: resolvedTarget,
               channel: ntChannel,
               templateName: 'school_notice_v1',
-              scheduledAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+              scheduledAt: ntStatus === 'scheduled' && ntScheduledAt ? ntScheduledAt.replace('T', ' ') : new Date().toISOString().slice(0, 16).replace('T', ' '),
               status: ntStatus,
               recipientCount,
               optInCount: recipientCount,
@@ -1675,6 +1690,9 @@ export const OperationsModule: React.FC<Props> = ({
             onAddAudit('ADD_NOTICE', 'notice', rec.id, `Created notice "${rec.title}" for ${rec.audience}: ${rec.targetValue}`);
             setNtTitle('');
             setNtBody('');
+            setNtScheduledAt('');
+            setNtStatus('sent');
+            window.setTimeout(() => setNtSubmitting(false), 800);
             setFeedback(`Notice published to ${resolvedTarget} (${recipientCount} recipient${recipientCount === 1 ? '' : 's'}).`);
           }}
           className="rounded-lg border border-slate-200 bg-white p-5 space-y-3"
@@ -1697,6 +1715,20 @@ export const OperationsModule: React.FC<Props> = ({
               <option value="scheduled">Schedule</option>
             </select>
           </div>
+
+          {ntStatus === 'scheduled' && (
+            <div className="text-xs">
+              <label htmlFor="notice-scheduled-at" className="block font-medium text-slate-600 mb-1">Schedule Date &amp; Time *</label>
+              <input
+                id="notice-scheduled-at"
+                type="datetime-local"
+                required
+                value={ntScheduledAt}
+                onChange={(e) => setNtScheduledAt(e.target.value)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
+              />
+            </div>
+          )}
 
           {effectiveNtAudience === 'class' && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
@@ -1794,8 +1826,8 @@ export const OperationsModule: React.FC<Props> = ({
           <textarea aria-label="Notice body" rows={2} required value={ntBody} onChange={(e) => setNtBody(e.target.value)} placeholder="Notice body..." className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs" />
           <div className="flex items-center justify-between">
             <span role="status" aria-live="polite" className="text-xs text-emerald-700">{feedback || 'Respects WhatsApp opt-in consent log.'}</span>
-            <button type="submit" className="inline-flex items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              <Send className="h-3.5 w-3.5" aria-hidden="true" /> Save Notice
+            <button type="submit" disabled={ntSubmitting} className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white cursor-pointer disabled:opacity-50">
+              <Send className="h-3.5 w-3.5" aria-hidden="true" /> {ntSubmitting ? 'Saving...' : ntStatus === 'scheduled' ? 'Schedule Notice' : 'Save Notice'}
             </button>
           </div>
         </form>
@@ -1870,6 +1902,26 @@ export const OperationsModule: React.FC<Props> = ({
             <>
               <input aria-label="Notice title" value={editingNt.title} onChange={(e) => setEditingNt({ ...editingNt, title: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
               <textarea aria-label="Notice body" rows={3} value={editingNt.body} onChange={(e) => setEditingNt({ ...editingNt, body: e.target.value })} className="w-full rounded border border-slate-300 px-3 py-1.5" />
+              <div className="grid grid-cols-2 gap-2">
+                <select aria-label="Delivery channel" value={editingNt.channel} onChange={(e) => setEditingNt({ ...editingNt, channel: e.target.value as NoticeRecord['channel'] })} className="rounded border border-slate-300 bg-white px-3 py-1.5">
+                  <option value="both">Portal Push + WhatsApp</option>
+                  <option value="portal_push">Portal Push Only</option>
+                  <option value="whatsapp">WhatsApp Template</option>
+                </select>
+                <select aria-label="Delivery timing" value={editingNt.status} onChange={(e) => setEditingNt({ ...editingNt, status: e.target.value as NoticeRecord['status'] })} className="rounded border border-slate-300 bg-white px-3 py-1.5">
+                  <option value="sent">Send Now</option>
+                  <option value="scheduled">Schedule</option>
+                </select>
+              </div>
+              {editingNt.status === 'scheduled' && (
+                <input
+                  aria-label="Schedule date and time"
+                  type="datetime-local"
+                  value={editingNt.scheduledAt ? editingNt.scheduledAt.replace(' ', 'T').slice(0, 16) : ''}
+                  onChange={(e) => setEditingNt({ ...editingNt, scheduledAt: e.target.value.replace('T', ' ') })}
+                  className="w-full rounded border border-slate-300 px-3 py-1.5"
+                />
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEditingNt(null)} className="rounded border border-slate-300 px-3 py-1.5 cursor-pointer">Cancel</button>
                 <button
@@ -1907,7 +1959,7 @@ export const OperationsModule: React.FC<Props> = ({
                 e.preventDefault();
                 if (!invTitle.trim() || !invSku.trim()) return;
                 const rec: InventoryItem = {
-                  id: `inv-${Date.now()}`,
+                  id: newRecordId('inv'),
                   schoolId: 'success-sarthi',
                   kind: invKind,
                   sku: invSku.trim().toUpperCase(),
@@ -2129,7 +2181,7 @@ export const OperationsModule: React.FC<Props> = ({
                 if (editingHolId) {
                   onUpdateHoliday({ id: editingHolId, title: holTitle.trim(), date: holDate, kind: holKind });
                 } else {
-                  onAddHoliday({ id: `hol-${Date.now()}`, title: holTitle.trim(), date: holDate, kind: holKind });
+                  onAddHoliday({ id: newRecordId('hol'), title: holTitle.trim(), date: holDate, kind: holKind });
                 }
                 setEditingHolId(null);
                 setHolTitle('');

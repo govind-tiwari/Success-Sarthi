@@ -22,10 +22,9 @@ enum class BackendProvider(val wireValue: String, val displayName: String) {
     companion object {
         fun resolveFor(env: AppEnvironment, configured: String = ""): BackendProvider = when (env) {
             AppEnvironment.UAT -> SUPABASE
-            AppEnvironment.PRODUCTION -> when (configured.trim().lowercase()) {
-                "aws", "appsync" -> AWS
-                else -> POSTGRES
-            }
+            // Legacy aws/AppSync builds are coerced to the shared Postgres API
+            // so every production APK talks to the same source of truth as web.
+            AppEnvironment.PRODUCTION -> POSTGRES
         }
     }
 }

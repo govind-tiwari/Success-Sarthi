@@ -157,13 +157,15 @@ fun formatActionableError(raw: String?): String {
         lower.contains("403") || lower.contains("forbidden") || lower.contains("permission") ->
             "You don't have permission for this action. Ask your school admin to review your role."
         lower.contains("404") || lower.contains("not found") ->
-            "This record could not be found. Pull to refresh and check if it was updated or removed."
+            // Keep the server detail: a bare "record not found" hid whether the
+            // API route/host was wrong (offer-create bug) vs a deleted record.
+            "$text Pull to refresh and check if it was updated or removed."
         lower.contains("409") || lower.contains("duplicate") || lower.contains("already exists") || lower.contains("already assigned") ->
             "$text Use a unique value or edit the existing record."
         lower.contains("429") || lower.contains("rate limit") || lower.contains("too many") ->
             "Too many requests right now. Wait a few seconds and try again."
         lower.contains("500") || lower.contains("502") || lower.contains("503") || lower.contains("internal server") ->
-            "The school server is temporarily busy. Wait a moment and tap Retry."
+            "$text Wait a moment and tap Retry."
         lower.contains("camera") ->
             "$text Allow Camera permission in App Settings to take photos."
         lower.contains("empty") ->

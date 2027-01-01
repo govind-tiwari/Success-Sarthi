@@ -1,4 +1,5 @@
 'use client';
+import { newRecordId } from '../../lib/erpHelpers';
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
@@ -138,6 +139,7 @@ export const CmsManagerModule: React.FC<Props> = ({
   const [subtitle, setSubtitle] = useState('');
   const [category, setCategory] = useState('Academics');
   const [uploadedAsset, setUploadedAsset] = useState<UploadedAsset | null>(null);
+  const [galleryAssets, setGalleryAssets] = useState<UploadedAsset[]>([]);
   const [consentVerified, setConsentVerified] = useState(true);
   const [msg, setMsg] = useState<{ tone: 'ok' | 'err'; text: string; seq?: number } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -271,7 +273,60 @@ export const CmsManagerModule: React.FC<Props> = ({
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || isSubmitting) return;
+    if (isSubmitting) return;
+    // Campus Gallery is image-only: one record per uploaded photo, no
+    // heading/title/description/category input. Notices keep their fields.
+    if (section === 'gallery') {
+      const assets = galleryAssets.filter((a) => a.key || (a.url && !a.url.startsWith('blob:')));
+      if (assets.length === 0) {
+        setMsg({ tone: 'err', text: 'Choose at least one photo to add to the gallery.' });
+        return;
+      }
+      setIsSubmitting(true);
+      setMsg(null);
+      try {
+        const baseOrder = filtered.reduce((max, i) => Math.max(max, i.sortOrder || 0), 0);
+        assets.forEach((asset, idx) => {
+          // Deterministic id from the storage key: retrying the same upload
+          // upserts the same gallery record instead of duplicating the photo.
+          const keySource = asset.key || asset.url;
+          let hash = 0;
+          for (let i = 0; i < keySource.length; i += 1) {
+            hash = (Math.imul(31, hash) + keySource.charCodeAt(i)) | 0;
+          }
+          const item: PublicContentItem = {
+            id: keySource ? `cnt_gallery_${(hash >>> 0).toString(36)}_${keySource.length}` : newRecordId('cnt'),
+            schoolId,
+            section: 'gallery',
+            title: '',
+            subtitle: '',
+            category: '',
+            mediaUrl: asset.url.startsWith('blob:') ? '' : asset.url,
+            r2Key: asset.key || undefined,
+            visible: true,
+            sortOrder: baseOrder + idx + 1,
+            consentVerified,
+            updatedAt: new Date().toISOString().slice(0, 10),
+          };
+          onAddItem(item);
+          onAddAudit('CMS_ADD_CONTENT', 'public_content', item.id, 'Added gallery photo');
+        });
+        setGalleryAssets([]);
+        setMsg({
+          tone: 'ok',
+          text: `${assets.length} photo${assets.length === 1 ? '' : 's'} added to the Campus Gallery.`,
+        });
+      } catch (err) {
+        setMsg({
+          tone: 'err',
+          text: err instanceof Error ? err.message : 'Unable to add gallery photos.',
+        });
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+    if (!title.trim()) return;
     setIsSubmitting(true);
     setMsg(null);
     try {
@@ -280,7 +335,7 @@ export const CmsManagerModule: React.FC<Props> = ({
       const r2Key = uploadedAsset?.key;
 
       const newItem: PublicContentItem = {
-        id: `cnt-${Date.now()}`,
+        id: newRecordId('cnt'),
         schoolId,
         section,
         title: title.trim(),
@@ -290,7 +345,7 @@ export const CmsManagerModule: React.FC<Props> = ({
         r2Key,
         visible: true,
         sortOrder: filtered.length + 1,
-        consentVerified: section === 'gallery' ? consentVerified : true,
+        consentVerified: true,
         updatedAt: new Date().toISOString().slice(0, 10),
       };
 
@@ -318,7 +373,8 @@ export const CmsManagerModule: React.FC<Props> = ({
   };
 
   const handleSaveEdit = async () => {
-    if (!editing || !editing.title.trim() || isSavingEdit) return;
+    if (!editing || isSavingEdit) return;
+    if (editing.section !== 'gallery' && !editing.title.trim()) return;
     setIsSavingEdit(true);
     setMsg(null);
     try {
@@ -349,7 +405,7 @@ export const CmsManagerModule: React.FC<Props> = ({
   const duplicateItem = (item: PublicContentItem) => {
     const copy: PublicContentItem = {
       ...item,
-      id: `cnt-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+      id: newRecordId('cnt'),
       title: `${item.title} (Copy)`,
       sortOrder: filtered.length + 1,
       r2Key: undefined,
@@ -415,11 +471,15 @@ export const CmsManagerModule: React.FC<Props> = ({
                 value: 'items' as const,
                 label: `CMS Items (${items.length})`,
               },
-              {
-                value: 'inventory' as const,
-                label: `Inventory (${inventory.length})`,
-                icon: <Package className="h-3.5 w-3.5" aria-hidden="true" />,
-              },
+              ...((settings?.websiteConfig?.inventoryEnabled || draftConfig.inventoryEnabled)
+                ? [
+                    {
+                      value: 'inventory' as const,
+                      label: `Inventory (${inventory.length})`,
+                      icon: <Package className="h-3.5 w-3.5" aria-hidden="true" />,
+                    },
+                  ]
+                : []),
             ]}
             value={cmsView}
             onChange={setCmsView}
@@ -509,6 +569,29 @@ export const CmsManagerModule: React.FC<Props> = ({
                 {builderMsg.text}
               </p>
             )}
+          </div>
+
+          {/* Optional business modules (builder-controlled) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <label className="flex cursor-pointer items-start justify-between gap-4">
+              <span>
+                <span className="block text-sm font-semibold text-[#0F2942]">Inventory module</span>
+                <span className="mt-0.5 block text-xs text-slate-500">
+                  Off by default. Turn on only if this business needs inventory: the Inventory tab
+                  appears here and in the Android app after publishing. Existing inventory records
+                  are kept either way.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                aria-label="Enable inventory module"
+                checked={Boolean(draftConfig.inventoryEnabled)}
+                onChange={(e) =>
+                  setDraftConfig((prev) => ({ ...prev, inventoryEnabled: e.target.checked }))
+                }
+                className="mt-1 h-5 w-5 shrink-0 accent-[#0F2942]"
+              />
+            </label>
           </div>
 
           {/* Site-Wide NFC Strip & Footer Copy */}
@@ -811,6 +894,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                 onClick={() => {
                   setSection(tab);
                   setUploadedAsset(null);
+                  setGalleryAssets([]);
                 }}
                 className={`rounded-md px-3.5 py-1.5 text-xs font-medium capitalize transition-colors cursor-pointer ${
                   section === tab ? 'bg-white text-[#0F2942] shadow-sm' : 'text-slate-600 hover:text-slate-900'
@@ -822,7 +906,16 @@ export const CmsManagerModule: React.FC<Props> = ({
           </div>
 
           <form onSubmit={handleAdd} className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-[#0F2942]">Add new {section} entry</h3>
+            <h3 className="text-sm font-semibold text-[#0F2942]">
+              {section === 'gallery' ? 'Add Campus Gallery photos' : `Add new ${section} entry`}
+            </h3>
+            {section === 'gallery' && (
+              <p className="text-xs text-slate-500">
+                Select one or many photos. No title or description needed; they appear on the
+                website and in the app in the order shown below.
+              </p>
+            )}
+            {section !== 'gallery' && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <input
                 type="text"
@@ -842,6 +935,8 @@ export const CmsManagerModule: React.FC<Props> = ({
                 className="rounded-md border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
+            )}
+            {section !== 'gallery' && (
             <textarea
               aria-label="Entry description or notice text"
               rows={2}
@@ -850,23 +945,35 @@ export const CmsManagerModule: React.FC<Props> = ({
               placeholder="Description or notice text..."
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
             />
+            )}
             <UnifiedFileUploader
               folder={folderForContentSection(section)}
               schoolId={schoolId}
               cropPreset={section === 'banner' ? 'banner' : 'gallery'}
+              enableCrop={section !== 'gallery'}
+              multiple={section === 'gallery'}
               allowCamera
               deleteRemoteOnRemove
-              accept="image/jpeg,image/png,image/webp,image/svg+xml"
+              accept={section === 'gallery' ? 'image/jpeg,image/png,image/webp' : 'image/jpeg,image/png,image/webp,image/svg+xml'}
               schoolLogoUrl={settings?.schoolLogoUrl}
               schoolName={settings?.schoolName}
-              label={`Upload ${section} image (Optional)`}
+              label={section === 'gallery' ? 'Upload gallery photos' : `Upload ${section} image (Optional)`}
               hint={
-                section === 'banner'
-                  ? '16:9 widescreen crop recommended'
-                  : '4:3 gallery crop recommended'
+                section === 'gallery'
+                  ? 'Select multiple JPEG, PNG or WebP photos at once'
+                  : section === 'banner'
+                    ? '16:9 widescreen crop recommended'
+                    : '4:3 crop recommended'
               }
-              value={uploadedAsset}
+              value={section === 'gallery' ? galleryAssets : uploadedAsset}
               onUploaded={(asset) => {
+                if (section === 'gallery') {
+                  const list = Array.isArray(asset) ? asset : [asset];
+                  setGalleryAssets(
+                    list.map((a) => ({ ...a, url: a.url.startsWith('blob:') ? '' : a.url }))
+                  );
+                  return;
+                }
                 const single = Array.isArray(asset) ? asset[0] : asset;
                 if (!single) {
                   setUploadedAsset(null);
@@ -875,7 +982,13 @@ export const CmsManagerModule: React.FC<Props> = ({
                 const sanitizedUrl = single.url.startsWith('blob:') ? '' : single.url;
                 setUploadedAsset({ ...single, url: sanitizedUrl });
               }}
-              onRemove={() => setUploadedAsset(null)}
+              onRemove={(asset) => {
+                if (section === 'gallery') {
+                  setGalleryAssets((prev) => prev.filter((a) => a.key !== asset.key));
+                } else {
+                  setUploadedAsset(null);
+                }
+              }}
             />
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -892,11 +1005,15 @@ export const CmsManagerModule: React.FC<Props> = ({
               </div>
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || (section === 'gallery' && galleryAssets.length === 0)}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#1A3D5C] disabled:opacity-60 cursor-pointer"
               >
                 {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-                {isSubmitting ? 'Publishing...' : 'Publish Entry'}
+                {isSubmitting
+                  ? 'Publishing...'
+                  : section === 'gallery'
+                    ? `Add ${galleryAssets.length || ''} Photo${galleryAssets.length === 1 ? '' : 's'}`.trim()
+                    : 'Publish Entry'}
               </button>
             </div>
             {msg && (
@@ -938,8 +1055,12 @@ export const CmsManagerModule: React.FC<Props> = ({
                       {item.section === 'gallery' ? (item.consentVerified ? ' · Consent OK' : ' · Consent Pending') : ''}
                       {item.r2Key ? ' · Media attached' : ''}
                     </p>
-                    <p className="mt-0.5 truncate text-sm font-semibold text-[#0F2942]">{item.title}</p>
-                    <p className="mt-0.5 truncate text-xs text-slate-600">{item.subtitle}</p>
+                    <p className="mt-0.5 truncate text-sm font-semibold text-[#0F2942]">
+                      {item.title || (item.section === 'gallery' ? `Photo ${idx + 1}` : '')}
+                    </p>
+                    {item.subtitle && (
+                      <p className="mt-0.5 truncate text-xs text-slate-600">{item.subtitle}</p>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -1031,14 +1152,14 @@ export const CmsManagerModule: React.FC<Props> = ({
         </div>
       )}
 
-      {cmsView === 'inventory' && (
+      {cmsView === 'inventory' && (settings?.websiteConfig?.inventoryEnabled || draftConfig.inventoryEnabled) && (
         <div className="space-y-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               if (!onAddInventory || !invTitle.trim() || !invSku.trim()) return;
               const rec: InventoryItem = {
-                id: `inv-${Date.now()}`,
+                id: newRecordId('inv'),
                 schoolId,
                 kind: invKind,
                 sku: invSku.trim().toUpperCase(),
@@ -1366,6 +1487,14 @@ export const CmsManagerModule: React.FC<Props> = ({
         {editing && (
           <>
             <div className="space-y-3 text-xs">
+              {editing.section === 'gallery' && (
+                <p className="text-xs text-slate-500">
+                  Gallery photos need no title or description. Replace the image, check consent, or
+                  reorder from the list.
+                </p>
+              )}
+              {editing.section !== 'gallery' && (
+              <>
               <div>
                 <label htmlFor="cms-edit-title" className="block font-medium text-slate-600">Title</label>
                 <input
@@ -1394,6 +1523,8 @@ export const CmsManagerModule: React.FC<Props> = ({
                   className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5"
                 />
               </div>
+              </>
+              )}
               <UnifiedFileUploader
                 folder={folderForContentSection(editing.section)}
                 schoolId={schoolId}
@@ -1434,6 +1565,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   );
                 }}
               />
+              {editing.section !== 'gallery' && (
               <div>
                 <label htmlFor="cms-edit-media-url" className="block font-medium text-slate-600">Media URL (Direct override)</label>
                 <input
@@ -1444,6 +1576,7 @@ export const CmsManagerModule: React.FC<Props> = ({
                   className="mt-1 w-full rounded border border-slate-300 px-3 py-1.5 font-mono"
                 />
               </div>
+              )}
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"

@@ -78,7 +78,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.successsarthi.app.R
+import com.successsarthi.app.data.model.BillLineItem
+import com.successsarthi.app.data.model.FeeBill
 import com.successsarthi.app.data.model.AdmissionRecord
+import com.successsarthi.app.data.model.AssignableRole
 import com.successsarthi.app.data.model.Permissions
 import com.successsarthi.app.data.model.PortalModuleKey
 import com.successsarthi.app.data.model.PublicContentItem
@@ -152,8 +155,18 @@ fun StaffErpScreen(
     onSaveClass: (SchoolClass, onResult: (Boolean) -> Unit) -> Unit,
     onSaveStaff: (StaffRecord, onResult: (Boolean) -> Unit) -> Unit,
     onResetStudentPassword: (StudentRecord) -> Unit,
-    onCreateQuickBill: (StudentRecord, label: String, amount: Double, mode: String, onResult: (Boolean) -> Unit) -> Unit,
-    onPublishNotice: (title: String, body: String, audience: String, target: String, onResult: (Boolean) -> Unit) -> Unit,
+    onCreateQuickBill: (
+        StudentRecord,
+        items: List<BillLineItem>,
+        discount: Double,
+        lateFee: Double,
+        mode: String,
+        status: String,
+        manualReference: String,
+        idempotencyKey: String,
+        onResult: (FeeBill?) -> Unit,
+    ) -> Unit,
+    onPublishNotice: (title: String, body: String, audience: String, target: String, channel: String, status: String, scheduledAt: String, existingId: String?, onResult: (Boolean) -> Unit) -> Unit,
     onPublishAcademic: (kind: String, className: String, section: String, subject: String, title: String, slot: String, onResult: (Boolean) -> Unit) -> Unit,
     onSubmitExamMarks: (SubmitMarksRequest, onResult: (Boolean) -> Unit) -> Unit,
     onUpsertContentItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
@@ -168,6 +181,18 @@ fun StaffErpScreen(
     val isApprovedSuperAdmin = remember(role, approval) {
         Permissions.isSuperAdmin(role) && Permissions.isApproved(approval)
     }
+
+    // Owner role-preview: state lives in the ViewModel so every mutation
+    // path is write-guarded while previewing, not just this screen. Only an
+    // approved owner can preview another school role; preview is read-only
+    // and never changes the server-side token role.
+    val previewRole = state.previewRole
+    val canPreviewRoles = Permissions.isOwner(role) && Permissions.isApproved(approval) && !Permissions.isSuperAdmin(role)
+    val effectiveRole = if (canPreviewRoles && previewRole != null) previewRole else role
+    val effectiveApproval = if (canPreviewRoles && previewRole != null) "approved" else approval
+    val isReadOnlyPreview = canPreviewRoles && previewRole != null && !Permissions.isOwner(previewRole)
+    fun canWritePreviewAware(collection: String): Boolean =
+        !isReadOnlyPreview && Permissions.canWriteCollection(effectiveRole, effectiveApproval, collection)
 
     // Strict Super Admin separation: approved super admins ONLY see the Developer Control Plane.
     if (isApprovedSuperAdmin) {
@@ -221,11 +246,11 @@ fun StaffErpScreen(
         return
     }
 
-    val allowedModules = remember(role, approval) {
+    val allowedModules = remember(effectiveRole, effectiveApproval) {
         PortalModuleKey.entries.filter {
             it != PortalModuleKey.DEVELOPER &&
                 it != PortalModuleKey.OPERATIONS &&
-                Permissions.canAccessModule(role, approval, it)
+                Permissions.canAccessModule(effectiveRole, effectiveApproval, it)
         }
     }
     var activeModule by remember(allowedModules) {
@@ -250,8 +275,12 @@ fun StaffErpScreen(
         }
         onConsumeDeepLink()
     }
-    val snapshot = state.erpSnapshot
     val vm = rememberSarthiViewModel()
+    // While previewing, show only the collections that role would receive
+    // from the server snapshot (mirrored client-side in the ViewModel).
+    val snapshot = remember(state.erpSnapshot, state.previewRole) {
+        state.erpSnapshot?.let { vm?.filteredSnapshotForPreview(it) ?: it }
+    }
     val context = LocalContext.current
     val activity = context as? Activity
     LaunchedEffect(Unit) {
@@ -262,8 +291,9 @@ fun StaffErpScreen(
     val activeSchoolName = snapshot?.settings?.schoolName?.ifBlank { null }
         ?: state.publicSettings.schoolName.ifBlank { "Success Sarthi ERP" }
     val lifecycleOwner = LocalLifecycleOwner.current
-    val canScanAttendance = remember(role, approval) {
-        Permissions.canAccessModule(role, approval, PortalModuleKey.ATTENDANCE)
+    val canScanAttendance = remember(effectiveRole, effectiveApproval, isReadOnlyPreview) {
+        !isReadOnlyPreview &&
+            Permissions.canAccessModule(effectiveRole, effectiveApproval, PortalModuleKey.ATTENDANCE)
     }
     var nfcReady by remember { mutableStateOf(false) }
     var registrationScanCallback by remember { mutableStateOf<((CardReadResult) -> Unit)?>(null) }
@@ -397,7 +427,7 @@ fun StaffErpScreen(
                                     }
                                 }
                                 Text(
-                                    text = "${staff?.displayName ?: "Staff"} · ${Permissions.roleDisplayLabel(role)}",
+                                    text = "${staff?.displayName ?: "Staff"} · ${if (isReadOnlyPreview) "Previewing ${Permissions.roleDisplayLabel(effectiveRole)} (read-only)" else Permissions.roleDisplayLabel(role)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = SarthiColors.InkSubtle,
                                     maxLines = 1,
@@ -420,6 +450,25 @@ fun StaffErpScreen(
                                         onBackHome()
                                     },
                                 )
+                                if (canPreviewRoles) {
+                                    AssignableRole.entries.forEach { previewOption ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (previewOption == AssignableRole.OWNER) {
+                                                        "Exit role preview"
+                                                    } else {
+                                                        "Preview as ${previewOption.label}"
+                                                    }
+                                                )
+                                            },
+                                            onClick = {
+                                                overflowMenuOpen = false
+                                                vm?.setPreviewRole(if (previewOption == AssignableRole.OWNER) null else previewOption.wireValue)
+                                            },
+                                        )
+                                    }
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Sign Out") },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = SarthiColors.DangerText) },
@@ -485,6 +534,14 @@ fun StaffErpScreen(
                     onDismiss = { vm?.dismissOfflineBanner() },
                 )
             }
+            if (isReadOnlyPreview) {
+                item {
+                    InlineNoticeBanner(
+                        message = "Role preview (read-only): you are viewing only the data ${Permissions.roleDisplayLabel(effectiveRole)} would receive. All changes, NFC taps and uploads are blocked. Use Exit role preview from the top menu to make changes as Owner.",
+                        isError = false,
+                    )
+                }
+            }
 
             if (snapshot == null) {
                 item {
@@ -525,7 +582,7 @@ fun StaffErpScreen(
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Smart Card Attendance", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
                                 Text(
-                                    text = "$activeSchoolName · ${Permissions.roleDisplayLabel(role)}",
+                                    text = "$activeSchoolName · ${if (isReadOnlyPreview) "Previewing ${Permissions.roleDisplayLabel(effectiveRole)} (read-only)" else Permissions.roleDisplayLabel(role)}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SarthiColors.InkMuted,
                                 )
@@ -572,10 +629,10 @@ fun StaffErpScreen(
                         PeopleAndAdmissionsModule(
                             snapshot = snapshot,
                             busyKeys = state.busyKeys,
-                            canWriteStudents = Permissions.canWriteCollection(role, approval, "students"),
-                            canWriteClasses = Permissions.canWriteCollection(role, approval, "classes"),
-                            canWriteStaff = Permissions.canWriteCollection(role, approval, "staff"),
-                            canResetPasswords = Permissions.canWriteCollection(role, approval, "students"),
+                            canWriteStudents = canWritePreviewAware("students"),
+                            canWriteClasses = canWritePreviewAware("classes"),
+                            canWriteStaff = canWritePreviewAware("staff"),
+                            canResetPasswords = canWritePreviewAware("students"),
                             lastScannedNfcCode = state.lastScannedNfcCode,
                             readerManager = readerManager,
                             onRegistrationScanChanged = { cb -> registrationScanCallback = cb },
@@ -585,13 +642,13 @@ fun StaffErpScreen(
                             onSaveClass = onSaveClass,
                             onSaveStaff = onSaveStaff,
                             onResetStudentPassword = onResetStudentPassword,
-                            onSaveSettings = onSaveSettings,
+                            onSaveSettings = if (isReadOnlyPreview) { _, cb -> cb(false) } else onSaveSettings,
                         )
                     }
                 }
                 PortalModuleKey.ATTENDANCE -> {
                     item {
-                        val canManageReaders = Permissions.canWriteCollection(role, approval, "readers")
+                        val canManageReaders = canWritePreviewAware("readers")
                         NfcAttendanceModule(
                             snapshot = snapshot,
                             readers = state.availableReaders.ifEmpty { snapshot.readers },
@@ -607,7 +664,7 @@ fun StaffErpScreen(
                             busyKeys = state.busyKeys,
                             currentUserEmail = staff?.email,
                             currentUserName = staff?.displayName,
-                            currentUserRole = role,
+                            currentUserRole = effectiveRole,
                             onOpenReaderMode = onOpenNfcReaderMode,
                             onToggleSimulateOffline = { vm?.setSimulateOffline(it) },
                             onSyncOfflineQueue = { vm?.syncPendingNfcQueue() },
@@ -634,7 +691,7 @@ fun StaffErpScreen(
                         BillingModule(
                             snapshot = snapshot,
                             isSaving = "bill_save" in state.busyKeys,
-                            canWrite = Permissions.canWriteCollection(role, approval, "bills"),
+                            canWrite = canWritePreviewAware("bills"),
                             onCreateBill = onCreateQuickBill,
                         )
                     }
@@ -647,8 +704,8 @@ fun StaffErpScreen(
                             schoolId = state.envConfig.schoolId,
                             currentUserEmail = staff?.email,
                             currentUserName = staff?.displayName,
-                            currentUserRole = role,
-                            canWrite = Permissions.canWriteCollection(role, approval, "academics"),
+                            currentUserRole = effectiveRole,
+                            canWrite = canWritePreviewAware("academics"),
                             onPublish = onPublishAcademic,
                             onSubmitMarks = onSubmitExamMarks,
                         )
@@ -660,7 +717,7 @@ fun StaffErpScreen(
                             snapshot = snapshot,
                             isPublishing = "notice_publish" in state.busyKeys,
                             currentUserName = staff?.displayName,
-                            canWrite = Permissions.canWriteCollection(role, approval, "notices"),
+                            canWrite = canWritePreviewAware("notices"),
                             onPublish = onPublishNotice,
                         )
                     }
@@ -670,7 +727,7 @@ fun StaffErpScreen(
                         WebsiteCmsModule(
                             snapshot = snapshot,
                             busyKeys = state.busyKeys,
-                            canWriteInventory = Permissions.canWriteCollection(role, approval, "inventory"),
+                            canWriteInventory = canWritePreviewAware("inventory"),
                             onUpsertItem = onUpsertContentItem,
                             onDeleteItem = onDeleteContentItem,
                         )
@@ -681,7 +738,7 @@ fun StaffErpScreen(
                         WebsiteCmsModule(
                             snapshot = snapshot,
                             busyKeys = state.busyKeys,
-                            canWriteInventory = Permissions.canWriteCollection(role, approval, "inventory"),
+                            canWriteInventory = canWritePreviewAware("inventory"),
                             onUpsertItem = onUpsertContentItem,
                             onDeleteItem = onDeleteContentItem,
                         )
@@ -692,7 +749,7 @@ fun StaffErpScreen(
                         AdminUsersModule(
                             adminConsole = state.adminConsole,
                             busyKeys = state.busyKeys,
-                            isOwner = Permissions.isOwner(role),
+                            isOwner = !isReadOnlyPreview && Permissions.isOwner(effectiveRole),
                             onUpdateUserRole = onUpdateUserRole,
                         )
                     }
@@ -704,7 +761,7 @@ fun StaffErpScreen(
                             isSaving = "settings_save" in state.busyKeys,
                             settings = snapshot.settings,
                             students = snapshot.students,
-                            onSaveSettings = onSaveSettings,
+                            onSaveSettings = if (isReadOnlyPreview) { _, cb -> cb(false) } else onSaveSettings,
                             onPingHealth = onPingHealth,
                         )
                     }
@@ -802,7 +859,7 @@ fun StaffErpScreen(
                     AttendanceResultCard(result = popupResult)
                     val isReaderUnauthorized = popupResult.outcome ==
                         com.successsarthi.app.attendance.AttendanceOutcome.READER_UNAUTHORIZED
-                    val canApproveReader = Permissions.canWriteCollection(role, approval, "readers")
+                    val canApproveReader = canWritePreviewAware("readers")
                     if (isReaderUnauthorized && canApproveReader) {
                         Button(
                             onClick = {

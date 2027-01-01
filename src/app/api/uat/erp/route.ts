@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { after, NextResponse } from 'next/server';
-import { computeToppers, formatCoachingId, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
+import { CLEARABLE_FIELDS_BY_COLLECTION, computeToppers, formatCoachingId, mergePreservingUnknownFields, normalizeEnrollmentType, normalizeNfcUid } from '@/lib/erpHelpers';
 import { canAccessModule, canReadAdminConsole, canWriteCollection, normalizeRole } from '@/lib/auth/permissions';
 import {
   getServerSupabaseForUat,
@@ -233,6 +233,7 @@ function sanitizeWebsiteConfig(raw: unknown): WebsiteConfig | undefined {
         : DEFAULT_WEBSITE_CONFIG.nfcSubtitle,
     footerText:
       typeof r.footerText === 'string' ? r.footerText.trim().slice(0, 320) : DEFAULT_WEBSITE_CONFIG.footerText,
+    inventoryEnabled: r.inventoryEnabled === true,
     sections,
   };
 }
@@ -665,7 +666,7 @@ export async function GET(request: Request) {
 
   const { data: rows, error } = await supabase
     .from('erp_records')
-    .select('collection, id, data')
+    .select('collection, id, data, updated_at')
     .eq('school_id', schoolId)
     .in('collection', Array.from(allowedCollections));
 
@@ -683,7 +684,11 @@ export async function GET(request: Request) {
         ? (r.data as Record<string, unknown>)
         : {};
     // Always expose the authoritative erp_records primary key `id` so DELETE/PUT match the real row.
-    grouped[key].push({ ...payload, id: String(r.id) });
+    grouped[key].push({
+      ...payload,
+      id: String(r.id),
+      _revision: (r as Record<string, unknown>).updated_at ?? null,
+    });
   }
 
   const pickAllowed = <T>(key: ErpCollectionKey): T[] => {
@@ -691,6 +696,47 @@ export async function GET(request: Request) {
     const list = grouped[key];
     return Array.isArray(list) ? (list as T[]) : [];
   };
+
+  // Bound the high-volume collections in the snapshot payload. Clients keep
+  // working unchanged; snapshotMeta.truncated tells them older rows exist
+  // server-side. Sorting is by the record's own date fields, newest first.
+  const SNAPSHOT_CAPS: Record<string, { cap: number; dateKeys: string[] }> = {
+    attendance: { cap: 2000, dateKeys: ['timestampMs', 'dateKey'] },
+    audit_logs: { cap: 500, dateKeys: ['createdAt', 'timestamp', 'dateKey'] },
+    bills: { cap: 1000, dateKeys: ['dateKey', 'createdAt'] },
+  };
+  const truncated: Record<string, { total: number; returned: number }> = {};
+  for (const [collection, { cap, dateKeys }] of Object.entries(SNAPSHOT_CAPS)) {
+    const list = grouped[collection];
+    if (!Array.isArray(list) || list.length <= cap) continue;
+    const sorted = [...list].sort((a, b) => {
+      for (const key of dateKeys) {
+        const av = (a as Record<string, unknown>)[key];
+        const bv = (b as Record<string, unknown>)[key];
+        const cmp = String(bv ?? '').localeCompare(String(av ?? ''), undefined, { numeric: true });
+        if (cmp !== 0) return cmp;
+      }
+      return 0;
+    });
+    grouped[collection] = sorted.slice(0, cap);
+    truncated[collection] = { total: list.length, returned: cap };
+  }
+
+  // Conditional fetch: ETag over row identity + updated_at + settings, so a
+  // polling client with no changes gets a cheap 304 instead of the snapshot.
+  const etagSource = JSON.stringify({
+    schoolId,
+    role: authorized.role,
+    rows: (rows ?? []).map((r) => [r.collection, r.id, (r as Record<string, unknown>).updated_at ?? '']),
+    settings,
+  });
+  const etag = `"${crypto.createHash('sha256').update(etagSource).digest('hex')}"`;
+  if (request.headers.get('if-none-match') === etag) {
+    return new NextResponse(null, {
+      status: 304,
+      headers: { ETag: etag, 'Cache-Control': 'private, no-cache' },
+    });
+  }
 
   const resolvedContent = await resolvePublicContentItems(
     pickAllowed<PublicContentItem>('content')
@@ -716,9 +762,12 @@ export async function GET(request: Request) {
       holidays: pickAllowed('holidays'),
       audit_logs: canSeeAdminConsole ? pickAllowed('audit_logs') : [],
       users: canSeeAdminConsole ? pickAllowed('users') : [],
+      snapshotMeta: { truncated },
     },
     {
       headers: {
+        ETag: etag,
+        'Cache-Control': 'private, no-cache',
         'Server-Timing': `total;dur=${Date.now() - tStart}`,
       },
     }
@@ -734,6 +783,8 @@ export async function PUT(request: Request) {
     collection?: string;
     settings?: SchoolSettings;
     records?: ({ id: string } & Record<string, unknown>)[];
+    baseRevisions?: Record<string, string>;
+    idempotencyKey?: string;
   } | null;
 
   const schoolId = String(body?.schoolId || process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').slice(0, 64);
@@ -1068,15 +1119,49 @@ export async function PUT(request: Request) {
   // Snapshot existing rows for accurate create/update/status-change notifications and field preservation
   const recordIds = normalizedRecords.map((r) => String(r.id)).slice(0, 200);
   const previousById = new Map<string, Record<string, unknown>>();
-  if (recordIds.length > 0 && ['students', 'admissions', 'staff', 'classes', 'attendance', 'bills', 'notices', 'academics', 'inventory', 'holidays'].includes(body.collection)) {
+  if (recordIds.length > 0) {
     const prevRes = await supabase
       .from('erp_records')
-      .select('id, data')
+      .select('id, data, updated_at')
       .eq('school_id', schoolId)
       .eq('collection', body.collection)
       .in('id', recordIds);
+    if (prevRes.error) {
+      // Fail rather than silently stripping unknown fields on a DB hiccup.
+      return NextResponse.json(
+        { error: `Could not load existing records for safe update: ${prevRes.error.message}` },
+        { status: 500 }
+      );
+    }
     for (const row of prevRes.data ?? []) {
       previousById.set(String(row.id), (row.data as Record<string, unknown>) ?? {});
+    }
+    // Optional compare-and-swap: when the client sends the revision it based
+    // its edit on, a newer server row means another admin saved first.
+    // Reject with 409 + the server copy instead of silently overwriting.
+    // Clients that send no baseRevisions keep the legacy last-writer-wins.
+    if (body.baseRevisions && typeof body.baseRevisions === 'object') {
+      const conflicts: { id: string; serverRevision: unknown; serverRecord: Record<string, unknown> }[] = [];
+      for (const row of prevRes.data ?? []) {
+        const base = body.baseRevisions[String(row.id)];
+        const serverRevision = (row as Record<string, unknown>).updated_at ?? null;
+        if (typeof base === 'string' && base && serverRevision && String(serverRevision) !== base) {
+          conflicts.push({
+            id: String(row.id),
+            serverRevision,
+            serverRecord: (row.data as Record<string, unknown>) ?? {},
+          });
+        }
+      }
+      if (conflicts.length > 0) {
+        return NextResponse.json(
+          {
+            error: 'Another admin updated this record first. Refresh to see the latest version, then re-apply your change.',
+            conflicts,
+          },
+          { status: 409 }
+        );
+      }
     }
   }
 
@@ -1103,6 +1188,19 @@ export async function PUT(request: Request) {
       return next;
     });
   }
+
+  // Preserve fields the sending client does not know about (e.g. a newer web
+  // field edited from an older APK) instead of stripping them on upsert.
+  // Incoming keys win, including explicit nulls, so known fields can be cleared.
+  normalizedRecords = normalizedRecords.map((rec) => {
+    const { _revision, ...cleanRec } = rec as Record<string, unknown> & { id: string };
+    void _revision;
+    return mergePreservingUnknownFields(
+      previousById.get(String(rec.id)),
+      cleanRec as { id: string } & Record<string, unknown>,
+      CLEARABLE_FIELDS_BY_COLLECTION[body.collection] ?? []
+    );
+  });
 
   const payloadRows = normalizedRecords.map((rec) => ({
     school_id: schoolId,
@@ -1184,7 +1282,11 @@ export async function PUT(request: Request) {
   });
 
   return NextResponse.json(
-    { ok: true, count: normalizedRecords.length },
+    {
+      ok: true,
+      count: normalizedRecords.length,
+      revisions: Object.fromEntries(normalizedRecords.map((rec) => [String(rec.id), now])),
+    },
     {
       headers: {
         'Server-Timing': `db;dur=${Date.now() - dbStart}`,
@@ -1261,7 +1363,17 @@ export async function POST(request: Request) {
       documentKey = candidateKey;
     }
 
-    const id = `adm_${crypto.randomUUID()}`;
+    // Deterministic dedupe id: resubmitting the same enquiry (double tap,
+    // retry, refresh) maps to the same record instead of a duplicate.
+    const dedupeSource = [
+      schoolId,
+      phone.replace(/\D/g, ''),
+      applicantName.toLowerCase(),
+      targetClass.toLowerCase(),
+      documentKey ?? '',
+      new Date().toISOString().slice(0, 10),
+    ].join('|');
+    const id = `adm_${crypto.createHash('sha256').update(dedupeSource).digest('hex').slice(0, 32)}`;
     const createdAt = new Date().toISOString().slice(0, 10);
     const allowlistedAdmission = {
       id,
@@ -1301,6 +1413,9 @@ export async function POST(request: Request) {
         { onConflict: 'school_id,collection,id' }
       ),
     ]);
+    if (error && (error as { code?: string }).code === '23505') {
+      return NextResponse.json({ ok: true, id, duplicate: true, storedIn: 'School Admissions Desk' });
+    }
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     if (erpError) return NextResponse.json({ error: erpError.message }, { status: 500 });
 

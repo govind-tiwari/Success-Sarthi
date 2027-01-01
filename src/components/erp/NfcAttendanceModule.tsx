@@ -34,7 +34,7 @@ import {
 } from '../../lib/attendance/webCardReader';
 import { announceAttendanceEvent } from '../../lib/attendance/webVoiceAlert';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
-import { formatClassLabel, normalizeNfcUid, toIstDateKey } from '../../lib/erpHelpers';
+import { formatClassLabel, normalizeNfcUid, toIstDateKey, newRecordId } from '../../lib/erpHelpers';
 import type { AttendanceEvent, CardReaderDevice, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
 
 interface Props {
@@ -338,7 +338,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         onAddAudit('UPDATE_READER', 'reader', updated.deviceCode, `Updated reader ${updated.name}`);
       } else {
         const created: CardReaderDevice = {
-          id: `rdr-${Date.now()}`,
+          id: newRecordId('rdr'),
           name: rdrName.trim(),
           deviceCode: rdrCode.trim().toUpperCase(),
           gate: rdrGate.trim() || 'Main Gate',

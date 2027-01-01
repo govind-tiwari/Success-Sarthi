@@ -1,5 +1,10 @@
 package com.successsarthi.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +78,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.successsarthi.app.data.model.AdmissionRecord
+import com.successsarthi.app.data.model.LeaveRequest
+import com.successsarthi.app.data.model.newRecordId
+import kotlinx.coroutines.launch
 import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
@@ -318,6 +327,25 @@ private fun StudentsSubSection(
     var editingStudent by remember { mutableStateOf<StudentRecord?>(null) }
     var pendingResetStudent by remember { mutableStateOf<StudentRecord?>(null) }
     var pendingDeleteStudent by remember { mutableStateOf<StudentRecord?>(null) }
+    var certificateStudent by remember { mutableStateOf<StudentRecord?>(null) }
+    var csvPreviewText by remember { mutableStateOf<String?>(null) }
+    var csvFeedback by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.onSuccess { text ->
+                if (text.isNullOrBlank()) {
+                    csvFeedback = "Selected CSV file is empty." to true
+                } else {
+                    csvPreviewText = text
+                }
+            }.onFailure { error ->
+                csvFeedback = (error.message ?: "Could not read CSV file.") to true
+            }
+        }
+    }
 
     var name by remember { mutableStateOf("") }
     var className by remember { mutableStateOf("Grade 5") }
@@ -443,6 +471,25 @@ private fun StudentsSubSection(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (formOpen) "Close" else "Add Student")
                     }
+                }
+            }
+            if (canWriteStudents) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { csvLauncher.launch(arrayOf("text/csv", "text/plain", "text/comma-separated-values")) },
+                        enabled = "student_csv_import" !in busyKeys,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(if ("student_csv_import" in busyKeys) "Importing..." else "Import CSV")
+                    }
+                    Text(
+                        "Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId(optional)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SarthiColors.InkMuted,
+                    )
+                }
+                csvFeedback?.let { (message, isError) ->
+                    InlineNoticeBanner(message = message, isSuccess = !isError, isError = isError)
                 }
             }
 
@@ -1119,6 +1166,10 @@ private fun StudentsSubSection(
                                         Icon(Icons.Outlined.Delete, contentDescription = "Delete student", tint = SarthiColors.DangerText)
                                     }
                                 }
+                                OutlinedButton(
+                                    onClick = { certificateStudent = stu },
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                ) { Text("Certificate") }
                                 if (canResetPasswords) {
                                     val isResetting = "reset_pw_${stu.id}" in busyKeys
                                     OutlinedButton(
@@ -1166,6 +1217,120 @@ private fun StudentsSubSection(
             selectedValue = streamFilter,
             onSelect = { streamFilter = it },
             onDismiss = { showStreamFilterSheet = false },
+        )
+    }
+
+    csvPreviewText?.let { csvText ->
+        val previewLines = csvText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        AlertDialog(
+            onDismissRequest = { csvPreviewText = null },
+            title = { Text("Import Students from CSV?", color = SarthiColors.Navy) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "${previewLines.size} line(s) found. Columns: Name, Class, Section, Guardian, Phone, CardCode, LoginId (optional), FeeDue (optional, blank = 0). Name, an existing Class and a valid guardian Phone are required; no fake phone is created. Duplicate LoginId or CardCode aborts the whole import before any ID is allocated. Fee-plan enrollment is not automatic after import.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SarthiColors.InkMuted,
+                    )
+                    previewLines.take(5).forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle, maxLines = 1)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        csvPreviewText = null
+                        vm?.importStudentsCsv(csvText) { ok, message ->
+                            csvFeedback = message to !ok
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { csvPreviewText = null }) {
+                    Text("Cancel", color = SarthiColors.Navy)
+                }
+            },
+        )
+    }
+
+    certificateStudent?.let { stu ->
+        var docType by remember(stu.id) { mutableStateOf("id") }
+        val schoolName = snapshot.settings.schoolName
+        val classLabel = formatClassLabel(stu.className, stu.section, sectionsEnabled)
+        val certificateText = when (docType) {
+            "id" -> buildString {
+                appendLine("$schoolName - Student Identity Card")
+                appendLine("Name: ${stu.name}")
+                appendLine("Student ID: ${stu.loginId} · Roll: ${stu.rollNo}")
+                appendLine("Class: $classLabel")
+                appendLine("Guardian: ${stu.guardianName} (${stu.guardianPhone})")
+                appendLine("Card: ${stu.cardCode}")
+            }
+            "transfer" -> buildString {
+                appendLine("$schoolName - Transfer Certificate (TC) - DRAFT ONLY, NOT A FORMAL TC")
+                appendLine(
+                    "This draft must not be issued to a parent or another school. Formal TC issuance " +
+                        "still needs leaving date, reason for leaving, dues clearance, date of birth " +
+                        "verification, a serial number and a persisted issuance/audit record, which " +
+                        "are not captured yet. Sharing/printing is disabled for this draft."
+                )
+                appendLine("Student: ${stu.name} (Login ID: ${stu.loginId}), Class: $classLabel")
+            }
+            else -> buildString {
+                val title = when (docType) {
+                    "bonafide" -> "Bonafide Student Certificate"
+                    else -> "Character & Conduct Certificate"
+                }
+                appendLine("$schoolName - $title")
+                appendLine(
+                    "This certifies that ${stu.name} (Login ID: ${stu.loginId}), ward of ${stu.guardianName}, " +
+                        "is enrolled in $classLabel at $schoolName during the academic session " +
+                        "${snapshot.settings.academicSession ?: "2026-27"}. Attendance stands at ${stu.attendancePct}%. " +
+                        "Conduct observed by faculty is satisfactory."
+                )
+                appendLine("Issued: ${todayIsoDateLocal()}")
+                appendLine("Principal Signature: ____________________")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { certificateStudent = null },
+            title = { Text("ID Card & Certificate", color = SarthiColors.Navy) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("id" to "ID Card", "bonafide" to "Bonafide", "transfer" to "Transfer", "character" to "Character")) { (value, label) ->
+                            FilterChip(
+                                selected = docType == value,
+                                onClick = { docType = value },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    Text(certificateText, style = MaterialTheme.typography.bodyMedium, color = SarthiColors.Ink)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = docType != "transfer",
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Certificate - ${stu.name}")
+                            putExtra(Intent.EXTRA_TEXT, certificateText)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share / Print Certificate"))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                ) { Text(if (docType == "transfer") "Share disabled (draft)" else "Share / Print") }
+            },
+            dismissButton = {
+                TextButton(onClick = { certificateStudent = null }) {
+                    Text("Close", color = SarthiColors.Navy)
+                }
+            },
         )
     }
 
@@ -1232,6 +1397,10 @@ private fun AdmissionsSubSection(
     var convertRollNo by remember { mutableStateOf("") }
     var convertEnrollmentType by remember { mutableStateOf("school") }
     var convertParentalConsent by remember { mutableStateOf(false) }
+    var openingDocKey by remember { mutableStateOf<String?>(null) }
+    var docError by remember { mutableStateOf<String?>(null) }
+    val docContext = LocalContext.current
+    val docScope = rememberCoroutineScope()
 
     val classSectionOptions = remember(snapshot.classes) {
         (snapshot.classes.map { it.section } + DEFAULT_SECTIONS)
@@ -1248,6 +1417,9 @@ private fun AdmissionsSubSection(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Admission Enquiries (${snapshot.admissions.size})", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+            docError?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
+            }
             if (snapshot.admissions.isEmpty()) {
                 EmptyStateCard(
                     icon = Icons.Outlined.AssignmentInd,
@@ -1307,6 +1479,38 @@ private fun AdmissionsSubSection(
                                     ) {
                                         Icon(Icons.Outlined.Delete, contentDescription = "Delete admission enquiry", tint = SarthiColors.DangerText)
                                     }
+                                }
+                            }
+                        }
+                        if (!adm.documentKey.isNullOrBlank()) {
+                            val docKey = adm.documentKey!!
+                            OutlinedButton(
+                                onClick = {
+                                    docError = null
+                                    openingDocKey = docKey
+                                    docScope.launch {
+                                        val res = vm?.presignDownloadUrl(docKey)
+                                        openingDocKey = null
+                                        res?.onSuccess { signedUrl ->
+                                            runCatching {
+                                                docContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(signedUrl)))
+                                            }.onFailure {
+                                                docError = "No viewer app found to open ${adm.documentName ?: "document"}."
+                                            }
+                                        }?.onFailure { err ->
+                                            docError = err.message ?: "Could not open admission document."
+                                        } ?: run { docError = "Document service unavailable." }
+                                    }
+                                },
+                                enabled = openingDocKey != docKey,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) {
+                                if (openingDocKey == docKey) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Opening document...")
+                                } else {
+                                    Text("View Document: ${adm.documentName ?: "Admission document"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1565,6 +1769,8 @@ private fun ClassesSubSection(
     var section by remember { mutableStateOf(if (sectionsEnabled) "A" else "") }
     var teacherId by remember { mutableStateOf("") }
     var monthlyFee by remember { mutableStateOf("") }
+    var capacity by remember { mutableStateOf("") }
+    var coTeachers by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val teacherOptions = remember(snapshot.staff) {
         listOf("" to "Unassigned") + snapshot.staff.map { it.id to "${it.name} (${it.role})" }
@@ -1592,7 +1798,7 @@ private fun ClassesSubSection(
                 if (canWriteClasses) {
                     OutlinedButton(
                         onClick = {
-                            editing = null; name = ""; section = if (sectionsEnabled) "A" else ""; teacherId = ""; monthlyFee = ""
+                            editing = null; name = ""; section = if (sectionsEnabled) "A" else ""; teacherId = ""; monthlyFee = ""; capacity = ""; coTeachers = emptyList()
                             formOpen = !formOpen
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1680,6 +1886,31 @@ private fun ClassesSubSection(
                             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        OutlinedTextField(
+                            value = capacity,
+                            onValueChange = { capacity = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Capacity (blank = Unlimited)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Co-teachers / Managers", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                        if (snapshot.staff.isEmpty()) {
+                            Text("Add staff first to assign co-teachers.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(snapshot.staff) { member ->
+                                    val selected = coTeachers.contains(member.name)
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            coTeachers = if (selected) coTeachers - member.name else coTeachers + member.name
+                                        },
+                                        label = { Text(member.name) },
+                                    )
+                                }
+                            }
+                        }
                         Button(
                             onClick = {
                                 val t = snapshot.staff.firstOrNull { it.id == teacherId }
@@ -1691,6 +1922,8 @@ private fun ClassesSubSection(
                                         classTeacherId = t?.id,
                                         teacherName = t?.name.orEmpty(),
                                         monthlyFee = monthlyFee.toDoubleOrNull() ?: 0.0,
+                                        capacity = capacity.trim().toIntOrNull()?.takeIf { it > 0 },
+                                        coTeachers = coTeachers,
                                     )
                                 ) { ok ->
                                     if (ok) {
@@ -1728,6 +1961,8 @@ private fun ClassesSubSection(
                             section = if (sectionsEnabled) "A" else ""
                             teacherId = ""
                             monthlyFee = ""
+                            capacity = ""
+                            coTeachers = emptyList()
                             formOpen = true
                         }
                     } else null,
@@ -1746,7 +1981,7 @@ private fun ClassesSubSection(
                             color = SarthiColors.Ink,
                         )
                         Text(
-                            "Class Teacher: ${cls.teacherName.ifBlank { "Unassigned" }} · Fee ₹${cls.monthlyFee.toInt()}/mo",
+                            "Class Teacher: ${cls.teacherName.ifBlank { "Unassigned" }} · Fee ₹${cls.monthlyFee.toInt()}/mo · Capacity ${cls.capacity?.toString() ?: "Unlimited"}${if (!cls.coTeachers.isNullOrEmpty()) " · Co-teachers: ${cls.coTeachers!!.joinToString(", ")}" else ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = SarthiColors.InkSubtle,
                         )
@@ -1759,6 +1994,8 @@ private fun ClassesSubSection(
                                 section = cls.section
                                 teacherId = cls.classTeacherId.orEmpty()
                                 monthlyFee = if (cls.monthlyFee > 0) cls.monthlyFee.toInt().toString() else ""
+                                capacity = cls.capacity?.toString().orEmpty()
+                                coTeachers = cls.coTeachers.orEmpty()
                                 formOpen = true
                             }) {
                                 Icon(Icons.Outlined.Edit, contentDescription = "Edit class", tint = SarthiColors.Navy)
@@ -1831,6 +2068,14 @@ private fun StaffSubSection(
     var selectedClasses by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedSubjects by remember { mutableStateOf<List<String>>(emptyList()) }
     var customSubject by remember { mutableStateOf("") }
+    var department by remember { mutableStateOf("") }
+    var salary by remember { mutableStateOf("") }
+    var leaveBalance by remember { mutableStateOf("") }
+    var selectedModules by remember { mutableStateOf<List<String>>(listOf("attendance", "academics", "notices")) }
+    var payslipStaff by remember { mutableStateOf<StaffRecord?>(null) }
+    var leaveTargetId by remember { mutableStateOf("") }
+    var leaveDate by remember { mutableStateOf("") }
+    var leaveReason by remember { mutableStateOf("") }
     var photoUrl by remember { mutableStateOf<String?>(null) }
     var photoR2Key by remember { mutableStateOf<String?>(null) }
     var pendingDeletedPhotoKey by remember { mutableStateOf<String?>(null) }
@@ -1870,7 +2115,7 @@ private fun StaffSubSection(
                     OutlinedButton(
                         onClick = {
                             editing = null; name = ""; email = ""; role = "teacher"; phone = ""; cardCode = ""; cardUid = ""
-                            selectedClasses = emptyList(); selectedSubjects = emptyList()
+                            selectedClasses = emptyList(); selectedSubjects = emptyList(); department = ""; salary = ""; leaveBalance = ""; selectedModules = listOf("attendance", "academics", "notices")
                             photoUrl = null; photoR2Key = null; pendingDeletedPhotoKey = null
                             formOpen = !formOpen
                         },
@@ -2030,6 +2275,46 @@ private fun StaffSubSection(
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("Add") }
                         }
+                        OutlinedTextField(
+                            value = department,
+                            onValueChange = { department = it },
+                            label = { Text("Department") },
+                            placeholder = { Text(if (role == "teacher") "Academics" else "Administration") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = salary,
+                                onValueChange = { salary = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                label = { Text("Monthly Salary (₹)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = leaveBalance,
+                                onValueChange = { leaveBalance = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Leave Balance (days)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Text("Granted ERP Modules", style = MaterialTheme.typography.labelMedium, color = SarthiColors.Navy)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(listOf("billing", "admissions", "attendance", "academics", "notices", "inventory", "library", "cms")) { module ->
+                                val selected = selectedModules.contains(module)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        selectedModules = if (selected) selectedModules - module else selectedModules + module
+                                    },
+                                    label = { Text(module.replaceFirstChar { it.uppercase(Locale.US) }) },
+                                )
+                            }
+                        }
                         NfcRegisterStrip(
                             cardUid = cardUid,
                             cardCode = cardCode,
@@ -2053,8 +2338,12 @@ private fun StaffSubSection(
                                         phone = phone.trim(),
                                         cardCode = cardCode.trim(),
                                         cardUid = normUid.ifBlank { null },
+                                        department = department.trim().ifBlank { if (role == "teacher") "Academics" else "Administration" },
+                                        salary = salary.toDoubleOrNull() ?: 0.0,
+                                        leaveBalance = leaveBalance.toIntOrNull() ?: 0,
                                         assignedClasses = selectedClasses,
                                         assignedSubjects = selectedSubjects,
+                                        modules = selectedModules,
                                         photoUrl = photoUrl?.takeIf { it.isNotBlank() },
                                         photoR2Key = photoR2Key?.takeIf { it.isNotBlank() },
                                     )
@@ -2105,6 +2394,8 @@ private fun StaffSubSection(
                             cardUid = ""
                             selectedClasses = emptyList()
                             selectedSubjects = emptyList()
+                            department = ""; salary = ""; leaveBalance = ""
+                            selectedModules = listOf("attendance", "academics", "notices")
                             photoUrl = null
                             photoR2Key = null
                             pendingDeletedPhotoKey = null
@@ -2142,6 +2433,12 @@ private fun StaffSubSection(
                         if (!stf.email.isNullOrBlank()) {
                             Text(stf.email!!, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
                         }
+                        Text(
+                            "${stf.department.ifBlank { "No department" }} · Salary ₹${stf.salary.toInt()} · Leave bal: ${stf.leaveBalance}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SarthiColors.InkSubtle,
+                        )
+                        TextButton(onClick = { payslipStaff = stf }) { Text("View Payslip") }
                         if (stf.assignedSubjects.isNotEmpty() || stf.assignedClasses.isNotEmpty()) {
                             val displayClasses = stf.assignedClasses
                                 .map { splitClassTag(it, sectionsEnabled).let { (c, s) -> formatClassLabel(c, s, sectionsEnabled) } }
@@ -2171,6 +2468,10 @@ private fun StaffSubSection(
                                 cardUid = stf.cardUid.orEmpty()
                                 selectedClasses = stf.assignedClasses
                                 selectedSubjects = stf.assignedSubjects
+                                department = stf.department
+                                salary = if (stf.salary > 0) stf.salary.toInt().toString() else ""
+                                leaveBalance = stf.leaveBalance.toString()
+                                selectedModules = stf.modules
                                 photoUrl = stf.photoUrl
                                 photoR2Key = stf.photoR2Key
                                 pendingDeletedPhotoKey = null
@@ -2187,7 +2488,129 @@ private fun StaffSubSection(
                 HorizontalDivider(color = SarthiColors.Border)
                 }
             }
+
+            HorizontalDivider(color = SarthiColors.Border)
+            Text("Staff Leave Requests", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+            val allLeave = snapshot.staff.flatMap { member -> member.leaveRequests.map { member to it } }
+            if (allLeave.isEmpty()) {
+                Text("No staff leave requests waiting for review.", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+            } else {
+                allLeave.take(25).forEach { (member, leave) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${member.name} · ${leave.date}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
+                            Text("${leave.reason} · ${leave.status.replaceFirstChar { it.uppercase(Locale.US) }}", style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
+                        }
+                        if (canWriteStaff && leave.status == "pending") {
+                            TextButton(
+                                enabled = !isSaving,
+                                onClick = {
+                                    onSaveStaff(member.copy(
+                                        leaveBalance = maxOf(0, member.leaveBalance - 1),
+                                        leaveRequests = member.leaveRequests.map { r -> if (r.id == leave.id) r.copy(status = "approved") else r },
+                                    )) {}
+                                },
+                            ) { Text("Approve") }
+                            TextButton(
+                                enabled = !isSaving,
+                                onClick = {
+                                    onSaveStaff(member.copy(
+                                        leaveRequests = member.leaveRequests.map { r -> if (r.id == leave.id) r.copy(status = "rejected") else r },
+                                    )) {}
+                                },
+                            ) { Text("Reject", color = SarthiColors.DangerText) }
+                        }
+                    }
+                }
+            }
+            if (canWriteStaff && snapshot.staff.isNotEmpty()) {
+                SarthiDropdown(
+                    label = "New Leave For",
+                    selectedValue = leaveTargetId,
+                    options = listOf("" to "Select staff") + snapshot.staff.map { it.id to it.name },
+                    onSelect = { leaveTargetId = it },
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = leaveDate,
+                        onValueChange = { leaveDate = it },
+                        label = { Text("Leave Date *") },
+                        placeholder = { Text("2027-01-05") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = leaveReason,
+                        onValueChange = { leaveReason = it },
+                        label = { Text("Reason *") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Button(
+                    onClick = {
+                        val target = snapshot.staff.firstOrNull { it.id == leaveTargetId }
+                        if (target != null) {
+                            onSaveStaff(target.copy(
+                                leaveRequests = listOf(
+                                    LeaveRequest(id = newRecordId("lv"), date = leaveDate.trim(), reason = leaveReason.trim(), status = "pending")
+                                ) + target.leaveRequests,
+                            )) { ok ->
+                                if (ok) { leaveDate = ""; leaveReason = "" }
+                            }
+                        }
+                    },
+                    enabled = !isSaving && leaveTargetId.isNotBlank() && leaveDate.isNotBlank() && leaveReason.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Submit Leave Request") }
+            }
         }
+    }
+
+    payslipStaff?.let { stf ->
+        val payslipContext = LocalContext.current
+        AlertDialog(
+            onDismissRequest = { payslipStaff = null },
+            title = { Text("Salary Payslip", color = SarthiColors.Navy) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Employee: ${stf.name} (${stf.loginId})")
+                    Text("Role: ${stf.role} · Department: ${stf.department.ifBlank { "-" }}")
+                    Text("Leave Balance: ${stf.leaveBalance} days")
+                    Text("Monthly Salary: ₹${stf.salary.toInt()}", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
+                    if (stf.leaveRequests.isNotEmpty()) {
+                        Text("Leave requests: ${stf.leaveRequests.count { it.status == "pending" }} pending, ${stf.leaveRequests.count { it.status == "approved" }} approved, ${stf.leaveRequests.count { it.status == "rejected" }} rejected")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val text = "Salary Payslip\nEmployee: ${stf.name} (${stf.loginId})\nDepartment: ${stf.department}\nLeave Balance: ${stf.leaveBalance} days\nMonthly Salary: ₹${stf.salary.toInt()}"
+                    runCatching {
+                        payslipContext.startActivity(
+                            Intent.createChooser(
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Payslip - ${stf.name}")
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                },
+                                "Share payslip",
+                            )
+                        )
+                    }
+                }) { Text("Share") }
+            },
+            dismissButton = {
+                TextButton(onClick = { payslipStaff = null }) { Text("Close", color = SarthiColors.Navy) }
+            },
+        )
     }
 
     pendingDeleteStaff?.let { target ->

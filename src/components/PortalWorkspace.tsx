@@ -140,8 +140,8 @@ interface Props {
   onUpdateInventory: (it: InventoryItem) => void;
   onDeleteInventory: (id: string) => void;
   bills: FeeBill[];
-  onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
-  onMarkBillPaid: (billId: string) => void;
+  onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => Promise<void>;
+  onMarkBillPaid: (billId: string, billOverride?: FeeBill) => void;
   onReturnBill: (billId: string, reason: string) => void;
   onDeleteBill: (billId: string) => void;
   notices: NoticeRecord[];
@@ -1474,6 +1474,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               inventory={props.inventory}
               bills={props.bills}
               sectionsEnabled={areSectionsEnabled(props.settings)}
+              inventoryEnabled={props.settings.websiteConfig?.inventoryEnabled === true}
               currentUserRole={effectiveRole}
               onCreateBill={props.onCreateBill}
               onMarkBillPaid={props.onMarkBillPaid}

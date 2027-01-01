@@ -260,6 +260,10 @@ class ProductionAwsRepository(
         )
     }
 
+    override suspend fun retryNotification(idToken: String, notificationId: String) {
+        throw ApiException(503, "AWS Amplify notification retry endpoint is pending AppSync wiring.")
+    }
+
     override suspend fun resetStudentPassword(
         idToken: String,
         studentId: String,
@@ -412,6 +416,10 @@ class ProductionAwsRepository(
 
     override suspend fun updateFeeOffer(idToken: String, offer: FeeOfferDto): FeeOfferDto {
         throw ApiException(503, "AWS Amplify fee offer update is pending AppSync wiring.")
+    }
+
+    override suspend fun deleteFeeOffer(idToken: String, offerId: String) {
+        throw ApiException(503, "AWS Amplify fee offer deletion is pending AppSync wiring.")
     }
 
     override suspend fun calculateFeeQuote(request: FeeQuoteRequest, bearerToken: String?): FeeQuoteDto {

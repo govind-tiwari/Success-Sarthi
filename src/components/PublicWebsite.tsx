@@ -733,8 +733,8 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                           srcSet={getLocalResponsiveSrcSet(photo.mediaUrl)}
                           sizes="(max-width: 768px) 100vw, 33vw"
                           r2Key={photo.r2Key}
-                          alt={photo.title}
-                          fallbackLabel={photo.title}
+                          alt={photo.title || 'Campus gallery photo'}
+                          fallbackLabel={photo.title || 'Campus photo'}
                           schoolLogoUrl={settings.schoolLogoUrl}
                           schoolName={settings.schoolName}
                           className="h-full w-full object-cover transition-[scale] duration-300 motion-reduce:transition-none group-hover:scale-[1.02]"
@@ -744,13 +744,19 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                           decoding="async"
                         />
                       </div>
-                      <figcaption className="mt-3">
-                        <p className={`text-xs ${tone.muted}`}>{photo.category}</p>
-                        <p className={`mt-0.5 text-sm font-semibold ${sec.backgroundTone === 'navy' ? 'text-white' : 'text-slate-900'}`}>
-                          {photo.title}
-                        </p>
-                        <p className={`mt-1 text-xs leading-relaxed ${tone.subtext}`}>{photo.subtitle}</p>
-                      </figcaption>
+                      {(photo.category || photo.title || photo.subtitle) && (
+                        <figcaption className="mt-3">
+                          {photo.category && <p className={`text-xs ${tone.muted}`}>{photo.category}</p>}
+                          {photo.title && (
+                            <p className={`mt-0.5 text-sm font-semibold ${sec.backgroundTone === 'navy' ? 'text-white' : 'text-slate-900'}`}>
+                              {photo.title}
+                            </p>
+                          )}
+                          {photo.subtitle && (
+                            <p className={`mt-1 text-xs leading-relaxed ${tone.subtext}`}>{photo.subtitle}</p>
+                          )}
+                        </figcaption>
+                      )}
                     </figure>
                   ))}
                 </div>

@@ -26,7 +26,7 @@ import {
   upsertErpRecord,
   upsertErpRecords,
 } from './lib/db/provider';
-import { areSectionsEnabled, computeToppers, downloadJsonFile, formatClassLabel } from './lib/erpHelpers';
+import { areSectionsEnabled, computeToppers, downloadJsonFile, formatClassLabel, newRecordId } from './lib/erpHelpers';
 import {
   DEFAULT_WEBSITE_CONFIG,
   INITIAL_ACADEMICS,
@@ -452,13 +452,15 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
   };
 
-  const persistOne = <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string) => {
+  const persistOne = async <T extends { id: string }>(collection: ErpCollectionKey, record: T, label: string): Promise<void> => {
     if (!hydrated) return;
-    upsertErpRecord(collection, record)
+    await upsertErpRecord(collection, record)
       .then(() => flashStatus(`Saved ${label}`))
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
         flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
+        // Roll optimistic state back to the shared server truth.
+        void hydrateSnapshot();
       });
   };
 
@@ -469,6 +471,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       .catch((err) => {
         console.error(`Failed saving ${collection}:`, err);
         flashStatus(`Save error (${label}): ${err instanceof Error ? err.message : 'Please retry'}`);
+        void hydrateSnapshot();
       });
   };
 
@@ -913,12 +916,21 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', onFocus);
-    const interval = window.setInterval(() => runSilentSync(false), SYNC_INTERVAL_MS);
+    // Jittered polling so several admin sessions do not hit the snapshot
+    // endpoint in lockstep; hidden/offline tabs already skip in runSilentSync.
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        runSilentSync(false);
+        schedule();
+      }, SYNC_INTERVAL_MS + Math.floor(Math.random() * 15_000));
+    };
+    schedule();
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onFocus);
-      window.clearInterval(interval);
+      window.clearTimeout(timer);
     };
   }, [
     hydrateSnapshot,
@@ -1502,7 +1514,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     const actorName = user?.displayName || user?.email || 'Admin';
     const actorRole = user?.role === 'admin' ? 'Admin' : 'Staff';
     const entry: AuditEntry = {
-      id: `aud-${Date.now()}-${Math.floor(Math.random() * 100)}`,
+      id: newRecordId('aud'),
       actorName,
       actorRole,
       action,
@@ -1559,9 +1571,11 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
   };
 
   // Billing handlers
-  const handleCreateBill = (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => {
-    setBills((prev) => [bill, ...prev]);
-    persistOne('bills', bill, bill.billNumber);
+  const handleCreateBill = async (bill: FeeBill, stockChanges: { sku: string; qty: number }[]): Promise<void> => {
+    setBills((prev) => [bill, ...prev.filter((b) => b.id !== bill.id)]);
+    // Await the bill row first: gateway verification looks the bill up
+    // server-side, so verifying before this resolves always 404s.
+    await persistOne('bills', bill, bill.billNumber);
 
     if (stockChanges.length > 0) {
       setInventory((prev) => {
@@ -1595,11 +1609,15 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     }
   };
 
-  const handleMarkBillPaid = (billId: string) => {
-    const target = bills.find((b) => b.id === billId);
-    if (!target) return;
+  const handleMarkBillPaid = (billId: string, billOverride?: FeeBill) => {
+    const target = billOverride ?? bills.find((b) => b.id === billId);
+    if (!target || target.status === 'paid') return;
     const updated: FeeBill = { ...target, status: 'paid' };
-    setBills((prev) => prev.map((b) => (b.id === billId ? updated : b)));
+    setBills((prev) =>
+      prev.some((b) => b.id === billId)
+        ? prev.map((b) => (b.id === billId ? updated : b))
+        : [updated, ...prev]
+    );
     persistOne('bills', updated, updated.billNumber);
 
     const tuitionTotal = target.items
@@ -1619,7 +1637,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
 
   const handleReturnBill = (billId: string, reason: string) => {
     const target = bills.find((b) => b.id === billId);
-    if (!target) return;
+    if (!target || target.status !== 'paid') return;
     const updatedBill: FeeBill = { ...target, status: 'returned', reason };
     setBills((prev) => prev.map((b) => (b.id === billId ? updatedBill : b)));
     persistOne('bills', updatedBill, updatedBill.billNumber);
@@ -1662,7 +1680,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     const clsMatch = classes.find((c) => c.name === adm.targetClass);
     const classCount = students.filter((s) => s.className === adm.targetClass).length;
     const newStu: StudentRecord = {
-      id: `stu-${Date.now()}`,
+      id: newRecordId('stu'),
       schoolId: settings.schoolId,
       loginId: allocatedId,
       name: adm.applicantName,
@@ -2063,8 +2081,28 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
           onReturnBill={handleReturnBill}
           onDeleteBill={(id) => {
             const snapshot = bills;
+            const target = bills.find((b) => b.id === id);
             setBills((prev) => prev.filter((b) => b.id !== id));
             removeOne('bills', id, 'bill', () => setBills(snapshot));
+            // A pending bill already decremented stock at creation; deleting
+            // it must restore stock or inventory leaks.
+            if (target && target.status === 'pending') {
+              const skuLines = target.items.filter((i) => i.sku);
+              if (skuLines.length > 0) {
+                setInventory((prev) => {
+                  const changed: InventoryItem[] = [];
+                  const next = prev.map((inv) => {
+                    const line = skuLines.find((l) => l.sku === inv.sku);
+                    if (!line) return inv;
+                    const updatedInv = { ...inv, stock: inv.stock + line.qty };
+                    changed.push(updatedInv);
+                    return updatedInv;
+                  });
+                  persistMany('inventory', changed, 'restored stock');
+                  return next;
+                });
+              }
+            }
           }}
           notices={notices}
           onAddNotice={(n) => {

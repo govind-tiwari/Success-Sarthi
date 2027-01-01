@@ -4,7 +4,6 @@ import { formatClassLabel } from '@/lib/erpHelpers';
 import {
   getActiveStaffProfilesByRoles,
   resolveClassTeacherRecipients,
-  resolveNoticeRecipients,
   resolveStaffProfileRecipient,
   type NotificationEventType,
   type NotificationRecipient,
@@ -26,6 +25,7 @@ import {
   getActiveAdminEmails,
   loadNotificationDirectory,
 } from './notifications';
+import { dispatchNotice } from './noticeDispatch';
 import {
   dispatchResendEmail,
   getAuthorizedAdminEmail,
@@ -574,29 +574,13 @@ export async function notifyErpCollectionMutation(
       const notice = raw as unknown as NoticeRecord;
       if (prev && prev.status === 'sent' && notice.status === 'sent') continue;
       if (notice.status !== 'sent') continue;
-      const recipients = resolveNoticeRecipients({
-        audience: notice.audience,
-        targetValue: notice.targetValue,
-        students: dir.students,
-        classes: dir.classes,
-        staff: dir.staff,
-        profiles: dir.profiles,
-      });
-      await dispatchBusinessNotification(supabase, {
+      // Channel is honoured server-side: portal_push/both send push,
+      // whatsapp/both queue WhatsApp outbox rows (see noticeDispatch).
+      await dispatchNotice(supabase, {
         schoolId,
-        eventType: 'notices.published',
-        entityId: notice.id,
-        title: notice.title,
-        body: notice.body,
-        recipients,
+        notice,
         actorId,
-        actorName: notice.senderName || actorName,
-        actionRoute: 'notices',
-        data: {
-          noticeId: notice.id,
-          audience: notice.audience,
-          targetValue: notice.targetValue,
-        },
+        actorName,
       });
     } else if (collection === 'academics') {
       const item = raw as unknown as AcademicItem;

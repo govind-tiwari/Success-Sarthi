@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Download, Loader2, Package, Printer, Receipt, RotateCcw, Search, Trash2 } from 'lucide-react';
-import { formatClassLabel } from '../../lib/erpHelpers';
+import { formatClassLabel, newRecordId } from '../../lib/erpHelpers';
+import { auth } from '../../lib/firebase';
 import type { FeeBill, InventoryItem, SchoolClass, StudentRecord } from '../../types/erp';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
 import { AdminPageHeader } from '../ui/AdminPrimitives';
@@ -19,9 +20,11 @@ interface Props {
   inventory: InventoryItem[];
   bills: FeeBill[];
   sectionsEnabled?: boolean;
+  /** Website Builder toggle: when false, inventory items are not sellable here. */
+  inventoryEnabled?: boolean;
   currentUserRole?: string;
-  onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => void;
-  onMarkBillPaid: (billId: string) => void;
+  onCreateBill: (bill: FeeBill, stockChanges: { sku: string; qty: number }[]) => Promise<void>;
+  onMarkBillPaid: (billId: string, billOverride?: FeeBill) => void;
   onReturnBill: (billId: string, reason: string) => void;
   onDeleteBill: (billId: string) => void;
   onAddAudit: (action: string, entityType: string, entityId: string, reason: string) => void;
@@ -34,6 +37,7 @@ export const BillingCounterModule: React.FC<Props> = ({
   inventory,
   bills,
   sectionsEnabled = true,
+  inventoryEnabled = false,
   currentUserRole,
   onCreateBill,
   onMarkBillPaid,
@@ -45,6 +49,7 @@ export const BillingCounterModule: React.FC<Props> = ({
   const [pendingVerificationsCount, setPendingVerificationsCount] = useState(0);
   const [lookup, setLookup] = useState(students[0]?.loginId || '');
   const [includeTuition, setIncludeTuition] = useState(true);
+  const [tuitionAmountText, setTuitionAmountText] = useState('');
   const [selectedSkus, setSelectedSkus] = useState<string[]>([]);
   const [discount, setDiscount] = useState(0);
   const [lateFee, setLateFee] = useState(0);
@@ -77,15 +82,49 @@ export const BillingCounterModule: React.FC<Props> = ({
 
   const noLookupMatch = lookup.trim().length > 0 && !matchedStudent;
 
-  const sellableItems = inventory.filter((i) => i.kind === 'book_set' || i.kind === 'book' || i.kind === 'stationery' || i.kind === 'uniform');
+  // Sellable only when the PUBLISHED builder config enables inventory
+  // (the inventoryEnabled prop comes from published settings; a draft
+  // toggle alone never makes items sellable), with stock and SKU present.
+  const sellableItems = !inventoryEnabled
+    ? []
+    : inventory.filter(
+        (i) =>
+          (i.kind === 'book_set' || i.kind === 'book' || i.kind === 'stationery' || i.kind === 'uniform') &&
+          i.stock > 0 &&
+          i.sku.trim() !== '' &&
+          i.price >= 0
+      );
+
+  // Zero feeDue never silently charges a hardcoded amount. Suggest the
+  // class monthly fee in an editable field; staff confirm the exact amount.
+  const suggestedTuition = useMemo(() => {
+    if (!matchedStudent || matchedStudent.feeDue > 0) return 0;
+    const cls =
+      classes.find(
+        (c) =>
+          c.name.toLowerCase() === matchedStudent.className.toLowerCase() &&
+          (c.section || '').toLowerCase() === (matchedStudent.section || '').toLowerCase()
+      ) || classes.find((c) => c.name.toLowerCase() === matchedStudent.className.toLowerCase());
+    return cls?.monthlyFee && cls.monthlyFee > 0 ? cls.monthlyFee : 0;
+  }, [matchedStudent, classes]);
+
+  useEffect(() => {
+    setTuitionAmountText(suggestedTuition > 0 ? String(suggestedTuition) : '');
+  }, [matchedStudent?.id, suggestedTuition]);
+
+  const tuitionPrice = !matchedStudent
+    ? 0
+    : matchedStudent.feeDue > 0
+      ? matchedStudent.feeDue
+      : Math.max(0, Number(tuitionAmountText) || 0);
 
   const cartItems = useMemo(() => {
     const lines: { label: string; qty: number; price: number; sku?: string }[] = [];
-    if (includeTuition && matchedStudent) {
+    if (includeTuition && matchedStudent && tuitionPrice > 0) {
       lines.push({
         label: `School Fee Due (${formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled)})`,
         qty: 1,
-        price: matchedStudent.feeDue > 0 ? matchedStudent.feeDue : 3200,
+        price: tuitionPrice,
       });
     }
     selectedSkus.forEach((sku) => {
@@ -93,7 +132,7 @@ export const BillingCounterModule: React.FC<Props> = ({
       if (inv) lines.push({ label: inv.title, qty: 1, price: inv.price, sku: inv.sku });
     });
     return lines;
-  }, [includeTuition, matchedStudent, selectedSkus, sellableItems]);
+  }, [includeTuition, matchedStudent, selectedSkus, sellableItems, sectionsEnabled, tuitionPrice]);
 
   const subtotal = cartItems.reduce((sum, item) => sum + item.price * item.qty, 0);
   const total = Math.max(0, subtotal - Number(discount || 0) + Number(lateFee || 0));
@@ -117,56 +156,51 @@ export const BillingCounterModule: React.FC<Props> = ({
 
   const handleIssueBill = async () => {
     if (!matchedStudent || cartItems.length === 0 || isIssuing) return;
+    if (includeTuition && tuitionPrice <= 0) {
+      setFeedback({
+        tone: 'err',
+        text: 'No fee due is recorded for this student. Enter and confirm the exact tuition amount before billing.',
+      });
+      return;
+    }
     setIsIssuing(true);
     setFeedback(null);
     try {
-      const billNumber = `SS-2026-${Math.floor(1000 + Math.random() * 8999)}`;
-      let gatewayEventId: string | undefined;
+      const billNumber = `SS-2026-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const orderId = gatewayOrderId.trim();
+      const paymentId = gatewayPaymentId.trim();
+      const signature = gatewaySignature.trim();
+      const hasAnyGatewayField = Boolean(orderId || paymentId || signature);
+      const wantsGatewayVerify =
+        billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree') && hasAnyGatewayField;
 
-      if (billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')) {
-        const orderId = gatewayOrderId.trim();
-        const paymentId = gatewayPaymentId.trim();
-        const signature = gatewaySignature.trim();
-        const hasAnyGatewayField = Boolean(orderId || paymentId || signature);
-        if (hasAnyGatewayField) {
-          if (!orderId || !paymentId || !signature) {
-            setFeedback((prev) => ({
-              tone: 'err',
-              text: 'To cryptographically verify an online payment, enter Order ID, Payment ID, and Signature together (or leave all three blank to record as a manual counter reference).',
-              seq: (prev?.seq ?? 0) + 1,
-            }));
-            return;
-          }
-          const res = await fetch('/api/payments/verify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              gateway: paymentMode,
-              orderId,
-              paymentId,
-              signature,
-              billNumber,
-              amount: total,
-            }),
-          });
-          const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
-          if (!res.ok || !verify?.verified) {
-            setFeedback((prev) => ({
-              tone: 'err',
-              text: `Payment verification failed: ${verify?.error || `HTTP ${res.status}`}`,
-              seq: (prev?.seq ?? 0) + 1,
-            }));
-            return;
-          }
-          gatewayEventId = paymentId;
-        } else {
-          // Manual counter entry without online gateway signature
-          gatewayEventId = `manual_ref_${paymentMode}_${billNumber}`;
-        }
+      if (wantsGatewayVerify && (!orderId || !paymentId || !signature)) {
+        setFeedback((prev) => ({
+          tone: 'err',
+          text: 'To cryptographically verify an online payment, enter Order ID, Payment ID, and Signature together (or leave all three blank to record as a manual counter reference).',
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        return;
+      }
+      if (wantsGatewayVerify && paymentMode !== 'razorpay') {
+        // The server verifier only implements Razorpay HMAC today. Do not
+        // pretend a Cashfree signature was verified; manual reference only.
+        setFeedback((prev) => ({
+          tone: 'err',
+          text: 'Cashfree signature verification is not configured on the server. Leave the three verification fields blank to record a manual counter reference, or use Razorpay verification.',
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+        return;
       }
 
+      const gatewayEventId = wantsGatewayVerify
+        ? paymentId
+        : billStatus === 'paid' && (paymentMode === 'razorpay' || paymentMode === 'cashfree')
+          ? `manual_ref_${paymentMode}_${billNumber}`
+          : undefined;
+
       const bill: FeeBill = {
-        id: `bil-${Date.now()}`,
+        id: newRecordId('bil'),
         schoolId,
         billNumber,
         studentId: matchedStudent.id,
@@ -178,18 +212,66 @@ export const BillingCounterModule: React.FC<Props> = ({
         lateFee: Number(lateFee || 0),
         total,
         paymentMode,
-        status: billStatus,
+        // Gateway-verified bills start pending: the verifier looks the bill
+        // up server-side and marks it paid only after the HMAC check passes.
+        status: wantsGatewayVerify ? 'pending' : billStatus,
         gatewayEventId,
         dateKey: new Date().toISOString().slice(0, 10),
         createdAt: new Date().toISOString().slice(0, 10),
       };
 
-      onCreateBill(
+      await onCreateBill(
         bill,
-        selectedSkus.map((sku) => ({ sku, qty: 1 }))
+        inventoryEnabled ? selectedSkus.map((sku) => ({ sku, qty: 1 })) : []
       );
-      onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${billStatus} bill ₹${total} via ${paymentMode.toUpperCase()}`);
-      setActiveReceipt(bill);
+
+      let finalBill = bill;
+      if (wantsGatewayVerify) {
+        const token = await auth.currentUser?.getIdToken?.().catch(() => undefined);
+        if (!token) {
+          setFeedback((prev) => ({
+            tone: 'err',
+            text: `Bill ${billNumber} saved as PENDING, but payment was not verified: staff sign-in token unavailable. Sign in again, then verify or mark paid manually.`,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+          setActiveReceipt(bill);
+          return;
+        }
+        const res = await fetch('/api/payments/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            gateway: paymentMode,
+            eventId: paymentId,
+            orderId,
+            paymentId,
+            signature,
+            billNumber,
+            amount: total,
+            schoolId,
+          }),
+        });
+        const verify = (await res.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
+        if (!res.ok || !verify?.verified) {
+          setFeedback((prev) => ({
+            tone: 'err',
+            text: `Bill ${billNumber} saved as PENDING. Payment verification failed: ${verify?.error || `HTTP ${res.status}`}. The bill was not marked paid.`,
+            seq: (prev?.seq ?? 0) + 1,
+          }));
+          setActiveReceipt(bill);
+          return;
+        }
+        finalBill = { ...bill, status: 'paid' };
+        // Server already marked the stored bill paid; this settles feeDue
+        // locally/server-side exactly like a manual mark-paid.
+        onMarkBillPaid(bill.id, bill);
+      }
+
+      onAddAudit('ISSUE_BILL', 'bill', billNumber, `Issued ${finalBill.status} bill ₹${total} via ${paymentMode.toUpperCase()}`);
+      setActiveReceipt(finalBill);
       setSelectedSkus([]);
       setDiscount(0);
       setLateFee(0);
@@ -199,10 +281,12 @@ export const BillingCounterModule: React.FC<Props> = ({
       const refNote =
         gatewayEventId && gatewayEventId.startsWith('manual_ref_')
           ? ' (recorded as manual payment reference — unverified online)'
-          : '';
+          : wantsGatewayVerify
+            ? ' (gateway signature verified)'
+            : '';
       setFeedback((prev) => ({
         tone: 'ok',
-        text: `Bill ${billNumber} issued (${billStatus.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.`,
+        text: `Bill ${billNumber} issued (${finalBill.status.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.`,
         seq: (prev?.seq ?? 0) + 1,
       }));
     } catch (err) {
@@ -346,9 +430,32 @@ export const BillingCounterModule: React.FC<Props> = ({
 
           <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
             <input type="checkbox" checked={includeTuition} onChange={(e) => setIncludeTuition(e.target.checked)} />
-            Include pending tuition fee ({matchedStudent?.feeDue ? `₹${matchedStudent.feeDue}` : '₹3,200 standard monthly'})
+            {matchedStudent && matchedStudent.feeDue > 0
+              ? `Include pending tuition fee (₹${matchedStudent.feeDue})`
+              : 'Include tuition fee (no dues recorded; confirm amount below)'}
           </label>
+          {includeTuition && matchedStudent && matchedStudent.feeDue <= 0 && (
+            <div>
+              <label htmlFor="billing-tuition-amount" className="block text-xs font-medium text-slate-700">
+                Tuition amount to charge (₹) *
+              </label>
+              <input
+                id="billing-tuition-amount"
+                type="number"
+                min={0}
+                value={tuitionAmountText}
+                onChange={(e) => setTuitionAmountText(e.target.value)}
+                aria-invalid={tuitionPrice <= 0}
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs tabular-nums"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                No fee due is recorded for this student. The class monthly fee is suggested; edit and confirm
+                the exact amount before billing. No standard amount is charged automatically.
+              </p>
+            </div>
+          )}
 
+          {inventoryEnabled && (
           <div>
             <p className="text-xs font-medium text-slate-700">Add Books, Stationery & Uniforms</p>
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -385,6 +492,7 @@ export const BillingCounterModule: React.FC<Props> = ({
               )}
             </div>
           </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
             <div>
@@ -754,7 +862,10 @@ export const BillingCounterModule: React.FC<Props> = ({
           <p className="text-slate-600">
             Cryptographic payment verification on <span className="font-mono">/api/payments/verify</span> requires a valid{' '}
             <span className="font-mono">orderId</span>, <span className="font-mono">paymentId</span>, and{' '}
-            <span className="font-mono">signature</span> from Razorpay/Cashfree Checkout. Synthetic webhook replay from the counter is disabled.
+            <span className="font-mono">signature</span> from Razorpay Checkout plus the server{' '}
+            <span className="font-mono">RAZORPAY_KEY_SECRET</span>. The bill is saved pending first and marked paid
+            only after verification passes. Cashfree verification is not configured; Cashfree entries are manual
+            counter references only.
           </p>
         </div>
       </details>
