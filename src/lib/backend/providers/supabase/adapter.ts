@@ -41,10 +41,25 @@ function mapSupabaseRole(raw?: string, email?: string | null, emailVerified?: bo
 }
 
 export class SupabaseBackendAdapter implements BackendAdapter {
-  readonly kind = 'supabase' as const;
-  readonly displayName = 'Supabase (PostgreSQL + Auth + Storage — UAT)';
-
   private activeSchoolId?: string;
+
+  private get usePostgresApi() {
+    return Boolean(getPublicEnvironment().usePostgresApi);
+  }
+
+  get kind() {
+    return this.usePostgresApi ? ('aws' as const) : ('supabase' as const);
+  }
+
+  get displayName() {
+    return this.usePostgresApi
+      ? 'AWS PostgreSQL + Firebase Auth (Production)'
+      : 'Supabase (PostgreSQL + Auth + Storage — UAT)';
+  }
+
+  private get backendLabel() {
+    return this.usePostgresApi ? 'PostgreSQL' : 'Supabase';
+  }
 
   setActiveSchoolId(schoolId: string): void {
     this.activeSchoolId = schoolId.trim() || undefined;
@@ -56,7 +71,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
 
   private get useFirebaseAuth() {
     const env = getPublicEnvironment();
-    return env.appEnv !== 'production' && env.authProvider !== 'supabase';
+    return Boolean(env.usePostgresApi) || (env.appEnv !== 'production' && env.authProvider !== 'supabase');
   }
 
   async getCurrentUser(): Promise<AppUser | null> {
@@ -229,7 +244,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
       throw new Error(
         errBody?.error ||
-          `Failed to load ERP data for "${this.schoolId}" from Supabase (HTTP ${res.status}).`
+          `Failed to load ERP data for "${this.schoolId}" from ${this.backendLabel} (HTTP ${res.status}).`
       );
     }
 
@@ -333,8 +348,11 @@ export class SupabaseBackendAdapter implements BackendAdapter {
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { id?: string; storedIn?: string; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Failed to submit admission enquiry to Supabase.');
-      return { id: String(data.id), storedIn: data.storedIn || 'Supabase PostgreSQL (UAT)' };
+      if (!res.ok) throw new Error(data.error || `Failed to submit admission enquiry to ${this.backendLabel}.`);
+      return {
+        id: String(data.id),
+        storedIn: data.storedIn || (this.usePostgresApi ? 'AWS PostgreSQL (Production)' : 'Supabase PostgreSQL (UAT)'),
+      };
     }
     const supabase = getSupabaseBrowserClient();
     const id = `adm_${Date.now()}`;
@@ -393,7 +411,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Failed to save settings to Supabase.');
+        throw new Error(data.error || `Failed to save settings to ${this.backendLabel}.`);
       }
       return;
     }
@@ -429,7 +447,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || 'Failed to append audit log to Supabase.');
+        throw new Error(data.error || `Failed to append audit log to ${this.backendLabel}.`);
       }
       return;
     }
@@ -528,7 +546,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || `Failed to save ${collection} to Supabase.`);
+        throw new Error(data.error || `Failed to save ${collection} to ${this.backendLabel}.`);
       }
       return;
     }
@@ -597,7 +615,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       );
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error || `Failed to delete ${collection} record from Supabase.`);
+        throw new Error(data.error || `Failed to delete ${collection} record from ${this.backendLabel}.`);
       }
       return;
     }
@@ -663,7 +681,7 @@ export class SupabaseBackendAdapter implements BackendAdapter {
       return { studentId: String(data.studentId), nextSeq: Number(data.nextSeq) };
     }
     if (this.useFirebaseAuth) {
-      throw new Error(data.error || 'Failed to allocate next student ID from Supabase.');
+      throw new Error(data.error || `Failed to allocate next student ID from ${this.backendLabel}.`);
     }
 
     const cfg = currentSettings ?? (await this.loadSchoolSettings());

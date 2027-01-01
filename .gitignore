@@ -12,6 +12,9 @@ next-env.d.ts
 
 # Deployment / Local state
 .vercel/
+/.amplify/
+amplify.local.json
+.secrets/
 
 # Android / Gradle local build outputs & AI Studio root artifacts
 # (CRITICAL: keeping root /app/ out of Git prevents Next.js from ignoring src/app/)

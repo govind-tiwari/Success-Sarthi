@@ -10,6 +10,7 @@ export interface PublicEnvironmentConfig {
   authProvider: AuthProviderKind;
   storageProvider: StorageProviderKind;
   schoolId: string;
+  usePostgresApi?: boolean;
   supabaseUrl?: string;
   supabaseAnonKey?: string;
   awsRegion?: string;
@@ -28,7 +29,7 @@ export function resolveAppEnvironment(raw?: string): AppEnvironment {
 export function resolveBackendProvider(appEnv: AppEnvironment): BackendProviderKind {
   const explicit = (process.env.NEXT_PUBLIC_BACKEND_PROVIDER ?? process.env.BACKEND_PROVIDER ?? '').trim().toLowerCase();
 
-  // Strict environment isolation: Production MUST use AWS and NEVER Supabase or local.
+  // Strict environment isolation: Production MUST use AWS (incl. AWS-managed PostgreSQL) and NEVER Supabase or local.
   if (appEnv === 'production') {
     if (explicit === 'supabase' || explicit === 'firebase' || explicit === 'local') {
       throw new Error(
@@ -40,7 +41,7 @@ export function resolveBackendProvider(appEnv: AppEnvironment): BackendProviderK
 
   // Strict environment isolation: UAT MUST use Supabase and NEVER Production AWS.
   if (appEnv === 'uat') {
-    if (explicit === 'aws' || explicit === 'local') {
+    if (explicit === 'aws' || explicit === 'postgres' || explicit === 'local') {
       throw new Error(
         `[Environment Isolation Error] UAT environment cannot use backend provider "${explicit}". UAT must use "supabase".`
       );
@@ -48,14 +49,21 @@ export function resolveBackendProvider(appEnv: AppEnvironment): BackendProviderK
     return 'supabase';
   }
 
-  // Development may select supabase, aws, or local preview.
+  // Development may select supabase, aws, postgres (mapped to aws), or local preview.
   if (explicit === 'supabase' || explicit === 'aws' || explicit === 'local') {
     return explicit;
+  }
+  if (explicit === 'postgres') {
+    return 'aws';
   }
   if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
     return 'supabase';
   }
-  if (process.env.NEXT_PUBLIC_AWS_APPSYNC_ENDPOINT || process.env.AWS_APPSYNC_ENDPOINT) {
+  if (
+    process.env.NEXT_PUBLIC_AWS_APPSYNC_ENDPOINT ||
+    process.env.AWS_APPSYNC_ENDPOINT ||
+    process.env.DATABASE_URL
+  ) {
     return 'aws';
   }
   return 'local';
@@ -154,11 +162,17 @@ export function resolveAuthProvider(appEnv: AppEnvironment, _backendProvider: Ba
   return 'firebase';
 }
 
+export function isPostgresBackendMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = (env.NEXT_PUBLIC_BACKEND_PROVIDER ?? env.BACKEND_PROVIDER ?? '').trim().toLowerCase();
+  return explicit === 'postgres';
+}
+
 export function getPublicEnvironment(): PublicEnvironmentConfig {
   const appEnv = resolveAppEnvironment();
   const backendProvider = resolveBackendProvider(appEnv);
   const authProvider = resolveAuthProvider(appEnv, backendProvider);
   const storageProvider = resolveStorageProvider(appEnv);
+  const usePostgresApi = isPostgresBackendMode();
 
   return {
     appEnv,
@@ -166,6 +180,7 @@ export function getPublicEnvironment(): PublicEnvironmentConfig {
     authProvider,
     storageProvider,
     schoolId: process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi',
+    usePostgresApi,
     // Strictly never populate Supabase keys in production builds.
     supabaseUrl: appEnv === 'production' ? undefined : process.env.NEXT_PUBLIC_SUPABASE_URL || undefined,
     supabaseAnonKey: appEnv === 'production' ? undefined : process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || undefined,

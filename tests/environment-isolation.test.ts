@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   assertEnvironmentIsolation,
+  isPostgresBackendMode,
   resolveAppEnvironment,
   resolveAuthProvider,
   resolveBackendProvider,
@@ -74,6 +75,13 @@ test('Provider resolution blocks cross-environment overrides', () => {
 
     process.env.NEXT_PUBLIC_BACKEND_PROVIDER = 'aws';
     assert.throws(() => resolveBackendProvider('uat'), /cannot use backend provider "aws"/i);
+
+    process.env.NEXT_PUBLIC_BACKEND_PROVIDER = 'postgres';
+    assert.equal(resolveBackendProvider('production'), 'aws');
+    assert.equal(resolveBackendProvider('development'), 'aws');
+    assert.equal(isPostgresBackendMode({ NEXT_PUBLIC_BACKEND_PROVIDER: 'postgres' }), true);
+    assert.equal(isPostgresBackendMode({ NEXT_PUBLIC_BACKEND_PROVIDER: 'aws' }), false);
+    assert.throws(() => resolveBackendProvider('uat'), /cannot use backend provider "postgres"/i);
   } finally {
     if (prev === undefined) delete process.env.NEXT_PUBLIC_BACKEND_PROVIDER;
     else process.env.NEXT_PUBLIC_BACKEND_PROVIDER = prev;

@@ -4,6 +4,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import firebaseConfig from '../../../firebase-applet-config.json';
 import { resolveAppEnvironment } from '@/lib/config/environment';
+import { getAmplifyGen3BackendClient } from '@/lib/db/amplifyBackendClient';
+import { getAwsPostgresClient } from '@/lib/db/pgClient';
 import { isOwnerRole, isSuperAdminRole } from '@/lib/auth/permissions';
 import type { ApprovalStatus, UserRole } from '@/types/erp';
 import {
@@ -94,6 +96,17 @@ export function getServerSupabaseForUat(): {
   supabase?: SupabaseClient;
   errorResponse?: NextResponse;
 } {
+  // 1. AWS Amplify Gen 3 managed PostgreSQL (SigV4 service_role via auto-injected AMPLIFY_BACKEND_URL).
+  const amplifyClient = getAmplifyGen3BackendClient();
+  if (amplifyClient) {
+    return { supabase: amplifyClient as unknown as SupabaseClient };
+  }
+  // 2. Direct PostgreSQL connection via DATABASE_URL (Amazon RDS / external / local Postgres).
+  const pgClient = getAwsPostgresClient();
+  if (pgClient) {
+    return { supabase: pgClient as unknown as SupabaseClient };
+  }
+  // 3. Supabase UAT fallback (strictly disabled in Production).
   if (resolveAppEnvironment() === 'production') {
     return {
       errorResponse: NextResponse.json(

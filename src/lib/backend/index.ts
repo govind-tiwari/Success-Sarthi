@@ -17,10 +17,13 @@ let cachedAdapter: BackendAdapter | null = null;
 export function getBackendAdapter(): BackendAdapter {
   if (cachedAdapter) return cachedAdapter;
 
-  const { appEnv, backendProvider } = getPublicEnvironment();
+  const { appEnv, backendProvider, usePostgresApi } = getPublicEnvironment();
 
   if (appEnv === 'production') {
-    cachedAdapter = new AwsBackendAdapter();
+    // When running AWS PostgreSQL mode (NEXT_PUBLIC_BACKEND_PROVIDER=postgres), route through the
+    // Firebase-authenticated server API adapter (/api/uat/erp backed by pgClient / Amplify Postgres)
+    // instead of the legacy AppSync/DynamoDB AwsBackendAdapter.
+    cachedAdapter = usePostgresApi ? new SupabaseBackendAdapter() : new AwsBackendAdapter();
     return cachedAdapter;
   }
 

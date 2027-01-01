@@ -1,0 +1,16 @@
+{
+  // AWS Amplify Gen 3 configuration for Success Sarthi
+  // Next.js 16.5.3 SSR + Amplify Gen 3 managed PostgreSQL (Basic $0/mo plan)
+  // Authentication stays on Firebase Auth; file storage stays on Cloudflare R2.
+  "name": "success-sarthi",
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {},
+  "env": {
+    "preview": {},
+    "production": {}
+  }
+}

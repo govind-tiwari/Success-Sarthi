@@ -1,7 +1,6 @@
 version: 1
-# Production Next.js deployment on AWS Amplify Hosting.
-# Strictly isolated from UAT (Vercel + Supabase).
-# Do NOT configure NEXT_PUBLIC_SUPABASE_* or SUPABASE_SERVICE_ROLE_KEY in Amplify.
+# Success Sarthi — AWS Amplify Hosting (Next.js 16 SSR + PostgreSQL + Firebase Auth + Cloudflare R2)
+# Strictly isolated from Supabase credentials on Production builds.
 frontend:
   phases:
     preBuild:
