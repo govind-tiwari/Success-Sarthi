@@ -253,6 +253,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
   const [stSubjects, setStSubjects] = useState<string[]>([]);
   const [stCustomSubject, setStCustomSubject] = useState('');
   const [stModules, setStModules] = useState<string[]>(['attendance', 'academics', 'notices']);
+  const [stPhotoUrl, setStPhotoUrl] = useState('');
+  const [stPhotoR2Key, setStPhotoR2Key] = useState('');
   const [staffFormError, setStaffFormError] = useState<string | null>(null);
   const [payslipStaff, setPayslipStaff] = useState<StaffRecord | null>(null);
   const [leaveDate, setLeaveDate] = useState('');
@@ -800,6 +802,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStSubjects([]);
     setStCustomSubject('');
     setStModules(['attendance', 'academics', 'notices']);
+    setStPhotoUrl('');
+    setStPhotoR2Key('');
     setStaffFormError(null);
   };
 
@@ -819,6 +823,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
     setStSubjects(st.assignedSubjects || []);
     setStCustomSubject('');
     setStModules(st.modules || []);
+    setStPhotoUrl(st.photoUrl || '');
+    setStPhotoR2Key(st.photoR2Key || '');
   };
 
   const handleSaveStaff = (e: React.FormEvent) => {
@@ -845,13 +851,15 @@ export const PeopleClassesModule: React.FC<Props> = ({
       department: stDept.trim() || (stRole === 'teacher' ? 'Academics' : 'Administration'),
       cardCode: stCard.trim().toUpperCase() || `NTAG-${prefix}-${Math.floor(1000 + Math.random() * 8999)}`,
       cardUid: normalizedUid || undefined,
-      phone: stPhone.trim() || '+91 98220 00000',
+      phone: stPhone.trim(),
       salary: Number(stSalary || 0),
       leaveBalance: Number(stLeaveBal || 0),
       assignedClasses: stClasses,
       assignedSubjects: stSubjects,
       modules: stModules,
       leaveRequests: existing?.leaveRequests || [],
+      photoUrl: stPhotoUrl.trim() || undefined,
+      photoR2Key: stPhotoR2Key.trim() || undefined,
     };
     if (editingStaffId) {
       onUpdateStaff(record);
@@ -2801,9 +2809,27 @@ export const PeopleClassesModule: React.FC<Props> = ({
                           className="hover:bg-slate-50 transition-colors duration-150"
                         >
                           <td className="px-4 py-2.5">
-                            <p className="font-semibold text-slate-900">{st.name}</p>
-                            <p className="font-mono text-[11px] text-slate-500">{st.loginId} · {st.cardCode}</p>
-                            {st.email && <p className="text-[10px] text-slate-500 truncate max-w-[180px]">{st.email}</p>}
+                            <div className="flex items-center gap-2.5">
+                              {st.photoUrl ? (
+                                <SafeImage
+                                  src={st.photoUrl}
+                                  alt={`${st.name} photo`}
+                                  className="h-10 w-8 shrink-0 rounded border border-slate-200 object-cover"
+                                />
+                              ) : (
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex h-10 w-8 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-100 text-slate-400"
+                                >
+                                  <User className="h-4 w-4" />
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <p className="font-semibold text-slate-900">{st.name}</p>
+                                <p className="font-mono text-[11px] text-slate-500">{st.loginId} · {st.cardCode}</p>
+                                {st.email && <p className="text-[10px] text-slate-500 truncate max-w-[180px]">{st.email}</p>}
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-2.5">
                             <p className="capitalize">{st.role.replace('_', ' ')} · {st.department}</p>
@@ -3005,6 +3031,41 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 </button>
               )}
             </div>
+            <UnifiedFileUploader
+              folder="staff"
+              schoolId={settings.schoolId}
+              cropPreset="portrait"
+              allowCamera
+              cameraFacing="user"
+              deleteRemoteOnRemove
+              schoolLogoUrl={settings.schoolLogoUrl}
+              schoolName={settings.schoolName}
+              label="Passport Photo (3:4)"
+              hint="Drag & drop, browse, or capture staff portrait photo"
+              value={
+                stPhotoUrl
+                  ? {
+                      key: stPhotoR2Key || 'staff-photo-preview',
+                      url: stPhotoUrl,
+                      name: stName.trim() ? `${stName.trim()} Photo` : 'Staff Photo',
+                      contentType: 'image/webp',
+                      size: 1,
+                      mode: stPhotoR2Key && !stPhotoUrl.startsWith('blob:') ? 'cloudflare-r2' : 'prototype-local',
+                    }
+                  : null
+              }
+              onUploaded={(asset) => {
+                const single = Array.isArray(asset) ? asset[0] : asset;
+                if (single) {
+                  setStPhotoUrl(single.url);
+                  setStPhotoR2Key(single.key);
+                }
+              }}
+              onRemove={() => {
+                setStPhotoUrl('');
+                setStPhotoR2Key('');
+              }}
+            />
             <input aria-label="Staff Full Name" required value={stName} onChange={(e) => setStName(e.target.value)} placeholder="Full Name *" className="w-full rounded border border-slate-300 px-3 py-2" />
             <div className="grid grid-cols-2 gap-2">
               <select aria-label="Staff role" value={stRole} onChange={(e) => setStRole(e.target.value as 'teacher' | 'office_staff')} className="rounded border border-slate-300 bg-white px-2 py-2">

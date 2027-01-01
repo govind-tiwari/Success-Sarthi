@@ -104,6 +104,8 @@ export interface StaffRecord {
   assignedSubjects?: string[]; // Subjects taught by this teacher
   modules: string[]; // Office staff granular module access
   leaveRequests: { id: string; date: string; reason: string; status: 'pending' | 'approved' | 'rejected' }[];
+  photoUrl?: string;
+  photoR2Key?: string;
 }
 
 export interface AdmissionRecord {

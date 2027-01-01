@@ -8,7 +8,7 @@ import {
 import { getAwsS3StorageClient, getR2StorageClient } from '@/lib/server/storageClient';
 
 const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'svg-studio', 'logo']);
-const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions']);
+const STAFF_FOLDERS = new Set(['receipts', 'students', 'staff', 'certificates', 'admissions']);
 const HOMEWORK_FOLDERS = new Set(['homework']);
 
 export async function POST(req: Request) {

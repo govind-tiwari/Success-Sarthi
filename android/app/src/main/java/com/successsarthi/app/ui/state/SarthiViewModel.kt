@@ -199,6 +199,7 @@ class SarthiViewModel(
     val uiState: StateFlow<SarthiUiState> = _uiState.asStateFlow()
 
     private val connectivityRegistered = AtomicBoolean(false)
+    private val backendWarmedUp = AtomicBoolean(false)
     private var connectivityManagerRef: ConnectivityManager? = null
     private var networkCallbackRef: ConnectivityManager.NetworkCallback? = null
     private var lastObservedOffline: Boolean? = null
@@ -487,6 +488,14 @@ class SarthiViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun warmupBackend() {
+        if (!backendWarmedUp.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            runCatching { container.apiClient.get("/api/health?probe=db") }
+                .onFailure { backendWarmedUp.set(false) }
         }
     }
 
@@ -2237,6 +2246,7 @@ class SarthiViewModel(
                     )
                 }
                 val resolvedUrl = presign.publicUrl?.takeIf { it.isNotBlank() }
+                    ?: presign.downloadUrl?.takeIf { it.isNotBlank() }
                     ?: if (!token.isNullOrBlank() && contentType.startsWith("image/")) {
                         runCatching { repo.presignDownload(token, presign.key).downloadUrl }.getOrNull().orEmpty()
                     } else {

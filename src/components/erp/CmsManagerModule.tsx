@@ -12,6 +12,7 @@ import {
   History,
   LayoutTemplate,
   Loader2,
+  Package,
   Plus,
   Rocket,
   RotateCcw,
@@ -31,6 +32,7 @@ import { DEFAULT_WEBSITE_CONFIG } from '../../lib/seedData';
 import { deleteAssetFromR2 } from '../../lib/storage/r2';
 import type {
   ContentSection,
+  InventoryItem,
   PublicContentItem,
   PublicTopper,
   SchoolClass,
@@ -45,6 +47,7 @@ interface Props {
   schoolId: string;
   settings?: SchoolSettings;
   classes?: SchoolClass[];
+  inventory?: InventoryItem[];
   userRole?: UserRole;
   toppers?: { overall: PublicTopper | null; byClass: PublicTopper[] };
   studentCount?: number;
@@ -53,6 +56,9 @@ interface Props {
   onUpdateItem: (item: PublicContentItem) => void;
   onUpdateItems: (next: PublicContentItem[]) => void;
   onDeleteItem: (id: string) => void;
+  onAddInventory?: (item: InventoryItem) => void;
+  onUpdateInventory?: (item: InventoryItem) => void;
+  onDeleteInventory?: (id: string) => void;
   onSaveWebsiteDraft?: (draft: WebsiteConfig) => Promise<void> | void;
   onPublishWebsite?: (config: WebsiteConfig, note?: string) => Promise<void> | void;
   onRollbackWebsite?: (version: number) => Promise<void> | void;
@@ -81,6 +87,7 @@ export const CmsManagerModule: React.FC<Props> = ({
   schoolId,
   settings,
   classes = [],
+  inventory = [],
   userRole = 'owner',
   toppers,
   studentCount,
@@ -89,6 +96,9 @@ export const CmsManagerModule: React.FC<Props> = ({
   onUpdateItem,
   onUpdateItems,
   onDeleteItem,
+  onAddInventory,
+  onUpdateInventory,
+  onDeleteInventory,
   onSaveWebsiteDraft,
   onPublishWebsite,
   onRollbackWebsite,
@@ -96,7 +106,15 @@ export const CmsManagerModule: React.FC<Props> = ({
 }) => {
   const idPrefix = useId();
   const canUseBuilder = isOwnerRole(userRole) || normalizeRole(userRole) === 'executive';
-  const [cmsView, setCmsView] = useState<'builder' | 'items'>(canUseBuilder ? 'builder' : 'items');
+  const [cmsView, setCmsView] = useState<'builder' | 'items' | 'inventory'>(canUseBuilder ? 'builder' : 'items');
+  const [invKind, setInvKind] = useState<InventoryItem['kind']>('book_set');
+  const [invSku, setInvSku] = useState('');
+  const [invTitle, setInvTitle] = useState('');
+  const [invClassTag, setInvClassTag] = useState('All Grades');
+  const [invPrice, setInvPrice] = useState('');
+  const [invStock, setInvStock] = useState('10');
+  const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [confirmDeleteInvId, setConfirmDeleteInvId] = useState<string | null>(null);
 
   // Website Builder state
   const [draftConfig, setDraftConfig] = useState<WebsiteConfig>(() =>
@@ -382,7 +400,7 @@ export const CmsManagerModule: React.FC<Props> = ({
         title="Public Website Builder & CMS"
         subtitle="Reorder and style website sections, preview drafts, publish versioned snapshots, and manage banners, catalog, gallery, and notices."
         actions={
-          <SlidingTabPill<'builder' | 'items'>
+          <SlidingTabPill<'builder' | 'items' | 'inventory'>
             items={[
               ...(canUseBuilder
                 ? [
@@ -395,7 +413,12 @@ export const CmsManagerModule: React.FC<Props> = ({
                 : []),
               {
                 value: 'items' as const,
-                label: `CMS Content Items (${items.length})`,
+                label: `CMS Items (${items.length})`,
+              },
+              {
+                value: 'inventory' as const,
+                label: `Inventory (${inventory.length})`,
+                icon: <Package className="h-3.5 w-3.5" aria-hidden="true" />,
               },
             ]}
             value={cmsView}
@@ -1007,6 +1030,328 @@ export const CmsManagerModule: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {cmsView === 'inventory' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!onAddInventory || !invTitle.trim() || !invSku.trim()) return;
+              const rec: InventoryItem = {
+                id: `inv-${Date.now()}`,
+                schoolId,
+                kind: invKind,
+                sku: invSku.trim().toUpperCase(),
+                title: invTitle.trim(),
+                classTag: invClassTag.trim() || 'All Grades',
+                price: Math.max(0, Number(invPrice || 0)),
+                stock: Math.max(0, Math.floor(Number(invStock || 0))),
+              };
+              onAddInventory(rec);
+              onAddAudit('ADD_INVENTORY', 'inventory', rec.sku, `Added ${rec.title} (qty: ${rec.stock})`);
+              setInvSku('');
+              setInvTitle('');
+              setInvClassTag('All Grades');
+              setInvPrice('');
+              setInvStock('10');
+            }}
+            className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-xs"
+          >
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F2942]">Website Builder · Inventory Manager</h3>
+              <p className="text-[11px] text-slate-500">
+                Add only the items your school offers and control exact stock quantities. Nothing is pre-filled.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
+              <select
+                aria-label="Item category"
+                value={invKind}
+                onChange={(e) => setInvKind(e.target.value as InventoryItem['kind'])}
+                className="rounded border border-slate-300 bg-white px-2.5 py-2"
+              >
+                <option value="book_set">Book Set</option>
+                <option value="book">Book</option>
+                <option value="stationery">Stationery</option>
+                <option value="uniform">Uniform</option>
+                <option value="library_book">Library Book</option>
+                <option value="asset">Lab / Asset</option>
+              </select>
+              <input
+                aria-label="Item SKU"
+                required
+                value={invSku}
+                onChange={(e) => setInvSku(e.target.value)}
+                placeholder="SKU (e.g. BK-01)"
+                className="rounded border border-slate-300 px-2.5 py-2 font-mono"
+              />
+              <input
+                aria-label="Item title"
+                required
+                value={invTitle}
+                onChange={(e) => setInvTitle(e.target.value)}
+                placeholder="Item title *"
+                className="rounded border border-slate-300 px-2.5 py-2 lg:col-span-2"
+              />
+              <input
+                aria-label="Class or grade tag"
+                value={invClassTag}
+                onChange={(e) => setInvClassTag(e.target.value)}
+                placeholder="Class / Tag"
+                className="rounded border border-slate-300 px-2.5 py-2"
+              />
+              <div className="flex gap-2">
+                <input
+                  aria-label="Item price in rupees"
+                  type="number"
+                  min={0}
+                  value={invPrice}
+                  onChange={(e) => setInvPrice(e.target.value)}
+                  placeholder="Price ₹"
+                  className="w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+                <input
+                  aria-label="Exact quantity"
+                  type="number"
+                  min={0}
+                  value={invStock}
+                  onChange={(e) => setInvStock(e.target.value)}
+                  placeholder="Qty"
+                  className="w-20 rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={!onAddInventory}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F2942] px-4 py-2 text-xs font-medium text-white hover:bg-[#17395c] disabled:opacity-50 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Inventory Item
+              </button>
+            </div>
+          </form>
+
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Package className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
+                <h3 className="text-sm font-semibold text-[#0F2942]">Inventory Items ({inventory.length})</h3>
+              </div>
+            </div>
+            {inventory.length === 0 ? (
+              <div className="p-5">
+                <EmptyStateCard
+                  compact
+                  icon={Package}
+                  title="No inventory items added"
+                  subtitle="Use the form above whenever you want to list books, uniforms, stationery, or assets with exact stock quantities."
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[600px] text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-medium">SKU</th>
+                      <th className="px-4 py-2.5 font-medium">Item</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Quantity</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Price</th>
+                      <th className="px-4 py-2.5 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {inventory.map((it) => (
+                      <tr key={it.id} className="hover:bg-slate-50">
+                        <td className="px-4 py-2.5 font-mono text-[11px]">{it.sku}</td>
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-slate-900">{it.title}</p>
+                          <p className="text-[11px] capitalize text-slate-500">
+                            {it.kind.replace('_', ' ')} · {it.classTag}
+                          </p>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                          <button
+                            type="button"
+                            aria-label={`Decrease quantity for ${it.title}`}
+                            disabled={!onUpdateInventory}
+                            onClick={() => onUpdateInventory?.({ ...it, stock: Math.max(0, it.stock - 1) })}
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <span className="px-1.5 font-semibold text-slate-900">{it.stock}</span>
+                          <button
+                            type="button"
+                            aria-label={`Increase quantity for ${it.title}`}
+                            disabled={!onUpdateInventory}
+                            onClick={() => onUpdateInventory?.({ ...it, stock: it.stock + 1 })}
+                            className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded px-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                          ₹{it.price.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`Edit ${it.title}`}
+                              onClick={() => setEditingInv({ ...it })}
+                              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            {confirmDeleteInvId === it.id ? (
+                              <span className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onDeleteInventory?.(it.id);
+                                    onAddAudit('DELETE_INVENTORY', 'inventory', it.sku, `Deleted ${it.title}`);
+                                    setConfirmDeleteInvId(null);
+                                  }}
+                                  className="rounded bg-rose-700 px-2 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                                >
+                                  Del
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteInvId(null)}
+                                  className="text-[10px] text-slate-500 cursor-pointer"
+                                >
+                                  No
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`Delete ${it.title}`}
+                                onClick={() => setConfirmDeleteInvId(it.id)}
+                                className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-8 sm:min-w-8 items-center justify-center rounded p-1 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Inventory Item Modal */}
+      <ModalDialog
+        open={Boolean(editingInv)}
+        onClose={() => setEditingInv(null)}
+        title="Edit Inventory Item"
+        showCloseButton
+        closeButtonLabel="Close edit inventory dialog"
+        maxWidthClass="max-w-md"
+        panelClassName="w-full rounded-xl bg-white p-5 shadow-xl space-y-3"
+      >
+        {editingInv && (
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-medium text-slate-600">Category</label>
+              <select
+                value={editingInv.kind}
+                onChange={(e) => setEditingInv({ ...editingInv, kind: e.target.value as InventoryItem['kind'] })}
+                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-2"
+              >
+                <option value="book_set">Book Set</option>
+                <option value="book">Book</option>
+                <option value="stationery">Stationery</option>
+                <option value="uniform">Uniform</option>
+                <option value="library_book">Library Book</option>
+                <option value="asset">Lab / Asset</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-medium text-slate-600">SKU</label>
+                <input
+                  value={editingInv.sku}
+                  onChange={(e) => setEditingInv({ ...editingInv, sku: e.target.value.toUpperCase() })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Class / Tag</label>
+                <input
+                  value={editingInv.classTag}
+                  onChange={(e) => setEditingInv({ ...editingInv, classTag: e.target.value })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-600">Title</label>
+              <input
+                value={editingInv.title}
+                onChange={(e) => setEditingInv({ ...editingInv, title: e.target.value })}
+                className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block font-medium text-slate-600">Price (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editingInv.price}
+                  onChange={(e) => setEditingInv({ ...editingInv, price: Math.max(0, Number(e.target.value || 0)) })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600">Exact Quantity</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={editingInv.stock}
+                  onChange={(e) => setEditingInv({ ...editingInv, stock: Math.max(0, Math.floor(Number(e.target.value || 0))) })}
+                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => setEditingInv(null)}
+                className="rounded border border-slate-300 px-3 py-1.5 text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!editingInv.title.trim() || !editingInv.sku.trim()) return;
+                  onUpdateInventory?.({
+                    ...editingInv,
+                    sku: editingInv.sku.trim().toUpperCase(),
+                    title: editingInv.title.trim(),
+                    classTag: editingInv.classTag.trim() || 'All Grades',
+                  });
+                  onAddAudit('UPDATE_INVENTORY', 'inventory', editingInv.sku, `Updated ${editingInv.title} (qty: ${editingInv.stock})`);
+                  setEditingInv(null);
+                }}
+                className="rounded bg-[#0F2942] px-4 py-1.5 text-xs font-medium text-white cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
 
       {/* Edit CMS Item Modal */}
       <ModalDialog

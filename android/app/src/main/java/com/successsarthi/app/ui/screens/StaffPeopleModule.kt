@@ -1572,13 +1572,15 @@ private fun StaffSubSection(
     var selectedClasses by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedSubjects by remember { mutableStateOf<List<String>>(emptyList()) }
     var customSubject by remember { mutableStateOf("") }
+    var photoUrl by remember { mutableStateOf<String?>(null) }
+    var photoR2Key by remember { mutableStateOf<String?>(null) }
+    var pendingDeletedPhotoKey by remember { mutableStateOf<String?>(null) }
 
     val sectionsEnabled = snapshot.settings.areSectionsEnabled()
     val availableClassKeys = remember(snapshot.classes, sectionsEnabled) {
         snapshot.classes.map { formatClassLabel(it.name, it.section, sectionsEnabled) }
             .filter { it.isNotBlank() }
             .distinct()
-            .ifEmpty { if (sectionsEnabled) listOf("Grade 5-A", "Grade 5-B", "Grade 8-A") else listOf("Grade 5", "Grade 8") }
     }
     val staffDuplicateOwner = remember(cardUid, snapshot.students, snapshot.staff, editing) {
         val normalized = ApduProtocol.normalizeNfcIdentifier(cardUid)
@@ -1610,6 +1612,7 @@ private fun StaffSubSection(
                         onClick = {
                             editing = null; name = ""; email = ""; role = "teacher"; phone = ""; cardCode = ""; cardUid = ""
                             selectedClasses = emptyList(); selectedSubjects = emptyList()
+                            photoUrl = null; photoR2Key = null; pendingDeletedPhotoKey = null
                             formOpen = !formOpen
                         },
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -1624,6 +1627,59 @@ private fun StaffSubSection(
             if (formOpen && canWriteStaff) {
                 Surface(color = SarthiColors.SurfaceSubtle, shape = MaterialTheme.shapes.small, border = BorderStroke(1.dp, SarthiColors.Border)) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (editing != null) "Edit Staff · ${editing!!.loginId}" else "Add Teacher / Staff",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SarthiColors.Navy,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, SarthiColors.Border),
+                                color = SarthiColors.SurfaceWhite,
+                                modifier = Modifier
+                                    .width(60.dp)
+                                    .aspectRatio(3f / 4f),
+                            ) {
+                                SmartSchoolImage(
+                                    url = photoUrl,
+                                    contentDescription = "Staff photo preview",
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle)
+                                    }
+                                }
+                            }
+                            UnifiedFileUploaderBar(
+                                label = "Passport Photo (3:4)",
+                                folder = "staff",
+                                allowDocuments = false,
+                                allowCrop = true,
+                                defaultAspectRatio = 3f / 4f,
+                                currentUrl = photoUrl,
+                                currentName = photoR2Key?.substringAfterLast('/') ?: if (!photoUrl.isNullOrBlank()) "Staff Photo" else null,
+                                onUploadBytes = { fileName, contentType, bytes, width, height, magicHex ->
+                                    vm?.uploadMediaToR2("staff", fileName, contentType, bytes, width, height, magicHex)
+                                        ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                                },
+                                onUploaded = { res ->
+                                    val prevKey = photoR2Key?.takeIf { it.isNotBlank() && it != res.key }
+                                    if (prevKey != null) pendingDeletedPhotoKey = prevKey
+                                    photoUrl = res.url
+                                    photoR2Key = res.key.takeIf { it.isNotBlank() }
+                                },
+                                onRemove = {
+                                    photoR2Key?.takeIf { it.isNotBlank() }?.let { pendingDeletedPhotoKey = it }
+                                    photoUrl = null
+                                    photoR2Key = null
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         OutlinedTextField(
                             value = name,
                             onValueChange = { name = it },
@@ -1740,11 +1796,20 @@ private fun StaffSubSection(
                                         cardUid = normUid.ifBlank { null },
                                         assignedClasses = selectedClasses,
                                         assignedSubjects = selectedSubjects,
+                                        photoUrl = photoUrl?.takeIf { it.isNotBlank() },
+                                        photoR2Key = photoR2Key?.takeIf { it.isNotBlank() },
                                     )
                                 ) { ok ->
                                     if (ok) {
+                                        val deletedKey = pendingDeletedPhotoKey
+                                        pendingDeletedPhotoKey = null
+                                        if (!deletedKey.isNullOrBlank()) {
+                                            vm?.deleteR2Object(deletedKey)
+                                        }
                                         formOpen = false
                                         editing = null
+                                        photoUrl = null
+                                        photoR2Key = null
                                     }
                                 }
                             },
@@ -1781,6 +1846,9 @@ private fun StaffSubSection(
                             cardUid = ""
                             selectedClasses = emptyList()
                             selectedSubjects = emptyList()
+                            photoUrl = null
+                            photoR2Key = null
+                            pendingDeletedPhotoKey = null
                             formOpen = true
                         }
                     } else null,
@@ -1789,9 +1857,27 @@ private fun StaffSubSection(
                 snapshot.staff.forEach { stf ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, SarthiColors.Border),
+                        color = SarthiColors.SurfaceSubtle,
+                        modifier = Modifier
+                            .width(40.dp)
+                            .aspectRatio(3f / 4f),
+                    ) {
+                        SmartSchoolImage(
+                            url = stf.photoUrl,
+                            contentDescription = "${stf.name} photo",
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.Person, contentDescription = null, tint = SarthiColors.InkSubtle, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("${stf.name} · ${stf.role.uppercase()}", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
                         if (!stf.email.isNullOrBlank()) {
@@ -1826,6 +1912,9 @@ private fun StaffSubSection(
                                 cardUid = stf.cardUid.orEmpty()
                                 selectedClasses = stf.assignedClasses
                                 selectedSubjects = stf.assignedSubjects
+                                photoUrl = stf.photoUrl
+                                photoR2Key = stf.photoR2Key
+                                pendingDeletedPhotoKey = null
                                 formOpen = true
                             }) {
                                 Icon(Icons.Outlined.Edit, contentDescription = "Edit staff", tint = SarthiColors.Navy)
@@ -1858,6 +1947,7 @@ private fun StaffSubSection(
                     onClick = {
                         pendingDeleteStaff = null
                         vm?.deleteCollectionRecord("staff", target.id, target.name)
+                        target.photoR2Key?.takeIf { it.isNotBlank() }?.let { vm?.deleteR2Object(it) }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.DangerText, contentColor = Color.White),
                 ) {

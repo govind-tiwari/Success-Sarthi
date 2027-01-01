@@ -223,7 +223,9 @@ fun StaffErpScreen(
 
     val allowedModules = remember(role, approval) {
         PortalModuleKey.entries.filter {
-            it != PortalModuleKey.DEVELOPER && Permissions.canAccessModule(role, approval, it)
+            it != PortalModuleKey.DEVELOPER &&
+                it != PortalModuleKey.OPERATIONS &&
+                Permissions.canAccessModule(role, approval, it)
         }
     }
     var activeModule by remember(allowedModules) {
@@ -237,7 +239,7 @@ fun StaffErpScreen(
             "notices", "holidays" -> PortalModuleKey.NOTICES
             "fees", "billing" -> PortalModuleKey.BILLING
             "people", "admissions", "students" -> PortalModuleKey.PEOPLE
-            "operations", "inventory" -> PortalModuleKey.OPERATIONS
+            "operations", "inventory" -> PortalModuleKey.CMS
             "audit", "users", "security" -> PortalModuleKey.AUDIT
             "cms" -> PortalModuleKey.CMS
             "settings" -> PortalModuleKey.SETTINGS
@@ -254,6 +256,7 @@ fun StaffErpScreen(
     val activity = context as? Activity
     LaunchedEffect(Unit) {
         vm?.ensureConnectivityObserver(context.applicationContext)
+        vm?.warmupBackend()
     }
     val activeLogoUrl = snapshot?.settings?.schoolLogoUrl ?: state.publicSettings.schoolLogoUrl
     val activeSchoolName = snapshot?.settings?.schoolName?.ifBlank { null }
@@ -664,29 +667,13 @@ fun StaffErpScreen(
                 }
                 PortalModuleKey.OPERATIONS -> {
                     item {
-                        var operationsSubTab by remember { mutableIntStateOf(0) }
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            GlidingSegmentedTabs(
-                                tabs = listOf(
-                                    "Inventory (${snapshot.inventory.size})",
-                                    "Holidays (${snapshot.holidays.size})",
-                                ),
-                                selectedIndex = operationsSubTab,
-                                onSelect = { operationsSubTab = it },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (operationsSubTab == 0) {
-                                InventoryModule(
-                                    snapshot = snapshot,
-                                    canWrite = Permissions.canWriteCollection(role, approval, "inventory"),
-                                )
-                            } else {
-                                StaffHolidaysModule(
-                                    snapshot = snapshot,
-                                    canWrite = Permissions.canWriteCollection(role, approval, "holidays"),
-                                )
-                            }
-                        }
+                        WebsiteCmsModule(
+                            snapshot = snapshot,
+                            busyKeys = state.busyKeys,
+                            canWriteInventory = Permissions.canWriteCollection(role, approval, "inventory"),
+                            onUpsertItem = onUpsertContentItem,
+                            onDeleteItem = onDeleteContentItem,
+                        )
                     }
                 }
                 PortalModuleKey.CMS -> {
@@ -694,6 +681,7 @@ fun StaffErpScreen(
                         WebsiteCmsModule(
                             snapshot = snapshot,
                             busyKeys = state.busyKeys,
+                            canWriteInventory = Permissions.canWriteCollection(role, approval, "inventory"),
                             onUpsertItem = onUpsertContentItem,
                             onDeleteItem = onDeleteContentItem,
                         )

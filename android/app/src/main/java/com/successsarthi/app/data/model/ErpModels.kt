@@ -102,6 +102,8 @@ data class StaffRecord(
     val assignedSubjects: List<String> = emptyList(),
     val modules: List<String> = emptyList(),
     val leaveRequests: List<LeaveRequest> = emptyList(),
+    val photoUrl: String? = null,
+    val photoR2Key: String? = null,
 )
 
 @Serializable
@@ -660,6 +662,7 @@ data class R2PresignUploadResponse(
     val key: String = "",
     val uploadUrl: String? = null,
     val publicUrl: String? = null,
+    val downloadUrl: String? = null,
     val expiresIn: Int = 300,
     val message: String? = null,
 )

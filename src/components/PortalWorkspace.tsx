@@ -20,7 +20,6 @@ import {
   LogOut,
   Menu,
   Nfc,
-  Package,
   Receipt,
   ShieldAlert,
   ShieldCheck,
@@ -242,7 +241,6 @@ const NAV_ITEMS: {
   { key: 'academics', label: 'Academics', group: 'Students & Academics', icon: BookOpen },
   { key: 'billing', label: 'Billing Counter', group: 'Finance & Campus', icon: Receipt },
   { key: 'notices', label: 'Notices & WhatsApp', group: 'Finance & Campus', icon: Bell },
-  { key: 'operations', label: 'Library & Inventory', group: 'Finance & Campus', icon: Package },
   { key: 'studio', label: 'SVG Brand Studio', group: 'Brand & System', icon: Layers },
   { key: 'audit', label: 'Users, Audit & Alerts', group: 'Brand & System', icon: ShieldCheck },
   { key: 'settings', label: 'School Settings & Storage', group: 'Brand & System', icon: Cloud },
@@ -343,7 +341,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               : key === 'people' || key === 'admissions' || key === 'students'
                 ? 'people'
                 : key === 'operations' || key === 'inventory'
-                  ? 'operations'
+                  ? 'cms'
                   : key === 'audit' || key === 'users' || key === 'security'
                     ? 'audit'
                     : key === 'cms'
@@ -361,6 +359,8 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
     if (typeof window === 'undefined') return;
     const mod = new URLSearchParams(window.location.search).get('module');
     if (mod) navigateFromNotification(mod);
+    // Silent background warmup to eliminate cold-start delay on first user action
+    fetch('/api/health?probe=db', { cache: 'no-store' }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1395,6 +1395,7 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               schoolId={props.settings.schoolId}
               settings={props.settings}
               classes={props.classes}
+              inventory={props.inventory}
               userRole={effectiveRole}
               toppers={props.toppers}
               studentCount={props.students.length}
@@ -1403,6 +1404,9 @@ export const PortalWorkspace: React.FC<Props> = (props) => {
               onUpdateItem={props.onUpdateContentItem}
               onUpdateItems={props.onUpdateContent}
               onDeleteItem={props.onDeleteContent}
+              onAddInventory={props.onAddInventory}
+              onUpdateInventory={props.onUpdateInventory}
+              onDeleteInventory={props.onDeleteInventory}
               onSaveWebsiteDraft={props.onSaveWebsiteDraft}
               onPublishWebsite={props.onPublishWebsite}
               onRollbackWebsite={props.onRollbackWebsite}

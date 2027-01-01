@@ -219,7 +219,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
               type="text"
               value={settings.schoolAddress || ''}
               onChange={(e) => onUpdateSettings({ ...settings, schoolAddress: e.target.value })}
-              placeholder="Sector 14 Institutional Area..."
+              placeholder="Enter campus address"
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
             />
           </div>

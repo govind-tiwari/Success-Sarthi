@@ -80,8 +80,14 @@ async function renderCroppedFile(
 
   const sin = Math.abs(Math.sin(rotRad));
   const cos = Math.abs(Math.cos(rotRad));
-  const bBoxWidth = Math.max(1, Math.round(image.width * cos + image.height * sin));
-  const bBoxHeight = Math.max(1, Math.round(image.width * sin + image.height * cos));
+  const rawBBoxWidth = Math.max(1, Math.round(image.width * cos + image.height * sin));
+  const rawBBoxHeight = Math.max(1, Math.round(image.width * sin + image.height * cos));
+
+  // Cap working canvas dimension to avoid mobile browser OOM crashes on high-MP photos (e.g. 50MP camera shots)
+  const MAX_WORKING_DIM = 2048;
+  const workScale = Math.min(1, MAX_WORKING_DIM / Math.max(rawBBoxWidth, rawBBoxHeight));
+  const bBoxWidth = Math.max(1, Math.round(rawBBoxWidth * workScale));
+  const bBoxHeight = Math.max(1, Math.round(rawBBoxHeight * workScale));
 
   const rotatedCanvas = document.createElement('canvas');
   rotatedCanvas.width = bBoxWidth;
@@ -91,18 +97,26 @@ async function renderCroppedFile(
     throw new Error('Unable to initialize image canvas.');
   }
 
+  rotCtx.imageSmoothingEnabled = true;
+  rotCtx.imageSmoothingQuality = 'high';
   rotCtx.translate(bBoxWidth / 2, bBoxHeight / 2);
   rotCtx.rotate(rotRad);
+  rotCtx.scale(workScale, workScale);
   rotCtx.translate(-image.width / 2, -image.height / 2);
   rotCtx.drawImage(image, 0, 0);
 
-  const safeCropX = Math.max(0, Math.round(croppedAreaPixels.x));
-  const safeCropY = Math.max(0, Math.round(croppedAreaPixels.y));
-  const safeCropW = Math.max(1, Math.min(bBoxWidth - safeCropX, Math.round(croppedAreaPixels.width)));
-  const safeCropH = Math.max(1, Math.min(bBoxHeight - safeCropY, Math.round(croppedAreaPixels.height)));
+  const safeCropX = Math.max(0, Math.round(croppedAreaPixels.x * workScale));
+  const safeCropY = Math.max(0, Math.round(croppedAreaPixels.y * workScale));
+  const safeCropW = Math.max(1, Math.min(bBoxWidth - safeCropX, Math.round(croppedAreaPixels.width * workScale)));
+  const safeCropH = Math.max(1, Math.min(bBoxHeight - safeCropY, Math.round(croppedAreaPixels.height * workScale)));
 
   const outputSize = computeOutputDimensions(
-    { x: safeCropX, y: safeCropY, width: safeCropW, height: safeCropH },
+    {
+      x: Math.max(0, Math.round(croppedAreaPixels.x)),
+      y: Math.max(0, Math.round(croppedAreaPixels.y)),
+      width: Math.max(1, Math.round(croppedAreaPixels.width)),
+      height: Math.max(1, Math.round(croppedAreaPixels.height)),
+    },
     preset
   ) ?? { width: safeCropW, height: safeCropH };
 
@@ -111,6 +125,8 @@ async function renderCroppedFile(
   outCanvas.height = outputSize.height;
   const outCtx = outCanvas.getContext('2d');
   if (!outCtx) {
+    rotatedCanvas.width = 0;
+    rotatedCanvas.height = 0;
     throw new Error('Unable to initialize output canvas.');
   }
 
@@ -128,9 +144,13 @@ async function renderCroppedFile(
     outputSize.height
   );
 
+  // Release intermediate working canvas immediately
+  rotatedCanvas.width = 0;
+  rotatedCanvas.height = 0;
+
   // Preserve transparency for PNG/WebP/SVG sources with WebP, and use JPEG for JPEG sources
   const preferredMime = sourceFile.type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
-  const quality = 0.86;
+  const quality = preset === 'portrait' || preset === 'logo' ? 0.78 : 0.8;
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     outCanvas.toBlob(
@@ -152,6 +172,10 @@ async function renderCroppedFile(
       quality
     );
   });
+
+  // Release output canvas buffer
+  outCanvas.width = 0;
+  outCanvas.height = 0;
 
   const finalMime = blob.type || preferredMime;
   const ext = finalMime === 'image/jpeg' ? 'jpg' : finalMime === 'image/png' ? 'png' : 'webp';

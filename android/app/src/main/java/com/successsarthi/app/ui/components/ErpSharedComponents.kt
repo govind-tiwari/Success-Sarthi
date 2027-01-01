@@ -70,12 +70,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -164,47 +167,45 @@ fun encodePassportPhotoDataUrl(
     targetHeight: Int = 320,
 ): String? {
     return try {
-        val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        } ?: return null
+        val raw = decodeSampledBitmapWithExif(context, uri, maxDim = max(targetWidth, targetHeight) * 2)
+            ?: return null
 
         val targetRatio = targetWidth.toFloat() / targetHeight.toFloat()
-        val srcRatio = raw.width.toFloat() / raw.height.toFloat()
+        val srcRatio = raw.width.toFloat() / max(1, raw.height).toFloat()
         val cropW: Int
         val cropH: Int
         val cropX: Int
         val cropY: Int
         if (srcRatio > targetRatio) {
             cropH = raw.height
-            cropW = (raw.height * targetRatio).roundToInt().coerceAtMost(raw.width)
+            cropW = (raw.height * targetRatio).roundToInt().coerceIn(1, raw.width)
             cropX = max(0, (raw.width - cropW) / 2)
             cropY = 0
         } else {
             cropW = raw.width
-            cropH = (raw.width / targetRatio).roundToInt().coerceAtMost(raw.height)
+            cropH = (raw.width / targetRatio).roundToInt().coerceIn(1, raw.height)
             cropX = 0
             cropY = max(0, (raw.height - cropH) / 2)
         }
         val cropped = Bitmap.createBitmap(raw, cropX, cropY, cropW, cropH)
         val scaled = Bitmap.createScaledBitmap(cropped, targetWidth, targetHeight, true)
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         if (cropped !== raw) cropped.recycle()
         if (scaled !== cropped && scaled !== raw) scaled.recycle()
         raw.recycle()
         "data:image/jpeg;base64,$b64"
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
 
 fun encodeLogoDataUrl(context: Context, uri: Uri, maxSize: Int = 256): String? {
     return try {
-        val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        } ?: return null
-        val scale = maxSize.toFloat() / max(raw.width, raw.height).toFloat()
+        val raw = decodeSampledBitmapWithExif(context, uri, maxDim = maxSize * 2)
+            ?: return null
+        val scale = maxSize.toFloat() / max(1, max(raw.width, raw.height)).toFloat()
         val scaled = if (scale < 1f) {
             Bitmap.createScaledBitmap(
                 raw,
@@ -216,12 +217,12 @@ fun encodeLogoDataUrl(context: Context, uri: Uri, maxSize: Int = 256): String? {
             raw
         }
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         if (scaled !== raw) scaled.recycle()
         raw.recycle()
         "data:image/jpeg;base64,$b64"
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
@@ -389,26 +390,32 @@ private enum class CropAspectPreset(val label: String, val ratio: Float?) {
     CAMPUS_4_3("4:3", 4f / 3f),
 }
 
-private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1600): Bitmap? {
+private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int = 1280): Bitmap? {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var inSampleSize = 1
         val maxSide = max(bounds.outWidth, bounds.outHeight)
         while (maxSide / inSampleSize > maxDim) {
             inSampleSize *= 2
         }
-        val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+        val opts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            this.inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
         } ?: return null
 
-        val orientation = context.contentResolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
 
         val degrees = when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90f
@@ -416,12 +423,29 @@ private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, maxDim: Int 
             ExifInterface.ORIENTATION_ROTATE_270 -> 270f
             else -> 0f
         }
-        if (degrees == 0f) return decoded
-        val matrix = Matrix().apply { postRotate(degrees) }
-        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (rotated !== decoded) decoded.recycle()
-        rotated
-    } catch (_: Exception) {
+        val rotated = if (degrees == 0f) {
+            decoded
+        } else {
+            val matrix = Matrix().apply { postRotate(degrees) }
+            val next = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (next !== decoded) decoded.recycle()
+            next
+        }
+        val longest = max(rotated.width, rotated.height)
+        if (longest > maxDim) {
+            val scale = maxDim.toFloat() / longest.toFloat()
+            val scaled = Bitmap.createScaledBitmap(
+                rotated,
+                max(1, (rotated.width * scale).roundToInt()),
+                max(1, (rotated.height * scale).roundToInt()),
+                true,
+            )
+            if (scaled !== rotated) rotated.recycle()
+            scaled
+        } else {
+            rotated
+        }
+    } catch (_: Throwable) {
         null
     }
 }
@@ -484,7 +508,12 @@ fun ImageCropPreviewDialog(
     onConfirm: (bytes: ByteArray, width: Int, height: Int) -> Unit,
 ) {
     val context = LocalContext.current
-    val sourceBitmap = remember(sourceUri) { decodeSampledBitmapWithExif(context, sourceUri) }
+    val scope = rememberCoroutineScope()
+    var sourceBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
+    var decoding by remember(sourceUri) { mutableStateOf(true) }
+    var decodeError by remember(sourceUri) { mutableStateOf<String?>(null) }
+    var confirming by remember(sourceUri) { mutableStateOf(false) }
+
     var rotation by remember(sourceUri) { mutableIntStateOf(0) }
     var zoom by remember(sourceUri) { mutableFloatStateOf(1f) }
     var selectedPreset by remember(sourceUri, defaultAspectRatio) {
@@ -498,21 +527,68 @@ fun ImageCropPreviewDialog(
             }
         )
     }
+    var previewBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
+    var previewSize by remember(sourceUri) { mutableStateOf<Pair<Int, Int>?>(null) }
 
-    val previewBitmap = remember(sourceBitmap, rotation, selectedPreset, zoom) {
-        sourceBitmap?.let {
-            cropAndScaleBitmap(
-                source = it,
-                rotationDegrees = rotation,
-                targetRatio = selectedPreset.ratio,
-                zoom = zoom,
-                maxOutDim = 720,
-            )
+    LaunchedEffect(sourceUri) {
+        decoding = true
+        decodeError = null
+        val decoded = withContext(Dispatchers.IO) {
+            decodeSampledBitmapWithExif(context.applicationContext, sourceUri, maxDim = 1280)
+        }
+        sourceBitmap = decoded
+        if (decoded == null) {
+            decodeError = "Could not decode the selected image. Try another photo."
+        }
+        decoding = false
+    }
+
+    LaunchedEffect(sourceBitmap, rotation, selectedPreset, zoom) {
+        val src = sourceBitmap ?: return@LaunchedEffect
+        val nextPreview = withContext(Dispatchers.IO) {
+            try {
+                cropAndScaleBitmap(
+                    source = src,
+                    rotationDegrees = rotation,
+                    targetRatio = selectedPreset.ratio,
+                    zoom = zoom,
+                    maxOutDim = 512,
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val oldPreview = previewBitmap
+        previewBitmap = nextPreview
+        previewSize = nextPreview?.let { it.width to it.height }
+        if (oldPreview != null && oldPreview !== src && oldPreview !== nextPreview && !oldPreview.isRecycled) {
+            oldPreview.recycle()
         }
     }
 
+    DisposableEffect(sourceBitmap) {
+        val srcToClean = sourceBitmap
+        onDispose {
+            if (srcToClean != null && !srcToClean.isRecycled) {
+                srcToClean.recycle()
+            }
+        }
+    }
+
+    DisposableEffect(sourceUri) {
+        onDispose {
+            val prev = previewBitmap
+            val src = sourceBitmap
+            if (prev != null && prev !== src && !prev.isRecycled) {
+                prev.recycle()
+            }
+        }
+    }
+
+    val isPortraitOrSquare = selectedPreset == CropAspectPreset.PORTRAIT_3_4 || selectedPreset == CropAspectPreset.SQUARE
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!confirming) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -531,69 +607,102 @@ fun ImageCropPreviewDialog(
             ) {
                 Text("Crop & Optimize Image", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
 
-                if (previewBitmap == null) {
-                    InlineNoticeBanner("Could not decode the selected image.", isError = true)
-                } else {
-                    Surface(
-                        color = SarthiColors.NavyDeep,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp),
-                    ) {
-                        Image(
-                            bitmap = previewBitmap.asImageBitmap(),
-                            contentDescription = "Cropped preview",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(8.dp),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${previewBitmap.width}×${previewBitmap.height} px",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                            color = SarthiColors.InkSubtle,
-                        )
-                        OutlinedButton(
-                            onClick = { rotation = (rotation + 90) % 360 },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                when {
+                    decoding -> {
+                        Surface(
+                            color = SarthiColors.NavyDeep,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
                         ) {
-                            Icon(Icons.Outlined.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Rotate 90°")
+                            Box(contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                                    Text(
+                                        text = "Preparing image...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                    )
+                                }
+                            }
                         }
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        CropAspectPreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = selectedPreset == preset,
-                                onClick = { selectedPreset = preset },
-                                label = { Text(preset.label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SarthiColors.Navy,
-                                    selectedLabelColor = Color.White,
-                                ),
+                    !decodeError.isNullOrBlank() || previewBitmap == null -> {
+                        InlineNoticeBanner(
+                            decodeError ?: "Could not decode the selected image.",
+                            isError = true,
+                        )
+                    }
+                    else -> {
+                        val activePreview = previewBitmap
+                        Surface(
+                            color = SarthiColors.NavyDeep,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp),
+                        ) {
+                            if (activePreview != null && !activePreview.isRecycled) {
+                                Image(
+                                    bitmap = activePreview.asImageBitmap(),
+                                    contentDescription = "Cropped preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = previewSize?.let { "${it.first}×${it.second} px preview" }.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                                color = SarthiColors.InkSubtle,
+                            )
+                            OutlinedButton(
+                                onClick = { rotation = (rotation + 90) % 360 },
+                                enabled = !confirming,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.CropRotate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Rotate 90°")
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            CropAspectPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = selectedPreset == preset,
+                                    onClick = { if (!confirming) selectedPreset = preset },
+                                    label = { Text(preset.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SarthiColors.Navy,
+                                        selectedLabelColor = Color.White,
+                                    ),
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Zoom Crop (${String.format(Locale.US, "%.1fx", zoom)})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SarthiColors.InkMuted,
+                            )
+                            Slider(
+                                value = zoom,
+                                onValueChange = { if (!confirming) zoom = it },
+                                valueRange = 1f..2.5f,
                             )
                         }
-                    }
-                    Column {
-                        Text(
-                            text = "Zoom Crop (${String.format(Locale.US, "%.1fx", zoom)})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = SarthiColors.InkMuted,
-                        )
-                        Slider(
-                            value = zoom,
-                            onValueChange = { zoom = it },
-                            valueRange = 1f..2.5f,
-                        )
                     }
                 }
 
@@ -603,6 +712,7 @@ fun ImageCropPreviewDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        enabled = !confirming,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
                         Text("Cancel")
@@ -610,26 +720,55 @@ fun ImageCropPreviewDialog(
                     Button(
                         onClick = {
                             val src = sourceBitmap ?: return@Button
-                            val finalBmp = cropAndScaleBitmap(
-                                source = src,
-                                rotationDegrees = rotation,
-                                targetRatio = selectedPreset.ratio,
-                                zoom = zoom,
-                                maxOutDim = 1280,
-                            )
-                            val out = ByteArrayOutputStream()
-                            finalBmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                            val bytes = out.toByteArray()
-                            val w = finalBmp.width
-                            val h = finalBmp.height
-                            if (finalBmp !== src) finalBmp.recycle()
-                            onConfirm(bytes, w, h)
+                            if (src.isRecycled || confirming) return@Button
+                            confirming = true
+                            val targetRatio = selectedPreset.ratio
+                            val targetMaxDim = if (isPortraitOrSquare) 720 else 960
+                            val targetQuality = if (isPortraitOrSquare) 76 else 78
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    try {
+                                        val finalBmp = cropAndScaleBitmap(
+                                            source = src,
+                                            rotationDegrees = rotation,
+                                            targetRatio = targetRatio,
+                                            zoom = zoom,
+                                            maxOutDim = targetMaxDim,
+                                        )
+                                        val out = ByteArrayOutputStream()
+                                        finalBmp.compress(Bitmap.CompressFormat.JPEG, targetQuality, out)
+                                        val bytes = out.toByteArray()
+                                        val w = finalBmp.width
+                                        val h = finalBmp.height
+                                        if (finalBmp !== src && !finalBmp.isRecycled) finalBmp.recycle()
+                                        Triple(bytes, w, h)
+                                    } catch (_: Throwable) {
+                                        null
+                                    }
+                                }
+                                confirming = false
+                                if (result != null) {
+                                    onConfirm(result.first, result.second, result.third)
+                                } else {
+                                    decodeError = "Not enough memory to optimize this photo. Try a smaller image."
+                                }
+                            }
                         },
-                        enabled = sourceBitmap != null,
+                        enabled = sourceBitmap != null && !decoding && !confirming,
                         colors = ButtonDefaults.buttonColors(containerColor = SarthiColors.Navy, contentColor = Color.White),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     ) {
-                        Text("Use Image")
+                        if (confirming) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Optimizing...")
+                        } else {
+                            Text("Use Image")
+                        }
                     }
                 }
             }
@@ -695,7 +834,7 @@ fun UnifiedFileUploaderBar(
     var uploading by remember { mutableStateOf(false) }
     var uploadError by remember { mutableStateOf<String?>(null) }
     var pendingCropUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var lastFailedPayload by remember { mutableStateOf<PendingUploadPayload?>(null) }
 
     fun launchUpload(payload: PendingUploadPayload) {
@@ -756,24 +895,55 @@ fun UnifiedFileUploaderBar(
         }
 
         scope.launch {
-            val payload = withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                val resolvedMime = when {
-                    isPdf -> "application/pdf"
-                    mime in setOf("image/jpeg", "image/png", "image/webp") -> mime
-                    else -> "image/jpeg"
+            val payloadResult = withContext(Dispatchers.IO) {
+                try {
+                    val (_, queriedSize) = queryDisplayNameAndSize(context, uri)
+                    if (queriedSize > maxFileBytes) {
+                        val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
+                        return@withContext Result.failure(IllegalArgumentException("File exceeds ${mb} MB limit."))
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val read = stream.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxFileBytes) {
+                                val mb = max(1, (maxFileBytes / (1024 * 1024)).toInt())
+                                throw IllegalArgumentException("File exceeds ${mb} MB limit.")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    } ?: ByteArray(0)
+                    val resolvedMime = when {
+                        isPdf -> "application/pdf"
+                        mime in setOf("image/jpeg", "image/png", "image/webp") -> mime
+                        else -> "image/jpeg"
+                    }
+                    val finalName = forcedName ?: displayName
+                    Result.success(
+                        PendingUploadPayload(
+                            fileName = finalName,
+                            contentType = resolvedMime,
+                            bytes = bytes,
+                            width = null,
+                            height = null,
+                            magicHex = bytesToMagicHex(bytes),
+                        )
+                    )
+                } catch (t: Throwable) {
+                    Result.failure(
+                        if (t is OutOfMemoryError) Exception("File is too large for device memory.")
+                        else Exception(t.message ?: "Unable to read selected file.")
+                    )
                 }
-                val finalName = forcedName ?: displayName
-                PendingUploadPayload(
-                    fileName = finalName,
-                    contentType = resolvedMime,
-                    bytes = bytes,
-                    width = null,
-                    height = null,
-                    magicHex = bytesToMagicHex(bytes),
-                )
             }
-            launchUpload(payload)
+            payloadResult
+                .onSuccess { launchUpload(it) }
+                .onFailure { uploadError = it.message ?: "Unable to read selected file." }
         }
     }
 
@@ -786,7 +956,8 @@ fun UnifiedFileUploaderBar(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val uri = pendingCameraUri
+        val uri = pendingCameraUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        pendingCameraUriString = null
         if (success && uri != null) {
             handleRawFileUri(uri, "camera_${System.currentTimeMillis()}.jpg")
         }
@@ -797,9 +968,10 @@ fun UnifiedFileUploaderBar(
             val dir = File(context.cacheDir, "camera_images").apply { mkdirs() }
             val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            pendingCameraUri = uri
+            pendingCameraUriString = uri.toString()
             cameraLauncher.launch(uri)
         } catch (e: Exception) {
+            pendingCameraUriString = null
             uploadError = e.message ?: "Unable to open camera."
         }
     }

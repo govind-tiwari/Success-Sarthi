@@ -20,6 +20,7 @@ export type UploadFolder =
   | 'catalog'
   | 'admissions'
   | 'students'
+  | 'staff'
   | 'homework'
   | 'receipts'
   | 'certificates'
@@ -103,6 +104,7 @@ function inferPresetFromFolder(folder: UploadFolder): CropPreset {
     case 'gallery':
       return 'gallery';
     case 'students':
+    case 'staff':
       return 'portrait';
     default:
       return 'free';

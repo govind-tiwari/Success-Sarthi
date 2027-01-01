@@ -84,6 +84,7 @@ import com.successsarthi.app.ui.theme.SarthiColors
 fun WebsiteCmsModule(
     snapshot: ErpSnapshot,
     busyKeys: Set<String> = emptySet(),
+    canWriteInventory: Boolean = true,
     onUpsertItem: (PublicContentItem, onResult: (Boolean) -> Unit) -> Unit,
     onDeleteItem: (String) -> Unit,
 ) {
@@ -92,7 +93,11 @@ fun WebsiteCmsModule(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GlidingSegmentedTabs(
-            tabs = listOf("Content (${snapshot.content.size})", "Website Builder"),
+            tabs = listOf(
+                "Content (${snapshot.content.size})",
+                "Builder",
+                "Inventory (${snapshot.inventory.size})",
+            ),
             selectedIndex = subTab,
             onSelect = { subTab = it },
             scrollable = false,
@@ -103,42 +108,45 @@ fun WebsiteCmsModule(
             transitionSpec = { cardOriginTransition() },
             label = "cms_subtab_transition",
         ) { activeSub ->
-        if (activeSub == 0) {
-            CmsContentItemsSection(
-                snapshot = snapshot,
-                busyKeys = busyKeys,
-                onUploadBytes = { folder, fileName, contentType, bytes, width, height, magicHex ->
-                    vm?.uploadMediaToR2(folder, fileName, contentType, bytes, width, height, magicHex)
-                        ?: Result.failure(IllegalStateException("Upload service unavailable."))
-                },
-                onUpsertItem = onUpsertItem,
-                onDeleteItem = { item ->
-                    if (vm != null) {
-                        vm.deleteContentItem(item.id) { ok ->
-                            if (ok && !item.r2Key.isNullOrBlank()) {
-                                vm.deleteR2Object(item.r2Key)
+            when (activeSub) {
+                0 -> CmsContentItemsSection(
+                    snapshot = snapshot,
+                    busyKeys = busyKeys,
+                    onUploadBytes = { folder, fileName, contentType, bytes, width, height, magicHex ->
+                        vm?.uploadMediaToR2(folder, fileName, contentType, bytes, width, height, magicHex)
+                            ?: Result.failure(IllegalStateException("Upload service unavailable."))
+                    },
+                    onUpsertItem = onUpsertItem,
+                    onDeleteItem = { item ->
+                        if (vm != null) {
+                            vm.deleteContentItem(item.id) { ok ->
+                                if (ok && !item.r2Key.isNullOrBlank()) {
+                                    vm.deleteR2Object(item.r2Key)
+                                }
                             }
+                        } else {
+                            onDeleteItem(item.id)
                         }
-                    } else {
-                        onDeleteItem(item.id)
-                    }
-                },
-            )
-        } else {
-            WebsiteBuilderSection(
-                snapshot = snapshot,
-                busyKeys = busyKeys,
-                onSaveDraft = { draft ->
-                    vm?.saveSchoolSettings(snapshot.settings.copy(websiteDraft = draft))
-                },
-                onPublishWebsite = { config, note ->
-                    vm?.publishWebsiteConfig(config, note)
-                },
-                onRollbackWebsite = { version ->
-                    vm?.rollbackWebsiteConfig(version)
-                },
-            )
-        }
+                    },
+                )
+                1 -> WebsiteBuilderSection(
+                    snapshot = snapshot,
+                    busyKeys = busyKeys,
+                    onSaveDraft = { draft ->
+                        vm?.saveSchoolSettings(snapshot.settings.copy(websiteDraft = draft))
+                    },
+                    onPublishWebsite = { config, note ->
+                        vm?.publishWebsiteConfig(config, note)
+                    },
+                    onRollbackWebsite = { version ->
+                        vm?.rollbackWebsiteConfig(version)
+                    },
+                )
+                else -> InventoryModule(
+                    snapshot = snapshot,
+                    canWrite = canWriteInventory,
+                )
+            }
         }
     }
 }

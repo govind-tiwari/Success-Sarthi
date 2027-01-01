@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { NextResponse } from 'next/server';
-import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { isSuperAdminRole, normalizeRole } from '@/lib/auth/permissions';
 import { getServerSupabaseForUat, requireStaffOrAdmin, verifyFirebaseBearerToken } from '@/lib/server/auth';
@@ -15,6 +15,7 @@ const ALLOWED_FOLDERS = new Set([
   'logo',
   'admissions',
   'students',
+  'staff',
   'receipts',
   'certificates',
   'svg-studio',
@@ -24,8 +25,8 @@ const ALLOWED_FOLDERS = new Set([
 ]);
 
 const OWNER_ONLY_FOLDERS = new Set(['banners', 'gallery', 'catalog', 'logo', 'svg-studio']);
-const STAFF_FOLDERS = new Set(['receipts', 'students', 'certificates', 'admissions', 'payment-qr']);
-const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'receipts', 'certificates', 'payment-proofs']);
+const STAFF_FOLDERS = new Set(['receipts', 'students', 'staff', 'certificates', 'admissions', 'payment-qr']);
+const PRIVATE_CACHE_FOLDERS = new Set(['admissions', 'students', 'staff', 'receipts', 'certificates', 'payment-proofs']);
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -318,6 +319,9 @@ export async function POST(req: Request) {
       ? 'private, max-age=0, no-store'
       : 'public, max-age=31536000, immutable';
 
+    const isPrivateFolder = PRIVATE_CACHE_FOLDERS.has(safeFolder);
+    const shouldPreSignDownload = isPrivateFolder && normalizedMime.startsWith('image/');
+
     // Prefer Cloudflare R2 if configured (cached singleton S3Client)
     const r2Cfg = getR2StorageClient();
     if (r2Cfg) {
@@ -329,9 +333,22 @@ export async function POST(req: Request) {
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
       });
-      const uploadUrl = await getSignedUrl(r2Cfg.client, command, { expiresIn: 300 });
+      const [uploadUrl, downloadUrl] = await Promise.all([
+        getSignedUrl(r2Cfg.client, command, { expiresIn: 300 }),
+        shouldPreSignDownload
+          ? getSignedUrl(
+              r2Cfg.client,
+              new GetObjectCommand({
+                Bucket: r2Cfg.bucket,
+                Key: key,
+                ResponseCacheControl: 'private, max-age=300',
+              }),
+              { expiresIn: 600 }
+            )
+          : Promise.resolve(null),
+      ]);
       const publicUrl =
-        !PRIVATE_CACHE_FOLDERS.has(safeFolder) && r2Cfg.publicBaseUrl
+        !isPrivateFolder && r2Cfg.publicBaseUrl
           ? `${r2Cfg.publicBaseUrl.replace(/\/$/, '')}/${key}`
           : null;
       return NextResponse.json(
@@ -341,6 +358,7 @@ export async function POST(req: Request) {
           key,
           uploadUrl,
           publicUrl,
+          downloadUrl,
           expiresIn: 300,
         },
         {
@@ -362,7 +380,20 @@ export async function POST(req: Request) {
         ContentLength: exactFileSize,
         CacheControl: cacheControl,
       });
-      const uploadUrl = await getSignedUrl(s3Cfg.client, command, { expiresIn: 300 });
+      const [uploadUrl, downloadUrl] = await Promise.all([
+        getSignedUrl(s3Cfg.client, command, { expiresIn: 300 }),
+        shouldPreSignDownload
+          ? getSignedUrl(
+              s3Cfg.client,
+              new GetObjectCommand({
+                Bucket: s3Cfg.bucket,
+                Key: key,
+                ResponseCacheControl: 'private, max-age=300',
+              }),
+              { expiresIn: 600 }
+            )
+          : Promise.resolve(null),
+      ]);
       return NextResponse.json(
         {
           configured: true,
@@ -370,6 +401,7 @@ export async function POST(req: Request) {
           key,
           uploadUrl,
           publicUrl: null,
+          downloadUrl,
           expiresIn: 300,
         },
         {
