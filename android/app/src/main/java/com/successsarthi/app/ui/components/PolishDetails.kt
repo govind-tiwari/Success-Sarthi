@@ -236,7 +236,7 @@ fun SkeletonLine(
         modifier = modifier
             .fillMaxWidth(widthFraction)
             .height(height),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         baseColor = baseColor,
         highlightColor = highlightColor,
     )

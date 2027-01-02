@@ -60,6 +60,10 @@ import com.successsarthi.app.data.model.ErpSnapshot
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionDto
 import com.successsarthi.app.data.model.FeeReminderResponse
+import com.successsarthi.app.data.model.SmsStatusDto
+import com.successsarthi.app.data.model.smsDiagnosticsLabel
+import com.successsarthi.app.data.model.smsReminderLabel
+import com.successsarthi.app.data.model.unknownFeeBannerText
 import com.successsarthi.app.data.model.areSectionsEnabled
 import com.successsarthi.app.data.model.formatClassLabel
 import com.successsarthi.app.data.model.formatPaiseInr
@@ -137,6 +141,19 @@ fun AdminStudentFeeOverviewTab(
     val monthlyFeePaise = enrollment?.monthlyFeePaise?.takeIf { it > 0L }
         ?: summary?.monthlyFeePaise?.takeIf { it > 0L }
         ?: 0L
+    val unknownFeePeriods = overview?.monthlyLedger?.unknownFeePeriods
+        ?.takeIf { it.isNotEmpty() }
+        ?: summary?.unknownFeePeriods.orEmpty()
+    val reconciliationNotes = (overview?.reconciliation
+        ?.takeIf { it.isNotEmpty() }
+        ?: overview?.monthlyLedger?.reconciliation.orEmpty())
+        .filter {
+            it.code == "start_period_differs_from_joining_month" ||
+                it.code == "unknown_historical_fee"
+        }
+        .map { it.detail }
+        .filter { it.isNotBlank() }
+        .distinct()
     val openingBalancePaise = enrollment?.openingBalancePaise?.takeIf { it > 0L }
         ?: selectedStudentRecord?.openingBalancePaise?.takeIf { it > 0L }
         ?: summary?.openingBalancePaise?.takeIf { it > 0L }
@@ -167,7 +184,7 @@ fun AdminStudentFeeOverviewTab(
                 if (selectedStudentRecord != null) {
                     Surface(
                         color = SarthiColors.SurfaceSubtle,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, SarthiColors.Border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -215,6 +232,15 @@ fun AdminStudentFeeOverviewTab(
                 if (state.adminFeeLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
+                unknownFeeBannerText(
+                    unknownFeePeriods,
+                    summary?.outstandingPaise,
+                    "billing",
+                )?.let { banner ->
+                    InlineNoticeBanner(
+                        message = (listOf(banner) + reconciliationNotes).joinToString("\n"),
+                    )
+                }
                 if (summary != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         KpiCard(
@@ -246,20 +272,34 @@ fun AdminStudentFeeOverviewTab(
                     }
                 }
                 lastReminderResponse?.let { resp ->
-                    val smsLabel = when (resp.smsStatus) {
-                        "sent", "queued" -> "SMS: ${resp.smsStatus}"
-                        "skipped_unconfigured", null, "" -> "SMS: skipped_unconfigured"
-                        else -> "SMS: ${resp.smsStatus}"
-                    }
+                    val smsLabel = smsReminderLabel(
+                        status = resp.smsStatus,
+                        missing = resp.smsMissing,
+                        error = resp.smsReason,
+                        recipientCount = resp.sms?.recipients?.size
+                            ?: resp.selectedPhones.size,
+                        selected = resp.sms?.selected ?: false,
+                    )
                     val emailLabel = if (resp.emailQueued || resp.emailStatus == "sent" || resp.emailStatus == "queued") {
                         "Email: queued"
                     } else {
                         "Email: ${resp.emailStatus ?: "skipped"}"
                     }
+                    val unknownBanner = unknownFeeBannerText(
+                        resp.unknownFeePeriods,
+                        resp.outstandingPaise,
+                        "result",
+                    )
                     InlineNoticeBanner(
-                        message = resp.message?.takeIf { it.isNotBlank() }
-                            ?: "Reminder processed · Portal notified · $emailLabel · $smsLabel",
-                        isSuccess = resp.ok && resp.smsStatus != "failed",
+                        message = listOfNotNull(
+                            "Reminder processed · Portal " +
+                                (if (resp.portalSent) "notified" else "not selected") +
+                                " · $emailLabel · $smsLabel",
+                            unknownBanner,
+                        ).joinToString("\n"),
+                        isSuccess = resp.ok && resp.smsStatus != "failed" &&
+                            resp.smsStatus != "disabled" &&
+                            resp.smsStatus != "skipped_unconfigured",
                     )
                 }
                 if (unpaidPeriods.isNotEmpty() || openingBalancePaise > 0L) {
@@ -329,6 +369,10 @@ fun AdminStudentFeeOverviewTab(
                 initialEmail = selectedStudentRecord.guardianEmail.orEmpty(),
                 outstandingPaise = summary?.outstandingPaise ?: openingBalancePaise,
                 unpaidPeriods = unpaidPeriods,
+                unknownFeePeriods = unknownFeePeriods,
+                smsStatus = state.smsStatus,
+                smsStatusError = state.smsStatusError,
+                onLoadSmsStatus = { vm?.loadSmsStatus() },
                 isSending = state.isBusy("fee_remind"),
                 onDismiss = { showReminderDialog = false },
                 onSend = { message, selectedPhones, selectedEmail, channels ->
@@ -359,10 +403,15 @@ private fun CustomFeeReminderDialog(
     initialEmail: String,
     outstandingPaise: Long,
     unpaidPeriods: List<String>,
+    unknownFeePeriods: List<String> = emptyList(),
+    smsStatus: SmsStatusDto? = null,
+    smsStatusError: String? = null,
+    onLoadSmsStatus: () -> Unit = {},
     isSending: Boolean,
     onDismiss: () -> Unit,
     onSend: (message: String, selectedPhones: List<String>, selectedEmail: String?, channels: List<String>) -> Unit,
 ) {
+    LaunchedEffect(Unit) { onLoadSmsStatus() }
     var availablePhones by remember(initialPhones) { mutableStateOf(initialPhones) }
     var selectedPhones by remember(initialPhones) { mutableStateOf(initialPhones.toSet()) }
     var extraPhoneInput by remember { mutableStateOf("") }
@@ -400,6 +449,8 @@ private fun CustomFeeReminderDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                unknownFeeBannerText(unknownFeePeriods, outstandingPaise, "reminder")
+                    ?.let { banner -> InlineNoticeBanner(message = banner) }
                 Text(
                     "Channels",
                     style = MaterialTheme.typography.labelLarge,
@@ -415,7 +466,10 @@ private fun CustomFeeReminderDialog(
                 }
                 if (sendSms) {
                     InlineNoticeBanner(
-                        message = "SMS provider status: reported honestly by server (shows skipped_unconfigured if SMS credentials are not configured yet).",
+                        message = smsStatusError?.let {
+                            "Could not check SMS configuration: $it"
+                        } ?: smsDiagnosticsLabel(smsStatus),
+                        isSuccess = smsStatus?.configured == true,
                     )
                     availablePhones.forEach { ph ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -664,7 +718,7 @@ private fun VerificationQueueCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(190.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(SarthiColors.SurfaceSubtle),
                 ) {
                     Box(

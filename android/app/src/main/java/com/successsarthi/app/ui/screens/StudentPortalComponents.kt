@@ -362,14 +362,14 @@ fun StudentMarksheetCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(SarthiColors.SurfaceSubtle),
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(pct)
                                             .height(6.dp)
-                                            .clip(RoundedCornerShape(3.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(barColor),
                                     )
                                 }

@@ -1511,13 +1511,16 @@ fun AcademicsModule(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = if (editingAcademic != null) "Edit Academic Entry" else "Publish Academic Item",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SarthiColors.Navy,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                             if (editingAcademic != null) {
                                 TextButton(onClick = {
@@ -1531,8 +1534,8 @@ fun AcademicsModule(
                                     pendingDeletedAttachmentKeys = emptyList()
                                     tableColumns = emptyList()
                                     tableRows = emptyList()
-                                }) {
-                                    Text("Cancel Edit")
+                                }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("Cancel Edit", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -2006,7 +2009,7 @@ private fun SpreadsheetTableEditorCard(
 
     Surface(
         color = SarthiColors.SurfaceSubtle,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, SarthiColors.Border),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -2016,15 +2019,22 @@ private fun SpreadsheetTableEditorCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(Icons.Outlined.TableChart, contentDescription = null, tint = SarthiColors.Navy, modifier = Modifier.size(18.dp))
                     Text(
                         text = if (kind == "exam") "Exam Timetable Grid" else "Timetable Spreadsheet Grid",
                         style = MaterialTheme.typography.labelLarge,
                         color = SarthiColors.Navy,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 if (!hasTable) {
@@ -2033,10 +2043,12 @@ private fun SpreadsheetTableEditorCard(
                             onColumnsChange(defaultCols)
                             onRowsChange(listOf(List(defaultCols.size) { "" }, List(defaultCols.size) { "" }))
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Table")
+                        Text("Add Table", maxLines = 1, softWrap = false)
                     }
                 } else {
                     TextButton(
@@ -2044,8 +2056,10 @@ private fun SpreadsheetTableEditorCard(
                             onColumnsChange(emptyList())
                             onRowsChange(emptyList())
                         },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("Clear Table", color = SarthiColors.DangerText)
+                        Text("Clear Table", color = SarthiColors.DangerText, maxLines = 1, softWrap = false)
                     }
                 }
             }

@@ -201,7 +201,7 @@ fun NotificationCenterSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
                         text = errorMessage,

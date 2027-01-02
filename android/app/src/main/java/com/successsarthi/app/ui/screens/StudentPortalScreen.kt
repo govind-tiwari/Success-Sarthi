@@ -541,7 +541,7 @@ fun StudentPortalScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     color = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
                                     modifier = Modifier.size(38.dp),
                                 ) {
@@ -620,7 +620,7 @@ fun StudentPortalScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     color = if (student.parentalConsent) Color.White else SarthiColors.SurfaceSubtle,
                                     modifier = Modifier.size(38.dp),
                                 ) {

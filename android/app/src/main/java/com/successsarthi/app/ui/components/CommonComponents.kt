@@ -79,7 +79,7 @@ fun BrandCrest(sizeDp: Int = 36) {
         contentScale = ContentScale.Crop,
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(RoundedCornerShape(10.dp)),
+            .clip(RoundedCornerShape(8.dp)),
     )
 }
 
@@ -91,7 +91,7 @@ fun EnvironmentBadge(isProduction: Boolean, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         color = bg,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, border),
     ) {
         Text(

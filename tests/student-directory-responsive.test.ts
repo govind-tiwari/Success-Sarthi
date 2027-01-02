@@ -62,7 +62,7 @@ test('directory actions and search are 44px at every width', () => {
   assert.match(src, /aria-label=\{`Certificate and ID card for \$\{s\.name\}`\}/);
   assert.match(src, /min-h-\[44px\] shrink-0 items-center justify-center gap-1\.5 whitespace-nowrap rounded border border-amber-300/);
   // Guardian phone is a tel field on a full track, not half of 320px.
-  assert.match(src, /type="tel"\s+inputMode="tel"\s+autoComplete="tel"\s+aria-label="Primary Guardian Mobile Number"/);
+  assert.match(src, /<PhoneInput required aria-label="Primary Guardian Mobile Number"/);
   assert.match(src, /grid grid-cols-1 gap-2 @min-\[42rem\]:grid-cols-2/);
 });
 

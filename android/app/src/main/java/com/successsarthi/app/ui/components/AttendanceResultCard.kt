@@ -231,7 +231,7 @@ fun AttendanceResultCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.5.dp, visual.border),
                         color = SarthiColors.SurfaceSubtle,
                         modifier = Modifier

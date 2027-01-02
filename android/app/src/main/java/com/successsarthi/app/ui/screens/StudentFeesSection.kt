@@ -502,7 +502,7 @@ private fun StudentFeesDashboardCard(
                         val isSelected = selectedOfferId == offer.id
                         Surface(
                             color = if (isSelected) SarthiColors.SurfaceWhite else SarthiColors.SurfaceWhite.copy(alpha = 0.72f),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(
                                 if (isSelected) 1.5.dp else 1.dp,
                                 if (isSelected) SarthiColors.Navy else SarthiColors.Border,
@@ -599,7 +599,7 @@ private fun StudentFeesDashboardCard(
                             val checked = inv.billingPeriod in selectedPeriods
                             Surface(
                                 color = if (checked) SarthiColors.InfoBg.copy(alpha = 0.45f) else SarthiColors.Canvas,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, if (checked) SarthiColors.Navy else SarthiColors.Border),
                             ) {
                                 Row(
@@ -688,7 +688,7 @@ private fun StudentFeesDashboardCard(
                 } else if (quote != null && selectedPeriods.isNotEmpty()) {
                     Surface(
                         color = SarthiColors.SurfaceSubtle,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, SarthiColors.Border),
                     ) {
                         Column(

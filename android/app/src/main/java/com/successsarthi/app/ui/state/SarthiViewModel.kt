@@ -51,6 +51,9 @@ import com.successsarthi.app.data.model.SchoolClass
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.ReminderChannelsDto
 import com.successsarthi.app.data.model.SendFeeReminderRequest
+import com.successsarthi.app.data.model.SmsStatusDto
+import com.successsarthi.app.data.model.smsReminderLabel
+import com.successsarthi.app.data.model.unknownFeeBannerText
 import com.successsarthi.app.data.model.StaffRecord
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentPortalData
@@ -190,6 +193,8 @@ data class SarthiUiState(
     val adminStudentFeeOverview: AdminStudentFeeOverviewResponse? = null,
     val adminFeeLoading: Boolean = false,
     val adminFeeError: String? = null,
+    val smsStatus: SmsStatusDto? = null,
+    val smsStatusError: String? = null,
     val lastMonthlyBillingResult: GenerateMonthlyBillingResponse? = null,
 ) {
     fun isBusy(key: String): Boolean = key in busyKeys
@@ -4050,6 +4055,23 @@ class SarthiViewModel(
         }
     }
 
+    /** Pre-send SMS diagnosis for the reminder dialog (names/booleans only). */
+    fun loadSmsStatus() {
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(smsStatus = null, smsStatusError = null) }
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                val status = repo.loadSmsStatus(token)
+                _uiState.update { it.copy(smsStatus = status, smsStatusError = null) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(smsStatusError = e.message ?: "Unable to check SMS configuration.")
+                }
+            }
+        }
+    }
+
     fun sendFeeReminder(
         studentId: String,
         billingPeriods: List<String>,
@@ -4101,17 +4123,22 @@ class SarthiViewModel(
                     }
                     if ("sms" in channels) {
                         add(
-                            when (response.smsStatus) {
-                                "sent", "queued" -> "SMS ${response.smsStatus}"
-                                "skipped_unconfigured" -> "SMS skipped_unconfigured"
-                                null, "" -> "SMS skipped_unconfigured (provider not configured)"
-                                else -> "SMS ${response.smsStatus}"
-                            }
+                            smsReminderLabel(
+                                status = response.smsStatus,
+                                missing = response.smsMissing,
+                                error = response.smsReason,
+                                recipientCount = cleanedPhones.size,
+                            )
                         )
                     }
+                    unknownFeeBannerText(
+                        response.unknownFeePeriods,
+                        response.outstandingPaise,
+                        "result",
+                    )?.let { add(it) }
                 }
-                val summaryMsg = response.message?.takeIf { it.isNotBlank() }
-                    ?: if (statusParts.isNotEmpty()) statusParts.joinToString(" · ") else "Fee reminder sent."
+                val summaryMsg =
+                    if (statusParts.isNotEmpty()) statusParts.joinToString(" · ") else "Fee reminder sent."
                 _uiState.update { it.copy(statusMessage = summaryMsg, adminFeeError = null) }
                 onResponse?.invoke(response)
                 onResult(true)

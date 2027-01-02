@@ -348,7 +348,7 @@ fun SarthiFilterBottomSheet(
                         .heightIn(min = 52.dp)
                         .background(
                             color = if (selected) SarthiColors.GoldSoft else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                         )
                         .clickable {
                             haptics.tap()
