@@ -111,6 +111,7 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
 import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiMonthField
 import com.successsarthi.app.ui.components.SarthiNumericField
 import com.successsarthi.app.ui.components.SarthiPhoneField
 import com.successsarthi.app.ui.components.numericTextOrEmpty
@@ -666,18 +667,12 @@ private fun StudentsSubSection(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    OutlinedTextField(
+                                    SarthiPhoneField(
                                         value = extraVal,
                                         onValueChange = { updated ->
                                             extraPhones = extraPhones.toMutableList().also { list -> list[idx] = updated }
                                         },
-                                        label = { Text("Additional Phone #${idx + 2}") },
-                                        singleLine = true,
-                                        isError = extraVal.isNotBlank() && !isValidGuardianPhone(extraVal),
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Phone,
-                                            imeAction = ImeAction.Next,
-                                        ),
+                                        label = "Additional Phone #${idx + 2}",
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
@@ -762,14 +757,10 @@ private fun StudentsSubSection(
                                         label = "Joining Date",
                                         modifier = Modifier.weight(1f),
                                     )
-                                    OutlinedTextField(
+                                    SarthiMonthField(
                                         value = pendingFromMonth,
-                                        onValueChange = { pendingFromMonth = it.trim() },
-                                        label = { Text("Pending From (YYYY-MM)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        placeholder = { Text("YYYY-MM") },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                        onValueChange = { pendingFromMonth = it },
+                                        label = "Pending From",
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -781,14 +772,10 @@ private fun StudentsSubSection(
                                         label = "Joining Date",
                                         modifier = Modifier.fillMaxWidth(),
                                     )
-                                    OutlinedTextField(
+                                    SarthiMonthField(
                                         value = pendingFromMonth,
-                                        onValueChange = { pendingFromMonth = it.trim() },
-                                        label = { Text("Pending From (YYYY-MM)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        placeholder = { Text("YYYY-MM") },
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                        onValueChange = { pendingFromMonth = it },
+                                        label = "Pending From",
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -2278,12 +2265,11 @@ private fun StaffSubSection(
                                 onSelect = { role = it },
                                 modifier = Modifier.weight(1f),
                             )
-                            OutlinedTextField(
+                            SarthiPhoneField(
                                 value = phone,
                                 onValueChange = { phone = it },
-                                label = { Text("Phone") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                                label = "Phone",
+                                imeAction = ImeAction.Done,
                                 keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 modifier = Modifier.weight(1f),
                             )

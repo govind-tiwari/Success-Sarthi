@@ -96,6 +96,10 @@ export async function POST(req: Request) {
   const proofUrl = String(body.proofUrl || body.proofDownloadUrl || '').trim().slice(0, 600);
   const proofR2Key = String(body.proofR2Key || body.proofStorageKey || '').trim().slice(0, 400);
   const notes = String(body.notes || body.remarks || '').trim().slice(0, 600);
+  const paymentDate = String(body.paymentDate || '').trim().slice(0, 10);
+  if (paymentDate && (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate) || Number.isNaN(Date.parse(`${paymentDate}T00:00:00Z`)) || paymentDate > todayDateIso())) {
+    return NextResponse.json({ error: 'paymentDate must be a real date not after today (Asia/Kolkata).' }, { status: 400 });
+  }
 
   // If proofR2Key is provided, ensure it strictly belongs to this student
   if (proofR2Key) {
@@ -310,6 +314,7 @@ export async function POST(req: Request) {
       quoted_discount_paise: quote.discountPaise,
       submitted_amount_paise: finalSubmittedAmountPaise,
       payment_mode: paymentMode,
+      payment_date: paymentDate || todayDateIso(),
       reference_utr: referenceUtr,
       proof_url: proofUrl,
       proof_r2_key: proofR2Key,

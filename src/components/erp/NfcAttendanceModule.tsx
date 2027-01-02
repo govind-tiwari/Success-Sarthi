@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Edit3,
@@ -33,6 +33,10 @@ import {
   type ConnectedReaderInfo,
 } from '../../lib/attendance/webCardReader';
 import { announceAttendanceEvent } from '../../lib/attendance/webVoiceAlert';
+import {
+  buildAttendanceClassOptions,
+  studentsForAttendanceClass,
+} from '../../lib/attendance/classGroups';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { formatClassLabel, normalizeNfcUid, toIstDateKey, newRecordId } from '../../lib/erpHelpers';
 import type { AttendanceEvent, CardReaderDevice, SchoolClass, StaffRecord, StudentRecord } from '../../types/erp';
@@ -188,9 +192,23 @@ export const NfcAttendanceModule: React.FC<Props> = ({
     ) => Promise<void>
   >(async () => {});
 
-  // Manual correction form
-  const [manualStudentId, setManualStudentId] = useState(students[0]?.id || '');
+  // Manual correction and Quick Tap are class-first on both website and APK.
+  const attendanceClassOptions = useMemo(
+    () => buildAttendanceClassOptions(students, classes, sectionsEnabled),
+    [students, classes, sectionsEnabled],
+  );
+  const [manualClassKey, setManualClassKey] = useState('');
+  const [quickTapClassKey, setQuickTapClassKey] = useState('');
+  const [manualStudentId, setManualStudentId] = useState('');
   const [manualReason, setManualReason] = useState('');
+  const manualClassStudents = useMemo(
+    () => studentsForAttendanceClass(students, manualClassKey, sectionsEnabled),
+    [students, manualClassKey, sectionsEnabled],
+  );
+  const quickTapClassStudents = useMemo(
+    () => studentsForAttendanceClass(students, quickTapClassKey, sectionsEnabled),
+    [students, quickTapClassKey, sectionsEnabled],
+  );
 
   // Reader CRUD state
   const [editingReaderId, setEditingReaderId] = useState<string | null>(null);
@@ -202,7 +220,6 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
   // Edit Attendance event modal
   const [editingEvent, setEditingEvent] = useState<AttendanceEvent | null>(null);
-  const [showAllQuickTap, setShowAllQuickTap] = useState(false);
 
   // Selections must follow the authoritative lists: a deleted reader or
   // student must not keep receiving taps/corrections after a snapshot.
@@ -215,12 +232,19 @@ export const NfcAttendanceModule: React.FC<Props> = ({
   }, [readers, selectedReaderId]);
 
   useEffect(() => {
-    if (students.length === 0) {
-      if (manualStudentId) setManualStudentId('');
-    } else if (!students.some((s) => s.id === manualStudentId)) {
-      setManualStudentId(students[0].id);
+    if (!attendanceClassOptions.some((option) => option.key === manualClassKey)) {
+      setManualClassKey(attendanceClassOptions[0]?.key || '');
     }
-  }, [students, manualStudentId]);
+    if (!attendanceClassOptions.some((option) => option.key === quickTapClassKey)) {
+      setQuickTapClassKey(attendanceClassOptions[0]?.key || '');
+    }
+  }, [attendanceClassOptions, manualClassKey, quickTapClassKey]);
+
+  useEffect(() => {
+    if (!manualClassStudents.some((student) => student.id === manualStudentId)) {
+      setManualStudentId(manualClassStudents[0]?.id || '');
+    }
+  }, [manualClassStudents, manualStudentId]);
 
   useEffect(() => {
     try {
@@ -585,18 +609,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           );
           const feedback: TapResultBanner = {
             tone: 'ok',
-            badge:
-              data.attendance.status === 'TAP_OUT'
-                ? 'TAPPED OUT'
-                : data.attendance.status === 'LATE'
-                ? 'PRESENT · LATE'
-                : 'PRESENT',
-            title:
-              data.attendance.status === 'TAP_OUT'
-                ? 'Tapped Out'
-                : data.attendance.status === 'LATE'
-                ? 'Present (Late)'
-                : 'Present',
+            badge: data.attendance.status === 'LATE' ? 'ATTENDANCE DONE · LATE' : 'ATTENDANCE DONE',
+            title: 'Attendance Done',
             message: data.message,
             studentName: data.student?.name || matchedStu?.name,
             studentLoginId: data.student?.loginId || matchedStu?.loginId || data.student?.id,
@@ -818,8 +832,7 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         (e) =>
           e.personId === personId &&
           e.dateKey === todayIst &&
-          (e.eventType === 'tap_in' || e.eventType === 'tap_out') &&
-          Math.abs(now - e.timestampMs) < 2 * 60 * 1000
+          (e.eventType === 'tap_in' || e.eventType === 'manual_correction')
       );
 
       if (recentSame) {
@@ -846,11 +859,8 @@ export const NfcAttendanceModule: React.FC<Props> = ({
         return;
       }
 
-      const hasTapInToday = events.some(
-        (e) => e.personId === personId && e.dateKey === todayIst && e.eventType === 'tap_in'
-      );
-      const eventType: AttendanceEvent['eventType'] = hasTapInToday ? 'tap_out' : 'tap_in';
-      const attendanceStatus: 'PRESENT' | 'TAP_OUT' = eventType === 'tap_out' ? 'TAP_OUT' : 'PRESENT';
+      const eventType: AttendanceEvent['eventType'] = 'tap_in';
+      const attendanceStatus: 'PRESENT' = 'PRESENT';
 
       const newEvent: AttendanceEvent = {
         id: `att_${clientEventId}`,
@@ -877,9 +887,9 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       );
       const okFeedback: TapResultBanner = {
         tone: 'ok',
-        badge: attendanceStatus,
-        title: attendanceStatus === 'TAP_OUT' ? 'Tap-Out Recorded (Local Demo)' : 'Attendance Marked: PRESENT (Local Demo)',
-        message: `${personName} (${personLoginId}) marked ${attendanceStatus}.`,
+        badge: 'ATTENDANCE DONE',
+        title: 'Attendance Done',
+        message: `Attendance Done — ${personName} (${personLoginId}) marked ${attendanceStatus}.`,
         studentName: personName,
         studentLoginId: personLoginId,
         studentPhotoUrl: stu?.photoUrl,
@@ -1109,10 +1119,26 @@ export const NfcAttendanceModule: React.FC<Props> = ({
       });
       return;
     }
+    const todayIst = toIstDateKey(Date.now());
+    const alreadyMarkedManual = events.some((event) =>
+      event.personId === stu.id && event.dateKey === todayIst &&
+      (event.eventType === 'tap_in' || event.eventType === 'manual_correction' || event.eventType === 'tap_out'));
+    if (alreadyMarkedManual) {
+      setLastFeedback({
+        tone: 'warn',
+        badge: 'ALREADY MARKED',
+        title: 'Already Marked',
+        message: `${stu.name} is already marked present today. No duplicate correction was created.`,
+        studentName: stu.name,
+        studentLoginId: stu.loginId,
+        dateKey: todayIst,
+        serverConfirmed: false,
+      });
+      return;
+    }
     setIsSavingManual(true);
     try {
       const now = Date.now();
-      const todayIst = toIstDateKey(now);
       onRecordEvent({
         id: `att-man-${now}`,
         schoolId,
@@ -1339,61 +1365,78 @@ export const NfcAttendanceModule: React.FC<Props> = ({
           </div>
 
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500">Quick tap linked cards (uses UID when registered):</p>
-              {students.length > 8 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllQuickTap((v) => !v)}
-                  className="text-xs font-medium text-[#0F2942] underline underline-offset-4 cursor-pointer"
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-700">Quick Tap Link Cards</p>
+                <p className="text-[11px] text-slate-500">Select a class, then tap a student card. Attendance Done appears only after success.</p>
+              </div>
+              <label className="min-w-[12rem] flex-1 sm:max-w-xs">
+                <span className="mb-1 block text-[11px] font-semibold text-slate-600">Class</span>
+                <select
+                  aria-label="Select class for Quick Tap"
+                  value={quickTapClassKey}
+                  onChange={(e) => setQuickTapClassKey(e.target.value)}
+                  disabled={isProcessingTap || attendanceClassOptions.length === 0}
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs"
                 >
-                  {showAllQuickTap ? 'Show fewer' : `Show all (${students.length})`}
-                </button>
-              )}
+                  {attendanceClassOptions.map((option) => (
+                    <option key={option.key} value={option.key}>
+                      {option.label} ({option.studentCount})
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
             <div className="mt-2 flex flex-wrap gap-2">
-              {(showAllQuickTap ? students : students.slice(0, 8)).map((s) => {
+              {quickTapClassStudents.map((s) => {
                 const tapToken = s.cardUid ? normalizeNfcUid(s.cardUid) : s.cardCode;
+                const linked = Boolean(tapToken?.trim());
                 return (
                   <button
                     key={s.id}
                     type="button"
-                    disabled={isProcessingTap}
+                    disabled={isProcessingTap || !linked}
+                    title={linked ? `Tap attendance for ${s.name}` : 'No linked card for this student'}
                     onClick={() =>
                       void processTap(tapToken, {
                         credentialType: s.cardUid ? 'RAW_UID' : 'NDEF',
                         technology: 'QUICK_TAP',
                       })
                     }
-                    className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white disabled:opacity-50 cursor-pointer"
+                    className="min-h-11 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {s.name} · <span className="font-mono text-slate-500">{tapToken}</span>
+                    <span className="block font-semibold">{s.name}</span>
+                    <span className="block font-mono text-[11px] text-slate-500">{linked ? tapToken : 'No linked card'}</span>
                   </button>
                 );
               })}
-              {staff[0] && (
+              {quickTapClassStudents.length === 0 && (
+                <p className="text-xs text-slate-500">No students in this class yet.</p>
+              )}
+              {staff.filter((member) => member.cardUid || member.cardCode).map((member) => (
                 <button
+                  key={member.id}
                   type="button"
                   disabled={isProcessingTap}
                   onClick={() =>
-                    void processTap(staff[0].cardUid ? normalizeNfcUid(staff[0].cardUid) : staff[0].cardCode, {
-                      credentialType: staff[0].cardUid ? 'RAW_UID' : 'NDEF',
+                    void processTap(member.cardUid ? normalizeNfcUid(member.cardUid) : member.cardCode, {
+                      credentialType: member.cardUid ? 'RAW_UID' : 'NDEF',
                       technology: 'QUICK_TAP',
                     })
                   }
-                  className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 hover:border-[#0F2942] hover:bg-white disabled:opacity-50 cursor-pointer"
+                  className="min-h-11 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs text-slate-800 hover:border-[#0F2942] disabled:opacity-50"
                 >
-                  {staff[0].name} (Teacher) ·{' '}
-                  <span className="font-mono text-slate-500">
-                    {staff[0].cardUid ? normalizeNfcUid(staff[0].cardUid) : staff[0].cardCode}
+                  <span className="block font-semibold">{member.name} (Teacher)</span>
+                  <span className="block font-mono text-[11px] text-slate-500">
+                    {member.cardUid ? normalizeNfcUid(member.cardUid) : member.cardCode}
                   </span>
                 </button>
-              )}
+              ))}
               <button
                 type="button"
                 disabled={isProcessingTap}
                 onClick={() => void processTap('UNKNOWN-9999', { credentialType: 'NDEF', technology: 'QUICK_TAP' })}
-                className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                className="min-h-11 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-50"
               >
                 Test Unknown Card
               </button>
@@ -1483,20 +1526,44 @@ export const NfcAttendanceModule: React.FC<Props> = ({
 
           <form onSubmit={(e) => void handleManualCorrection(e)} className="border-t border-slate-200 pt-4 space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[#0F2942]">Manual Attendance Correction</h3>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="min-w-0">
+                <span className="mb-1 block text-[11px] font-semibold text-slate-600">Class</span>
+                <select
+                  aria-label="Select class for manual correction"
+                  value={manualClassKey}
+                  onChange={(e) => setManualClassKey(e.target.value)}
+                  disabled={isSavingManual || attendanceClassOptions.length === 0}
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                >
+                  {attendanceClassOptions.map((option) => (
+                    <option key={option.key} value={option.key}>
+                      {option.label} ({option.studentCount})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="min-w-0">
+                <span className="mb-1 block text-[11px] font-semibold text-slate-600">Student</span>
+                <select
+                  aria-label="Select student for manual correction"
+                  value={manualStudentId}
+                  onChange={(e) => setManualStudentId(e.target.value)}
+                  disabled={isSavingManual || manualClassStudents.length === 0}
+                  className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs"
+                >
+                  {manualClassStudents.map((student) => (
+                    <option key={student.id} value={student.id}>
+                      {student.name} ({student.loginId})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {manualClassStudents.length === 0 && (
+              <p className="text-xs text-slate-500">No students in this class yet. Select another class.</p>
+            )}
             <div className="flex flex-wrap gap-2">
-              <select
-                aria-label="Select student for manual correction"
-                value={manualStudentId}
-                onChange={(e) => setManualStudentId(e.target.value)}
-                disabled={isSavingManual}
-                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
-              >
-                {students.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.loginId} · {formatClassLabel(s.className, s.section, sectionsEnabled)})
-                  </option>
-                ))}
-              </select>
               <input
                 type="text"
                 aria-label="Reason for manual attendance correction"
@@ -1504,12 +1571,12 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                 onChange={(e) => setManualReason(e.target.value)}
                 disabled={isSavingManual}
                 placeholder="Reason (required for audit log)..."
-                className="flex-1 min-w-[180px] rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                className="min-h-11 min-w-[180px] flex-1 rounded-lg border border-slate-300 px-3 text-xs"
               />
               <button
                 type="submit"
-                disabled={isSavingManual}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#0F2942] bg-white px-3 py-1.5 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                disabled={isSavingManual || manualClassStudents.length === 0}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[#0F2942] bg-white px-3 text-xs font-medium text-[#0F2942] hover:bg-slate-50 disabled:opacity-60"
               >
                 {isSavingManual && <Loader2 className="h-3 w-3 animate-spin" />}
                 {isSavingManual ? 'Saving...' : 'Record Correction'}
@@ -1844,7 +1911,6 @@ export const NfcAttendanceModule: React.FC<Props> = ({
                   className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                 >
                   <option value="tap_in">Tap-In (Present)</option>
-                  <option value="tap_out">Tap-Out</option>
                   <option value="manual_correction">Manual Correction</option>
                   <option value="duplicate_ignored">Duplicate Ignored</option>
                   <option value="rejected_unknown">Rejected Unknown</option>

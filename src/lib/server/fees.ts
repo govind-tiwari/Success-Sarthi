@@ -325,6 +325,7 @@ export function mapFeePaymentSubmission(row: Record<string, unknown>): FeePaymen
     submittedById: row.submitted_by_id ? String(row.submitted_by_id) : null,
     submittedByName: row.submitted_by_name ? String(row.submitted_by_name) : null,
     submittedAt: String(row.submitted_at || ''),
+    paymentDate: row.payment_date ? String(row.payment_date).slice(0, 10) : null,
     updatedAt: String(row.updated_at || ''),
   };
 }

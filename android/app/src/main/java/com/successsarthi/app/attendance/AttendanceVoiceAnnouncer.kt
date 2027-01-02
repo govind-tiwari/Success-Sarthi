@@ -13,7 +13,6 @@ import java.util.concurrent.Executors
 enum class VoiceAlertKind {
     PRESENT,
     LATE,
-    TAP_OUT,
     ALREADY_MARKED,
     ABSENT,
     ACCESS_DENIED,
@@ -127,9 +126,6 @@ class AttendanceVoiceAnnouncer(context: Context) : TextToSpeech.OnInitListener {
                     VoiceAlertKind.PRESENT -> {
                         toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 180)
                     }
-                    VoiceAlertKind.TAP_OUT -> {
-                        toneGen.startTone(ToneGenerator.TONE_PROP_BEEP2, 220)
-                    }
                     VoiceAlertKind.LATE -> {
                         toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
                     }
@@ -185,10 +181,6 @@ class AttendanceVoiceAnnouncer(context: Context) : TextToSpeech.OnInitListener {
 
             return when (result.outcome) {
                 AttendanceOutcome.MARKED -> when (attStatus) {
-                    "TAP_OUT" -> AttendanceSpeechCue(
-                        VoiceAlertKind.TAP_OUT,
-                        "$greeting, $name. Checked out.",
-                    )
                     "LATE" -> AttendanceSpeechCue(
                         VoiceAlertKind.LATE,
                         "$greeting, $name. Present, marked late.",

@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,49 +65,78 @@ import com.successsarthi.app.ui.components.StatusPill
 import com.successsarthi.app.ui.theme.JetBrainsMonoFont
 import com.successsarthi.app.ui.theme.SarthiColors
 
+private data class AttendanceClassOption(
+    val key: String,
+    val label: String,
+    val students: List<StudentRecord>,
+)
+
+private fun attendanceClassOptions(
+    students: List<StudentRecord>,
+    sectionsEnabled: Boolean,
+): List<AttendanceClassOption> = students
+    .groupBy { student ->
+        val section = if (sectionsEnabled) student.section.trim() else ""
+        "${student.className.trim().lowercase()}::${section.lowercase()}"
+    }
+    .map { (key, classStudents) ->
+        val first = classStudents.first()
+        AttendanceClassOption(
+            key = key,
+            label = formatClassLabel(first.className, first.section, sectionsEnabled)
+                .ifBlank { "Unassigned class" },
+            students = classStudents.sortedBy { it.name.lowercase() },
+        )
+    }
+    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QuickTapLinkedCardsSection(
     students: List<StudentRecord>,
     staff: List<StaffRecord>,
+    sectionsEnabled: Boolean,
     isProcessingTap: Boolean,
     onQuickTap: (String) -> Unit,
 ) {
-    var showAll by remember { mutableStateOf(false) }
-    val linkedStudents = remember(students) {
-        students.filter { !it.cardUid.isNullOrBlank() || it.cardCode.isNotBlank() }
+    val classOptions = remember(students, sectionsEnabled) {
+        attendanceClassOptions(students, sectionsEnabled)
     }
-    val visibleStudents = if (showAll) linkedStudents else linkedStudents.take(8)
-    val firstLinkedStaff = remember(staff) {
-        staff.firstOrNull { !it.cardUid.isNullOrBlank() || it.cardCode.isNotBlank() }
+    var selectedClassKey by remember { mutableStateOf("") }
+    LaunchedEffect(classOptions) {
+        if (classOptions.none { it.key == selectedClassKey }) {
+            selectedClassKey = classOptions.firstOrNull()?.key.orEmpty()
+        }
+    }
+    val selectedClass = classOptions.firstOrNull { it.key == selectedClassKey }
+    val linkedStaff = remember(staff) {
+        staff.filter { !it.cardUid.isNullOrBlank() || it.cardCode.isNotBlank() }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Quick tap linked cards (uses UID when registered):",
-                style = MaterialTheme.typography.labelSmall,
-                color = SarthiColors.InkSubtle,
-                modifier = Modifier.weight(1f),
+        Text(
+            text = "Quick Tap Link Cards",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = SarthiColors.Navy,
+        )
+        Text(
+            text = "Select a class, then tap a student card. Attendance Done appears only after success.",
+            style = MaterialTheme.typography.bodySmall,
+            color = SarthiColors.InkSubtle,
+        )
+        if (classOptions.isNotEmpty()) {
+            SarthiDropdown(
+                label = "Class",
+                selectedValue = selectedClassKey,
+                options = classOptions.map { it.key to "${it.label} (${it.students.size})" },
+                onSelect = { selectedClassKey = it },
             )
-            if (linkedStudents.size > 8) {
-                TextButton(
-                    onClick = { showAll = !showAll },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(if (showAll) "Show fewer" else "Show all (${linkedStudents.size})")
-                }
-            }
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            visibleStudents.forEach { stu ->
+            selectedClass?.students.orEmpty().forEach { stu ->
                 val token = stu.cardUid?.takeIf { it.isNotBlank() }
                     ?.let { ApduProtocol.normalizeNfcIdentifier(it).ifBlank { it } }
                     ?: stu.cardCode.trim()
@@ -115,31 +145,56 @@ internal fun QuickTapLinkedCardsSection(
                     enabled = !isProcessingTap && token.isNotBlank(),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(
-                        text = "${stu.name} · $token",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                        color = SarthiColors.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column {
+                        Text(
+                            text = stu.name,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = SarthiColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = token.ifBlank { "No linked card" },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                            color = SarthiColors.InkSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            if (firstLinkedStaff != null) {
-                val token = firstLinkedStaff.cardUid?.takeIf { it.isNotBlank() }
+            if (selectedClass == null || selectedClass.students.isEmpty()) {
+                Text(
+                    text = "No students in this class yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SarthiColors.InkSubtle,
+                )
+            }
+            linkedStaff.forEach { member ->
+                val token = member.cardUid?.takeIf { it.isNotBlank() }
                     ?.let { ApduProtocol.normalizeNfcIdentifier(it).ifBlank { it } }
-                    ?: firstLinkedStaff.cardCode.trim()
+                    ?: member.cardCode.trim()
                 OutlinedButton(
                     onClick = { onQuickTap(token) },
                     enabled = !isProcessingTap && token.isNotBlank(),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(
-                        text = "${firstLinkedStaff.name} (Teacher) · $token",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
-                        color = SarthiColors.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column {
+                        Text(
+                            text = "${member.name} (Teacher)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = SarthiColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = token,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFont),
+                            color = SarthiColors.InkSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             OutlinedButton(
@@ -227,13 +282,26 @@ internal fun ManualAttendanceCorrectionCard(
     onSubmitCorrection: (StudentRecord, String, (Boolean) -> Unit) -> Unit,
 ) {
     if (students.isEmpty()) return
-    var selectedStudentId by remember(students) { mutableStateOf(students.firstOrNull()?.id.orEmpty()) }
+    val classOptions = remember(students, sectionsEnabled) {
+        attendanceClassOptions(students, sectionsEnabled)
+    }
+    var selectedClassKey by remember { mutableStateOf("") }
+    var selectedStudentId by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
-    val selectedStudent = students.firstOrNull { it.id == selectedStudentId } ?: students.first()
-    val studentOptions = remember(students, sectionsEnabled) {
-        students.map { s ->
-            s.id to "${s.name} (${s.loginId} · ${formatClassLabel(s.className, s.section, sectionsEnabled)})"
+    LaunchedEffect(classOptions) {
+        if (classOptions.none { it.key == selectedClassKey }) {
+            selectedClassKey = classOptions.firstOrNull()?.key.orEmpty()
         }
+    }
+    val classStudents = classOptions.firstOrNull { it.key == selectedClassKey }?.students.orEmpty()
+    LaunchedEffect(classStudents) {
+        if (classStudents.none { it.id == selectedStudentId }) {
+            selectedStudentId = classStudents.firstOrNull()?.id.orEmpty()
+        }
+    }
+    val selectedStudent = classStudents.firstOrNull { it.id == selectedStudentId }
+    val studentOptions = remember(classStudents) {
+        classStudents.map { student -> student.id to "${student.name} (${student.loginId})" }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -244,11 +312,25 @@ internal fun ManualAttendanceCorrectionCard(
             color = SarthiColors.Navy,
         )
         SarthiDropdown(
-            label = "Select Student",
-            selectedValue = selectedStudent.id,
-            options = studentOptions,
-            onSelect = { selectedStudentId = it },
+            label = "Class",
+            selectedValue = selectedClassKey,
+            options = classOptions.map { it.key to "${it.label} (${it.students.size})" },
+            onSelect = { selectedClassKey = it },
         )
+        if (classStudents.isEmpty()) {
+            Text(
+                text = "No students in this class yet. Select another class.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SarthiColors.InkSubtle,
+            )
+        } else {
+            SarthiDropdown(
+                label = "Select Student",
+                selectedValue = selectedStudent?.id.orEmpty(),
+                options = studentOptions,
+                onSelect = { selectedStudentId = it },
+            )
+        }
         OutlinedTextField(
             value = reason,
             onValueChange = { reason = it },
@@ -262,11 +344,13 @@ internal fun ManualAttendanceCorrectionCard(
         )
         OutlinedButton(
             onClick = {
-                onSubmitCorrection(selectedStudent, reason) { ok ->
-                    if (ok) reason = ""
+                selectedStudent?.let { student ->
+                    onSubmitCorrection(student, reason) { ok ->
+                        if (ok) reason = ""
+                    }
                 }
             },
-            enabled = !isSaving && reason.trim().length >= 5,
+            enabled = !isSaving && selectedStudent != null && reason.trim().length >= 5,
             border = BorderStroke(1.dp, SarthiColors.Navy),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("record_manual_correction_button"),
         ) {

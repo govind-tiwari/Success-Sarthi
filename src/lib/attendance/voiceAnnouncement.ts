@@ -90,9 +90,6 @@ export function buildAttendanceSpeech(input: AttendanceSpeechInput): AttendanceS
     return { kind: 'absent', text: `${name}. Absent.` };
   }
   if (upperStatus === 'MARKED') {
-    if (upperAtt === 'TAP_OUT') {
-      return { kind: 'tap_out', text: `${greeting}, ${name}. Checked out.` };
-    }
     if (upperAtt === 'LATE') {
       return { kind: 'late', text: `${greeting}, ${name}. Present, marked late.` };
     }

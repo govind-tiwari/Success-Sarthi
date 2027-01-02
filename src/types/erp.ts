@@ -621,6 +621,7 @@ export interface FeePaymentSubmission {
   submittedById?: string | null;
   submittedByName?: string | null;
   submittedAt: string;
+  paymentDate?: string | null;
   updatedAt: string;
 }
 

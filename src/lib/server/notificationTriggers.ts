@@ -103,17 +103,14 @@ export async function notifyNfcAttendanceEvent(
     return;
   }
 
-  if (event.eventType !== 'tap_in' && event.eventType !== 'tap_out') return;
+  if (event.eventType !== 'tap_in') return;
 
   const isLate = event.attendanceStatus === 'LATE';
-  const isTapOut = event.eventType === 'tap_out';
-  const eventType: NotificationEventType = isTapOut
-    ? 'attendance.tap_out'
-    : isLate
-      ? 'attendance.tap_in_late'
-      : 'attendance.tap_in_present';
+  const eventType: NotificationEventType = isLate
+    ? 'attendance.tap_in_late'
+    : 'attendance.tap_in_present';
 
-  const statusLabel = isTapOut ? 'Tapped Out' : isLate ? 'Marked Late' : 'Marked Present';
+  const statusLabel = isLate ? 'Marked Late' : 'Marked Present';
   const recipients: NotificationRecipient[] = [];
 
   if (event.personType === 'student' && event.personId) {

@@ -816,8 +816,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
       return;
     }
     setStuEmailErr(null);
-    if (stuPhone.trim() && !isValidGuardianPhone(stuPhone)) {
-      setStuPhoneErr('Primary guardian mobile number must be 7–15 digits.');
+    if (!stuPhone.trim() || !isValidGuardianPhone(stuPhone)) {
+      setStuPhoneErr('Enter a valid primary guardian mobile number with country code.');
       setStuFeedbackTone('err');
       setStuFeedback('Please enter a valid primary guardian mobile number.');
       return;
@@ -864,7 +864,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
         ...(stuPhone.trim() ? [stuPhone.trim()] : []),
         ...stuExtraPhones,
       ]);
-      const primaryGuardianPhone = combinedPhones[0] || '+91 98000 00000';
+      const primaryGuardianPhone = combinedPhones[0] || stuPhone.trim();
       const resolvedEmail = stuGuardianEmail.trim() || undefined;
       const resolvedCard =
         stuCard.trim().toUpperCase() ||
@@ -1258,7 +1258,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
       applicantName: admApplicant.trim(),
       targetClass: admClass,
       guardianName: admGuardian.trim(),
-      phone: admPhone.trim() || '+91 98000 00000',
+      phone: admPhone.trim(),
       email: admEmail.trim(),
       notes: admNotes.trim(),
       status: 'pending',
@@ -1658,10 +1658,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                   <div className="grid grid-cols-1 gap-2 @min-[42rem]:grid-cols-2">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-col gap-1.5 min-[420px]:flex-row">
-                        <input
-                          type="tel"
-                          inputMode="tel"
-                          autoComplete="tel"
+                        <PhoneInput
+                          
                           aria-label="Additional Guardian Contact Number"
                           value={stuNewPhoneInput}
                           onChange={(e) => {
@@ -2540,10 +2538,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label htmlFor="edit-stu-phone" className="block font-medium text-slate-600">Guardian Phone</label>
-                <input
-                  type="tel"
-                  inputMode="tel"
-                  autoComplete="tel"
+                <PhoneInput
+                  
                   id="edit-stu-phone"
                   value={editingStudent.guardianPhone}
                   onChange={(e) => setEditingStudent({ ...editingStudent, guardianPhone: e.target.value })}
@@ -2749,10 +2745,8 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-col gap-1.5 min-[420px]:flex-row">
-                      <input
-                        type="tel"
-                        inputMode="tel"
-                        autoComplete="tel"
+                      <PhoneInput
+                        
                         aria-label="Add guardian phone number"
                         value={editNewPhoneInput}
                         onChange={(e) => {
@@ -3094,12 +3088,12 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 placeholder="Guardian Name *"
                 className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
               />
-              <input
+              <PhoneInput
                 aria-label="Guardian Phone"
                 value={admPhone}
                 onChange={(e) => setAdmPhone(e.target.value)}
-                placeholder="Phone"
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs"
+                placeholder="98765 43210"
+                className="text-xs"
               />
               <input
                 aria-label="Guardian Email"

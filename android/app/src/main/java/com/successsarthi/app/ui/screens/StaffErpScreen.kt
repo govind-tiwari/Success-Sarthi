@@ -564,13 +564,19 @@ fun StaffErpScreen(
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             KpiCard("Students", "${snapshot.students.size}", SarthiColors.Navy, "${snapshot.classes.size} classes", Modifier.weight(1f))
-                            KpiCard("Pending Admissions", "$pendingAdm", SarthiColors.GoldDark, "${snapshot.admissions.size} total", Modifier.weight(1f))
+                            if (PortalModuleKey.PEOPLE in allowedModules) {
+                                KpiCard("Pending Admissions", "$pendingAdm", SarthiColors.GoldDark, "${snapshot.admissions.size} total", Modifier.weight(1f))
+                            }
                         }
                     }
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            KpiCard("Fee Collected", formatInr(paidTotal), SarthiColors.SuccessText, "${snapshot.bills.size} bills", Modifier.weight(1f))
-                            KpiCard("Card Scans", "${snapshot.attendance.size}", SarthiColors.Navy, "${snapshot.readers.size} scanners", Modifier.weight(1f))
+                            if (PortalModuleKey.BILLING in allowedModules) {
+                                KpiCard("Fee Collected", formatInr(paidTotal), SarthiColors.SuccessText, "${snapshot.bills.size} bills", Modifier.weight(1f))
+                            }
+                            if (PortalModuleKey.ATTENDANCE in allowedModules) {
+                                KpiCard("Card Scans", "${snapshot.attendance.size}", SarthiColors.Navy, "${snapshot.readers.size} scanners", Modifier.weight(1f))
+                            }
                         }
                     }
                     item {

@@ -1397,7 +1397,7 @@ class SarthiViewModel(
                     },
                 )
                 val updatedSnapshot = if (enrichedResult.outcome == AttendanceOutcome.MARKED && current.erpSnapshot != null) {
-                    val eventType = if (enrichedResult.attendanceStatus.equals("TAP_OUT", ignoreCase = true)) "tap_out" else "tap_in"
+                    val eventType = "tap_in"
                     val resolvedPersonId = matchedStudent?.id
                         ?: enrichedResult.studentId
                         ?: enrichedResult.studentLoginId.orEmpty()
@@ -1724,6 +1724,20 @@ class SarthiViewModel(
                     timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
                 }
                 val dateKey = istFormat.format(Date(nowMs))
+                val alreadyMarkedManual = _uiState.value.erpSnapshot?.attendance.orEmpty().any { event ->
+                    event.personId == student.id && event.dateKey == dateKey &&
+                        event.eventType in setOf("tap_in", "manual_correction", "tap_out")
+                }
+                if (alreadyMarkedManual) {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "${student.name} is already marked present today. No duplicate correction was created.",
+                            errorMessage = null,
+                        )
+                    }
+                    onResult(false)
+                    return@launch
+                }
                 val evt = AttendanceEvent(
                     id = "att-man-$nowMs",
                     schoolId = _uiState.value.envConfig.schoolId,

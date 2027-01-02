@@ -24,7 +24,7 @@ import {
   RangeCalendarStateContext,
   Text,
 } from 'react-aria-components';
-import { getLocalTimeZone, parseDate, today, type CalendarDate } from '@internationalized/date';
+import { parseDate, type CalendarDate } from '@internationalized/date';
 import { CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 
 export {
@@ -98,6 +98,15 @@ function emit(onChange: NativeInputProps['onChange'], value: string) {
   onChange?.({ target: { value } });
 }
 
+export function todayIstIso(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
 export function parseDateValue(value: unknown): CalendarDate | null {
   if (typeof value !== 'string') return null;
   const clean = value.trim();
@@ -135,8 +144,8 @@ function CalendarChrome({ range = false }: { range?: boolean }) {
   const singleState = useContext(CalendarStateContext);
   const rangeState = useContext(RangeCalendarStateContext);
   const state = range ? rangeState : singleState;
-  const focusedDate = state?.focusedDate ?? today(getLocalTimeZone());
-  const currentYear = today(getLocalTimeZone()).year;
+  const focusedDate = state?.focusedDate ?? parseDate(todayIstIso());
+  const currentYear = Number(todayIstIso().slice(0, 4));
   const years = Array.from({ length: 121 }, (_, index) => currentYear - 80 + index);
   if (!years.includes(focusedDate.year)) years.push(focusedDate.year);
   years.sort((a, b) => a - b);
@@ -285,12 +294,13 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
         className="block w-full min-w-0"
       >
         <Group
-          className={`${fieldClass} ${className} premium-date-group flex items-center gap-1 data-[focus-within]:border-[#0F2942] data-[focus-within]:ring-4 data-[focus-within]:ring-[#0F2942]/10`}
+          className={`${fieldClass} ${className} premium-date-group ${mode === 'month' ? 'premium-month-group' : ''} flex items-center gap-1 data-[focus-within]:border-[#0F2942] data-[focus-within]:ring-4 data-[focus-within]:ring-[#0F2942]/10`}
         >
           <DateInput className="premium-date-segments flex min-w-0 flex-1 items-center gap-0.5 tabular-nums">
             {(segment) => (
               <DateSegment
                 segment={segment}
+                data-segment-type={segment.type}
                 className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
               />
             )}
@@ -347,7 +357,7 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
                 type="button"
                 className="min-h-11 rounded-full px-4 text-xs font-bold text-[#0F2942] outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-amber-400"
                 onClick={() => {
-                  const current = today(getLocalTimeZone());
+                  const current = parseDate(todayIstIso());
                   commit(current);
                   if (mode !== 'datetime-local' || timePart) setIsOpen(false);
                 }}
@@ -468,7 +478,7 @@ export function PremiumDateRangeInput({
                 type="button"
                 className="min-h-11 rounded-full px-4 text-xs font-bold text-[#0F2942] hover:bg-slate-100"
                 onClick={() => {
-                  const current = today(getLocalTimeZone()).toString();
+                  const current = parseDate(todayIstIso()).toString();
                   onChange(current, current);
                   setIsOpen(false);
                 }}
@@ -852,11 +862,27 @@ export const PHONE_COUNTRIES = [
 ] as const;
 
 export function splitPhoneValue(value: string): { countryCode: string; national: string } {
-  const clean = value.trim();
+  let clean = value.trim().replace(/[\s().-]/g, '');
+  if (clean.startsWith('00')) clean = `+${clean.slice(2)}`;
   const country = [...PHONE_COUNTRIES].sort((a, b) => b.code.length - a.code.length)
     .find((item) => clean.startsWith(item.code));
-  if (country) return { countryCode: country.code, national: clean.slice(country.code.length).replace(/[^\d]/g, '') };
-  return { countryCode: '+91', national: clean.replace(/[^\d]/g, '').replace(/^0+(?=\d{10}$)/, '') };
+  if (country) {
+    let national = clean.slice(country.code.length).replace(/[^\d]/g, '');
+    const codeDigits = country.code.slice(1);
+    // Repair duplicated prefixes such as +91 91XXXXXXXXXX or +91 0XXXXXXXXXX.
+    if (national.length === country.nationalLength + codeDigits.length && national.startsWith(codeDigits)) {
+      national = national.slice(codeDigits.length);
+    }
+    if (national.length === country.nationalLength + 1 && national.startsWith('0')) {
+      national = national.slice(1);
+    }
+    return { countryCode: country.code, national: national.slice(0, country.nationalLength) };
+  }
+  let digits = clean.replace(/[^\d]/g, '');
+  // Pasted Indian numbers may arrive as 91XXXXXXXXXX or 0XXXXXXXXXX.
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return { countryCode: '+91', national: digits.slice(0, 10) };
 }
 
 export function formatPhoneValue(countryCode: string, national: string): string {
@@ -882,6 +908,7 @@ export function PhoneInput(props: NativeInputProps & { showError?: boolean }) {
   const raw = value == null ? '' : String(value);
   const parsed = splitPhoneValue(raw);
   const [countryCode, setCountryCode] = useState(parsed.countryCode);
+  useEffect(() => { setCountryCode(parsed.countryCode); }, [parsed.countryCode]);
   const [touched, setTouched] = useState(false);
   const localError = error || (touched ? validatePhoneValue(raw, Boolean(required)) : null);
   const emitPhone = (code: string, national: string) => emit(onChange, formatPhoneValue(code, national));
@@ -908,10 +935,10 @@ export function PhoneInput(props: NativeInputProps & { showError?: boolean }) {
           aria-invalid={Boolean(localError)}
           required={required}
           disabled={disabled}
-          value={parsed.national}
+          value={countryCode === '+91' && parsed.national.length > 5 ? `${parsed.national.slice(0, 5)} ${parsed.national.slice(5)}` : parsed.national}
           placeholder={placeholder || '98765 43210'}
           onBlur={() => setTouched(true)}
-          onChange={(event) => emitPhone(countryCode, event.target.value.replace(/[^\d]/g, '').slice(0, 15))}
+          onChange={(event) => { const next = splitPhoneValue(event.target.value); const code = event.target.value.trim().startsWith('+') || event.target.value.trim().startsWith('00') ? next.countryCode : countryCode; setCountryCode(code); emitPhone(code, next.national); }}
           className={`${fieldClass} min-w-0 flex-1 tabular-nums ${className}`}
         />
       </span>

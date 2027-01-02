@@ -128,6 +128,7 @@ import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDateTimeField
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.SarthiPhoneField
 import com.successsarthi.app.ui.components.SarthiTimeField
 import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
 import com.successsarthi.app.ui.components.isValidIsoDateTimeOrBlank
@@ -481,6 +482,7 @@ fun NfcAttendanceModule(
                     QuickTapLinkedCardsSection(
                         students = snapshot.students,
                         staff = snapshot.staff,
+                        sectionsEnabled = sectionsEnabled,
                         isProcessingTap = isProcessingTap,
                         onQuickTap = { token -> onRecordTap(token, "quick_tap") },
                     )
@@ -3473,14 +3475,12 @@ fun CloudScopeSettingsModule(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            OutlinedTextField(
+                            SarthiPhoneField(
                                 value = phoneValue,
                                 onValueChange = { updated ->
                                     schoolPhones = schoolPhones.toMutableList().also { list -> list[idx] = updated }
                                 },
-                                label = { Text(if (idx == 0) "Primary Phone" else "Phone #${idx + 1}") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
+                                label = if (idx == 0) "Primary Phone" else "Phone #${idx + 1}",
                                 modifier = Modifier.weight(1f),
                             )
                             if (schoolPhones.size > 1) {
