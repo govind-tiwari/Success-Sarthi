@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
-import { calculateFeeQuote } from '@/lib/fees/engine';
+import { calculateFeeQuote, planExactMonthAllocations } from '@/lib/fees/engine';
+import { parseAllocationInputs, validateAllocationsAgainstLedger } from '@/lib/fees/dto';
 import { getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   ensureInvoiceForPeriod,
@@ -59,6 +60,7 @@ export async function POST(req: Request) {
     .from('fee_payment_submissions')
     .select('*')
     .eq('school_id', schoolId)
+    .eq('student_id', studentId)
     .eq('idempotency_key', idempotencyKey)
     .maybeSingle();
 
@@ -69,7 +71,7 @@ export async function POST(req: Request) {
     });
   }
 
-  const rawPeriods = Array.isArray(body.selectedPeriods) ? body.selectedPeriods : [];
+  const rawPeriods = Array.isArray(body.selectedPeriods) ? body.selectedPeriods : Array.isArray(body.billingPeriods) ? body.billingPeriods : [];
   const selectedPeriods = Array.from(
     new Set(rawPeriods.map((p) => String(p || '').trim()).filter(Boolean))
   ).sort();
@@ -90,10 +92,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid paymentMode.' }, { status: 400 });
   }
 
-  const referenceUtr = String(body.referenceUtr || '').trim().slice(0, 120);
-  const proofUrl = String(body.proofUrl || '').trim().slice(0, 600);
-  const proofR2Key = String(body.proofR2Key || '').trim().slice(0, 400);
-  const notes = String(body.notes || '').trim().slice(0, 600);
+  const referenceUtr = String(body.referenceUtr || body.utrRef || '').trim().slice(0, 120);
+  const proofUrl = String(body.proofUrl || body.proofDownloadUrl || '').trim().slice(0, 600);
+  const proofR2Key = String(body.proofR2Key || body.proofStorageKey || '').trim().slice(0, 400);
+  const notes = String(body.notes || body.remarks || '').trim().slice(0, 600);
 
   // If proofR2Key is provided, ensure it strictly belongs to this student
   if (proofR2Key) {
@@ -109,8 +111,9 @@ export async function POST(req: Request) {
   // Optional custom submitted amount (e.g. partial payment or advance overpayment).
   // Must be positive integer paise when provided; otherwise defaults to server-computed payablePaise.
   let requestedAmountPaise: number | null = null;
-  if (body.submittedAmountPaise !== undefined && body.submittedAmountPaise !== null) {
-    requestedAmountPaise = parsePositiveIntPaise(body.submittedAmountPaise);
+  const rawAmount = body.submittedAmountPaise ?? body.claimedAmountPaise;
+  if (rawAmount !== undefined && rawAmount !== null) {
+    requestedAmountPaise = parsePositiveIntPaise(rawAmount);
     if (requestedAmountPaise === null) {
       return NextResponse.json(
         { error: 'submittedAmountPaise must be a positive integer in paise.' },
@@ -133,21 +136,35 @@ export async function POST(req: Request) {
   const periodsFromInvoiceIds = matchedInvoices
     .filter((inv) => selectedInvoiceIds.includes(inv.id))
     .map((inv) => inv.billingPeriod);
-  const ledgerUnpaidPeriods = (snapshot.monthlyLedger?.rows || [])
-    .filter((row) => (row.outstandingPaise ?? 0) > 0)
-    .map((row) => row.period);
-  const effectivePeriods =
-    selectedPeriods.length > 0
+  const requestedAllocations = body.allocations !== undefined ? parseAllocationInputs(body.allocations) : null;
+  if (body.allocations !== undefined && !requestedAllocations) {
+    return NextResponse.json({ error: 'allocations must list explicit {period, amountPaise} positive integer paise per month.' }, { status: 400 });
+  }
+  const allowUnallocatedOnly = body.allowUnallocatedOnly === true || body.isAdvance === true;
+  const effectivePeriods = requestedAllocations
+    ? requestedAllocations.map((a) => a.period)
+    : selectedPeriods.length > 0
       ? selectedPeriods
       : selectedInvoiceIds.length > 0
         ? Array.from(new Set(periodsFromInvoiceIds)).sort()
-        : ledgerUnpaidPeriods;
-
-  if (effectivePeriods.length === 0 && !requestedAmountPaise) {
+        : [];
+  if (effectivePeriods.length === 0 && !allowUnallocatedOnly) {
     return NextResponse.json(
-      { error: 'Please select at least one billing period or specify a payment amount.' },
+      { error: 'Select month(s) with explicit per-month allocation amounts. Empty selection never auto-selects all unpaid months. For advance-only, set allowUnallocatedOnly.' },
       { status: 400 }
     );
+  }
+  if (allowUnallocatedOnly && effectivePeriods.length === 0 && !requestedAmountPaise) {
+    return NextResponse.json({ error: 'Advance-only payment requires submittedAmountPaise.' }, { status: 400 });
+  }
+  // Duplicate UTR guard (other student/submission never leaks details)
+  if (referenceUtr) {
+    const { data: dupUtr } = await supabase.from('fee_payment_submissions').select('id')
+      .eq('school_id', schoolId).ilike('reference_utr', referenceUtr)
+      .in('status', ['pending_verification','verified','partially_refunded','partially_reversed']).limit(1);
+    if (dupUtr && dupUtr.length > 0) {
+      return NextResponse.json({ error: 'This UTR/reference is already recorded on another payment submission.' }, { status: 409 });
+    }
   }
 
   const startPeriod = snapshot.monthlyLedger?.startPeriod;
@@ -175,6 +192,16 @@ export async function POST(req: Request) {
     );
   }
 
+  if (requestedAllocations) {
+    const allocError = validateAllocationsAgainstLedger(requestedAllocations, snapshot.monthlyLedger, {
+      currentPeriod: snapshot.currentPeriod, startPeriod: startPeriod || null, outstandingByPeriod, allowFuture: allowUnallocatedOnly,
+    });
+    if (allocError) return NextResponse.json({ error: allocError }, { status: 400 });
+    if (requestedAmountPaise !== null) {
+      try { planExactMonthAllocations({ paymentPaise: requestedAmountPaise, allocations: requestedAllocations }); }
+      catch (e) { return NextResponse.json({ error: e instanceof Error ? e.message : 'Invalid allocations.' }, { status: 400 }); }
+    }
+  }
   // Materialise an invoice cache row for a selected month that has none
   // (e.g. generation was missed) at exactly that month's applicable fee,
   // so verification allocates to that month only. Existing invoices and
@@ -187,13 +214,14 @@ export async function POST(req: Request) {
       continue;
     }
     const row = snapshot.monthlyLedger?.rows.find((r) => r.period === period);
-    const feePaise = row?.feePaise ?? outstandingByPeriod[period] ?? 0;
+    const feePaise = row?.feePaise ?? null; // never fabricate base from outstanding/paid cache
     if (feePaise === null || feePaise <= 0) continue;
     const ensured = await ensureInvoiceForPeriod(supabase, {
       schoolId,
       studentId,
       studentName,
       className,
+      section: student?.section || snapshot.enrollment?.section || '',
       billingPeriod: period,
       monthlyFeePaise: feePaise,
       dueDate: row?.dueDate || `${period}-01`,
@@ -248,6 +276,14 @@ export async function POST(req: Request) {
     );
   }
 
+  const finalAllocations = requestedAllocations ?? effectivePeriods
+    .map((period) => ({ period, amountPaise: Math.min(outstandingByPeriod[period] || 0, requestedAmountPaise ?? quote.payablePaise) }))
+    .filter((a) => a.amountPaise > 0);
+  // If payer amount is less than total outstanding and no per-month amounts
+  // were stated, do not guess the split across months.
+  if (!requestedAllocations && effectivePeriods.length > 1 && requestedAmountPaise !== null && requestedAmountPaise < quote.payablePaise) {
+    return NextResponse.json({ error: 'State explicit per-month allocation amounts for a partial payment across multiple months.' }, { status: 400 });
+  }
   const finalSubmittedAmountPaise = requestedAmountPaise ?? quote.payablePaise;
   if (finalSubmittedAmountPaise <= 0) {
     return NextResponse.json(
@@ -267,6 +303,8 @@ export async function POST(req: Request) {
       idempotency_key: idempotencyKey,
       selected_invoice_ids: resolvedInvoiceIds,
       selected_periods: effectivePeriods,
+      requested_allocations: finalAllocations,
+      source: 'portal',
       offer_id: quote.appliedOffer ? quote.appliedOffer.id : null,
       quoted_base_paise: quote.basePaise,
       quoted_discount_paise: quote.discountPaise,

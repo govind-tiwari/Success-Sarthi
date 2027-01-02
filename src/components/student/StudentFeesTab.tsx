@@ -39,6 +39,9 @@ import type {
   StudentRecord,
 } from '@/types/erp';
 import { PremiumDateInput, PremiumNumberInput } from '@/components/ui/FormControls';
+import { FeeLedgerPanel, AllocationEditor, allocationsFromEditor } from '../erp/FeeLedgerPanel';
+import type { FeeLedgerDto } from '@/lib/fees/dto';
+import type { MonthlyFeeLedger } from '@/types/erp';
 import { UnifiedFileUploader, type UploadedAsset } from '../ui/UnifiedFileUploader';
 import { acceptForFolder } from '@/lib/storage/imageUpload';
 import { STUDENT_VERSION_POLL_MS, syncVersionChanged } from '@/lib/sync/realtime';
@@ -72,6 +75,8 @@ interface StudentFeesOverviewResponse {
     guardianName?: string;
   } & StudentAdmissionMeta) | null;
   summary?: StudentSummaryCompat;
+  monthlyLedger?: MonthlyFeeLedger | null;
+  feeDto?: FeeLedgerDto | null;
   invoices?: FeeInvoice[];
   submissions?: FeePaymentSubmission[];
   ledgerEntries?: FeeLedgerEntry[];
@@ -211,6 +216,8 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [summary, setSummary] = useState<StudentSummaryCompat | null>(null);
+  const [feeDto, setFeeDto] = useState<FeeLedgerDto | null>(null);
+  const [allocText, setAllocText] = useState<Record<string,string>>({});
   const [overviewStudent, setOverviewStudent] = useState<StudentFeesOverviewResponse['student']>(null);
   const [enrollmentMeta, setEnrollmentMeta] = useState<StudentFeesOverviewResponse['enrollment']>(null);
   const [invoices, setInvoices] = useState<FeeInvoice[]>([]);
@@ -293,6 +300,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
         const data = (await res.json()) as StudentFeesOverviewResponse;
         setApiUnavailable(false);
         setSummary(data.summary ?? null);
+        setFeeDto(data.feeDto ?? null);
         setOverviewStudent(data.student ?? null);
         setEnrollmentMeta(data.enrollment ?? null);
         setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
@@ -314,16 +322,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
             : data.invoices?.[0]?.baseAmountPaise ?? 0;
         setMonthlyFeePaise(inferredMonthly);
 
-        // Pre-select unpaid/partial invoices on initial load only
-        if (!isManualRefresh && Array.isArray(data.invoices)) {
-          const duePeriods = data.invoices
-            .filter((inv) => inv.status === 'unpaid' || inv.status === 'partial')
-            .map((inv) => inv.billingPeriod)
-            .sort();
-          if (duePeriods.length > 0) {
-            setSelectedPeriods((prev) => (prev.length > 0 ? prev : duePeriods));
-          }
-        }
+        // No auto-selection: payer explicitly chooses month(s) and amounts.
       } catch (err) {
         setApiUnavailable(true);
         setLoadError(err instanceof Error ? err.message : 'Unable to reach fee service.');
@@ -633,6 +632,9 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
         body: JSON.stringify({
           schoolId,
           selectedPeriods: sortedPeriods,
+          allocations: (() => { const edited = allocationsFromEditor(allocText); if (edited && edited.length) return edited;
+            return sortedPeriods.map((period) => { const row = feeDto?.monthlyLedger?.rows.find((r) => r.period === period);
+              return { period, amountPaise: Math.min(row?.outstandingPaise || claimedAmountPaise, claimedAmountPaise) }; }).filter((a) => a.amountPaise > 0); })(),
           selectedInvoiceIds,
           offerId: selectedOfferId || undefined,
           submittedAmountPaise: claimedAmountPaise,
@@ -748,12 +750,9 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
     [fallbackBills]
   );
 
-  const computedSummary: StudentSummaryCompat = summary ?? {
-    totalGeneratedPaise: 0,
-    totalVerifiedPaise: rupeesToPaise(Math.max(0, fallbackTotalPaidRupees)),
-    outstandingPaise: rupeesToPaise(Math.max(0, student.feeDue || 0)),
-    pendingVerificationPaise: 0,
-    advanceBalancePaise: 0,
+  const computedSummary: StudentSummaryCompat = feeDto?.summary ?? summary ?? {
+    totalGeneratedPaise: 0, totalVerifiedPaise: 0, outstandingPaise: 0,
+    pendingVerificationPaise: 0, advanceBalancePaise: 0,
   };
 
   const admissionInfo = useMemo(() => {
@@ -931,6 +930,13 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
             {advanceCreditCount > 0 ? `${advanceCreditCount} advance credit(s)` : 'Prepaid fee credit'}
           </p>
         </div>
+      </div>
+
+      <FeeLedgerPanel dto={feeDto} />
+      <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-2">
+        <h3 className="text-sm font-semibold">Exact amount for each month you are paying</h3>
+        <p className="text-xs text-slate-500">Enter amount per month. Excess over these amounts stays unallocated advance and is not applied to another month automatically.</p>
+        <AllocationEditor ledger={feeDto?.monthlyLedger || null} value={allocText} onChange={(next) => { setAllocText(next); setSelectedPeriods(Object.entries(next).filter(([,v]) => v.trim()).map(([k]) => k).sort()); }} />
       </div>
 
       {/* Admission & Fee Plan Details (safe optional fields for legacy students) */}

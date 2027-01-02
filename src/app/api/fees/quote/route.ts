@@ -41,7 +41,7 @@ export async function POST(req: Request) {
     }
   }
 
-  const rawPeriods = Array.isArray(body.selectedPeriods) ? body.selectedPeriods : [];
+  const rawPeriods = Array.isArray(body.selectedPeriods) ? body.selectedPeriods : Array.isArray(body.billingPeriods) ? body.billingPeriods : [];
   const selectedPeriods = Array.from(
     new Set(rawPeriods.map((p) => String(p || '').trim()).filter(Boolean))
   ).sort();
@@ -120,7 +120,7 @@ export async function POST(req: Request) {
       className: student?.className || snapshot.enrollment?.className || '',
       alreadyRedeemedOfferIds: redeemedOfferIds,
     });
-    return NextResponse.json({ quote, monthlyLedger: snapshot.monthlyLedger });
+    return NextResponse.json({ quote, monthlyLedger: snapshot.monthlyLedger, feeDto: snapshot.dto });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Unable to quote the selected month(s).' },

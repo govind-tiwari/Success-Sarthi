@@ -225,10 +225,10 @@ test('routes contract: enroll uses YYYY-MM period (never OPENING), student PATCH
     path.join(REPO_ROOT, 'src', 'app', 'api', 'fees', 'admin', 'enroll', 'route.ts'),
     'utf8'
   );
-  assert.match(enrollSrc, /previousPeriod/);
+  assert.match(enrollSrc, /record_fee_adjustment_v2/); // opening balance is non-month, no fake period
   assert.match(enrollSrc, /admissionType/);
   assert.match(enrollSrc, /openingBalancePaise/);
-  assert.match(enrollSrc, /entry_type:\s*'adjustment'/);
+  assert.match(enrollSrc, /p_kind: 'opening_balance'/);
   assert.doesNotMatch(enrollSrc, /billing_period:\s*'OPENING'/);
 
   const studentAdminSrc = fs.readFileSync(
@@ -238,7 +238,7 @@ test('routes contract: enroll uses YYYY-MM period (never OPENING), student PATCH
   assert.match(studentAdminSrc, /export async function PATCH/);
   assert.match(studentAdminSrc, /requireFeeAdmin/);
   assert.match(studentAdminSrc, /non-empty reason is required/i);
-  assert.match(studentAdminSrc, /inv\.status === 'unpaid' \|\| inv\.status === 'partial'/);
+  assert.match(studentAdminSrc, /record_fee_adjustment_v2/); // adjustment never voids/resurrects an invoice
 
   const remindSrc = fs.readFileSync(
     path.join(REPO_ROOT, 'src', 'app', 'api', 'fees', 'admin', 'remind', 'route.ts'),

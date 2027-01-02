@@ -5,7 +5,6 @@ import {
   computeOpeningAndAdjustmentBalancePaise,
   normalizeAndDedupePhones,
   paiseToRupees,
-  previousPeriod,
 } from '@/lib/fees/engine';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
@@ -16,7 +15,6 @@ import {
   isValidBillingPeriod,
   isValidIsoDate,
   mapBillingAuditLog,
-  mapFeeInvoice,
   mapFeeOffer,
   mapStudentFeeEnrollment,
   parseNonNegativeIntPaise,
@@ -40,18 +38,6 @@ function resolveGuardianPhones(student: { guardianPhone?: string; guardianPhones
     raw.push(student.guardianPhone);
   }
   return normalizeAndDedupePhones(raw);
-}
-
-async function findUnusedAdjustmentPeriod(
-  usedPeriods: Set<string>,
-  basePeriod: string
-): Promise<string> {
-  let cursor = previousPeriod(basePeriod);
-  for (let i = 0; i < 60; i += 1) {
-    if (!usedPeriods.has(cursor)) return cursor;
-    cursor = previousPeriod(cursor);
-  }
-  throw new Error('Could not allocate an unused billing period for adjustment invoice.');
 }
 
 export async function GET(
@@ -165,7 +151,8 @@ export async function GET(
     openingBalancePaise,
     adjustmentBalancePaise,
     enrollment: snapshot.enrollment,
-    summary: snapshot.summary,
+    summary: snapshot.dto.summary,
+    feeDto: snapshot.dto,
     monthlyLedger: snapshot.monthlyLedger,
     reconciliation: snapshot.reconciliation,
     feeHistoryMigrationPending: snapshot.feeHistory.migrationPending,
@@ -285,6 +272,7 @@ export async function PATCH(
     className?: string;
     section?: string;
     reason: string;
+    idempotencyKey?: string;
   } | undefined;
   if (body.feeChange !== undefined && body.feeChange !== null) {
     if (typeof body.feeChange !== 'object' || Array.isArray(body.feeChange)) {
@@ -359,6 +347,7 @@ export async function PATCH(
       className: typeof raw.className === 'string' ? raw.className.trim().slice(0, 80) : undefined,
       section: typeof raw.section === 'string' ? raw.section.trim().slice(0, 40) : undefined,
       reason: feeReason,
+      idempotencyKey: typeof raw.idempotencyKey === 'string' ? raw.idempotencyKey.slice(0,128) : undefined,
     };
   }
 
@@ -376,6 +365,9 @@ export async function PATCH(
     guardianEmail = candidate;
   }
 
+  if ((joiningDate !== undefined || pendingFromMonth !== undefined || monthlyFeePaise !== undefined) && !reason && !feeChange) {
+    return NextResponse.json({ error: 'A reason is required when changing joining date, pending-from month, or monthly fee (audit).' }, { status: 400 });
+  }
   const [erpStudent, enrollRes, invoicesRes] = await Promise.all([
     getStudentRecordFromErp(supabase, schoolId, studentId),
     supabase
@@ -516,144 +508,22 @@ export async function PATCH(
     if (legacyChange.applied) {
       feeChangeResult = legacyChange;
     } else {
-      // Pre-migration fallback: refresh only the current month's invoice
-      // cache (paid/discount/late preserved) so current dues recalculate
-      // identically; historical invoices are untouched.
-      feeHistoryMigrationPending = legacyChange.migrationPending;
-      const currentPeriod = currentBillingPeriodIso();
-      const currentInvoice = (invoicesRes.data || []).find(
-        (inv) => String(inv.billing_period) === currentPeriod && inv.status !== 'void'
-      );
-      if (currentInvoice) {
-        const discount = Math.max(0, Math.trunc(Number(currentInvoice.discount_paise || 0)));
-        const late = Math.max(0, Math.trunc(Number(currentInvoice.late_fee_paise || 0)));
-        const paid = Math.max(0, Math.trunc(Number(currentInvoice.amount_paid_paise || 0)));
-        const amountDuePaise = Math.max(0, monthlyFeePaise - discount + late);
-        await supabase
-          .from('fee_invoices')
-          .update({
-            base_amount_paise: monthlyFeePaise,
-            amount_due_paise: amountDuePaise,
-            status: paid >= amountDuePaise ? 'paid' : paid > 0 ? 'partial' : 'unpaid',
-            due_date: `${currentPeriod}-01`,
-          })
-          .eq('school_id', schoolId)
-          .eq('id', String(currentInvoice.id));
-      }
-      await notifyStudentFeeChanged(supabase, {
-        schoolId,
-        studentId,
-        studentName: erpStudent?.name || existingEnrollment?.studentName || studentId,
-        scope: 'special',
-        periods: [currentPeriod],
-        effectiveFromPeriod: currentPeriod,
-        monthlyFeePaise,
-        actorId: user.internalUserId,
-        actorName,
-      }).catch(() => {});
+      return NextResponse.json({ error: 'Fee history migration (0017/0018) has not been run; fee change was not applied and history was not repriced.', feeHistoryMigrationPending: true }, { status: 409 });
     }
   }
 
-  let adjustmentInvoice = null;
-  let adjustedInvoiceIds: string[] = [];
+  const adjustmentInvoice = null;
+  const adjustedInvoiceIds: string[] = [];
   let unappliedCreditPaise = 0;
-
-  if (adjustmentPaise > 0) {
-    const usedPeriods = new Set<string>(
-      (invoicesRes.data || []).map((inv) => String(inv.billing_period || ''))
-    );
-    const adjPeriod = await findUnusedAdjustmentPeriod(usedPeriods, effectiveStartPeriod);
-    const adjInvoiceId = `inv_${randomBytes(8).toString('hex')}`;
-
-    const { data: insertedAdj, error: adjErr } = await supabase
-      .from('fee_invoices')
-      .insert({
-        id: adjInvoiceId,
-        school_id: schoolId,
-        student_id: studentId,
-        student_name: erpStudent?.name || existingEnrollment?.studentName || studentId,
-        class_name: erpStudent?.className || existingEnrollment?.className || '',
-        billing_period: adjPeriod,
-        due_date: todayDateIso(),
-        base_amount_paise: adjustmentPaise,
-        discount_paise: 0,
-        late_fee_paise: 0,
-        amount_due_paise: adjustmentPaise,
-        amount_paid_paise: 0,
-        status: 'unpaid',
-        notes: `Lump-sum adjustment [ADJUSTMENT] — ${reason}`.slice(0, 600),
-      })
-      .select('*')
-      .single();
-
-    if (adjErr) {
-      return NextResponse.json(
-        { error: adjErr.message || 'Failed to record adjustment invoice.' },
-        { status: 500 }
-      );
-    }
-    adjustmentInvoice = mapFeeInvoice(insertedAdj as Record<string, unknown>);
-    adjustedInvoiceIds.push(adjustmentInvoice.id);
-
-    await supabase.from('fee_ledger_entries').insert({
-      id: `led_${randomBytes(8).toString('hex')}`,
-      school_id: schoolId,
-      student_id: studentId,
-      invoice_id: adjustmentInvoice.id,
-      entry_type: 'adjustment',
-      amount_paise: adjustmentPaise,
-      direction: 'debit',
-      description: reason,
-      created_by: user.internalUserId,
+  if (adjustmentPaise !== 0) {
+    const { error: adjErr } = await supabase.rpc('record_fee_adjustment_v2', {
+      p_school_id: schoolId, p_student_id: studentId, p_signed_amount_paise: adjustmentPaise,
+      p_kind: 'adjustment', p_reason: reason, p_actor_id: user.internalUserId,
+      p_actor_name: actorName, p_actor_role: user.role,
+      p_idempotency_key: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.slice(0,128) : null,
     });
-  } else if (adjustmentPaise < 0) {
-    // Credit/waiver adjustment: NEVER touch paid invoices!
-    let remainingCredit = Math.abs(adjustmentPaise);
-    const unpaidOrPartial = (invoicesRes.data || []).filter(
-      (inv) => inv.status === 'unpaid' || inv.status === 'partial'
-    );
-
-    for (const inv of unpaidOrPartial) {
-      if (remainingCredit <= 0) break;
-      const due = Math.max(0, Math.trunc(Number(inv.amount_due_paise || 0)));
-      const paid = Math.max(0, Math.trunc(Number(inv.amount_paid_paise || 0)));
-      const reducible = Math.max(0, due - paid);
-      if (reducible <= 0) continue;
-
-      const delta = Math.min(remainingCredit, reducible);
-      const nextDue = due - delta;
-      const nextStatus =
-        nextDue === 0 && paid === 0 ? 'void' : paid >= nextDue ? 'paid' : paid > 0 ? 'partial' : 'unpaid';
-      const nextDiscount = Math.max(0, Math.trunc(Number(inv.discount_paise || 0))) + delta;
-
-      await supabase
-        .from('fee_invoices')
-        .update({
-          discount_paise: nextDiscount,
-          amount_due_paise: nextDue,
-          status: nextStatus,
-          notes: `${inv.notes ? `${inv.notes} | ` : ''}Adjustment credit: ${reason}`.slice(0, 600),
-        })
-        .eq('school_id', schoolId)
-        .eq('id', String(inv.id));
-
-      remainingCredit -= delta;
-      adjustedInvoiceIds.push(String(inv.id));
-    }
-
-    unappliedCreditPaise = remainingCredit;
-
-    await supabase.from('fee_ledger_entries').insert({
-      id: `led_${randomBytes(8).toString('hex')}`,
-      school_id: schoolId,
-      student_id: studentId,
-      invoice_id: adjustedInvoiceIds[0] || null,
-      entry_type: 'adjustment',
-      amount_paise: Math.abs(adjustmentPaise),
-      direction: 'credit',
-      description: reason,
-      created_by: user.internalUserId,
-    });
+    if (adjErr) return NextResponse.json({ error: adjErr.message }, { status: 400 });
+    if (adjustmentPaise < 0) unappliedCreditPaise = 0; // excess credit stays identifiable in ledger DTO
   }
 
   // Recompute authoritative net adjustment balance from ledger
@@ -733,7 +603,8 @@ export async function PATCH(
   return NextResponse.json({
     ok: true,
     studentId,
-    summary: finalSnapshot.summary,
+    summary: finalSnapshot.dto.summary,
+    feeDto: finalSnapshot.dto,
     monthlyLedger: finalSnapshot.monthlyLedger,
     reconciliation: finalSnapshot.reconciliation,
     feeChange: feeChangeResult,

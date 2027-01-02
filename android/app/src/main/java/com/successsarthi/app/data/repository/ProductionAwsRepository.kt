@@ -14,6 +14,7 @@ import com.successsarthi.app.data.model.AdmissionSubmitResult
 import com.successsarthi.app.data.model.AllocatedStudentIdResult
 import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeAllocationInputDto
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
@@ -31,6 +32,7 @@ import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.SendFeeReminderRequest
+import com.successsarthi.app.data.model.StudentFeeUpdateRequest
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
@@ -472,6 +474,8 @@ class ProductionAwsRepository(
         idToken: String,
         submissionId: String,
         verifiedAmountPaise: Long,
+        allocations: List<FeeAllocationInputDto>,
+        allowUnallocatedOnly: Boolean,
     ): FeePaymentSubmissionDto {
         throw ApiException(503, "AWS Amplify fee payment verification is pending AppSync wiring.")
     }
@@ -495,6 +499,10 @@ class ProductionAwsRepository(
         throw ApiException(503, "AWS Amplify SMS status endpoint is pending AppSync wiring.")
     }
 
+    override suspend fun updateStudentFee(idToken: String, studentId: String, request: StudentFeeUpdateRequest) { throw ApiException(503, "AWS Amplify fee correction endpoint is pending AppSync wiring.") }
+    override suspend fun applyAdvance(idToken: String, studentId: String, sourceSubmissionId: String, allocations: List<FeeAllocationInputDto>, reason: String) { throw ApiException(503, "AWS Amplify advance apply endpoint is pending AppSync wiring.") }
+    override suspend fun reverseOrRefund(idToken: String, submissionId: String, kind: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, unallocatedPaise: Long, reason: String) { throw ApiException(503, "AWS Amplify refund/reversal endpoint is pending AppSync wiring.") }
+    override suspend fun recordCounterPayment(idToken: String, studentId: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, paymentMode: String, idempotencyKey: String) { throw ApiException(503, "AWS Amplify counter payment endpoint is pending AppSync wiring.") }
     override suspend fun loadFeeReceipt(
         bearerToken: String,
         receiptId: String,

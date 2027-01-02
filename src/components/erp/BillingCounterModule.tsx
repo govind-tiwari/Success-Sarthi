@@ -13,6 +13,8 @@ import {
   type FeeSubTabKey,
 } from './FeeManagementSubTabs';
 import { PremiumNumberInput } from '@/components/ui/FormControls';
+import { AllocationEditor, allocationsFromEditor } from './FeeLedgerPanel';
+import type { FeeLedgerDto } from '../../lib/fees/dto';
 
 interface Props {
   schoolId: string;
@@ -52,6 +54,8 @@ export const BillingCounterModule: React.FC<Props> = ({
   const lookupTouchedRef = useRef(false);
   const [includeTuition, setIncludeTuition] = useState(true);
   const [tuitionAmountText, setTuitionAmountText] = useState('');
+  const [feeDto, setFeeDto] = useState<FeeLedgerDto | null>(null);
+  const [counterAllocText, setCounterAllocText] = useState<Record<string,string>>({});
   const [selectedSkus, setSelectedSkus] = useState<string[]>([]);
   const [discount, setDiscount] = useState(0);
   const [lateFee, setLateFee] = useState(0);
@@ -91,6 +95,21 @@ export const BillingCounterModule: React.FC<Props> = ({
   }, [lookup, students]);
 
   const noLookupMatch = lookup.trim().length > 0 && !matchedStudent;
+  useEffect(() => {
+    if (!matchedStudent) { setFeeDto(null); return; }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken?.().catch(() => undefined);
+        const res = await fetch(`/api/fees/admin/students/${encodeURIComponent(matchedStudent.id)}?schoolId=${encodeURIComponent(schoolId)}`, {
+          credentials: 'include', headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled) setFeeDto(data.feeDto || null);
+      } catch { if (!cancelled) setFeeDto(null); }
+    })();
+    return () => { cancelled = true; };
+  }, [matchedStudent?.id, schoolId]);
 
   // Sellable only when the PUBLISHED builder config enables inventory
   // (the inventoryEnabled prop comes from published settings; a draft
@@ -168,17 +187,14 @@ export const BillingCounterModule: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inventory, inventoryEnabled, selectedSkus, bills, returnBillId, confirmDeleteId]);
 
-  const tuitionPrice = !matchedStudent
-    ? 0
-    : matchedStudent.feeDue > 0
-      ? matchedStudent.feeDue
-      : Math.max(0, Number(tuitionAmountText) || 0);
+  const counterAllocations = allocationsFromEditor(counterAllocText) || [];
+  const tuitionPrice = counterAllocations.reduce((sum, a) => sum + a.amountPaise, 0) / 100;
 
   const cartItems = useMemo(() => {
     const lines: { label: string; qty: number; price: number; sku?: string }[] = [];
     if (includeTuition && matchedStudent && tuitionPrice > 0) {
       lines.push({
-        label: `School Fee Due (${formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled)})`,
+        label: `Tuition ${counterAllocations.map((a) => a.period).join(', ')} (${formatClassLabel(matchedStudent.className, matchedStudent.section, sectionsEnabled)})`,
         qty: 1,
         price: tuitionPrice,
       });
@@ -219,9 +235,30 @@ export const BillingCounterModule: React.FC<Props> = ({
       });
       return;
     }
+    if (includeTuition && counterAllocations.length === 0) {
+      setFeedback({ tone: 'err', text: 'Enter explicit amount for each tuition month; lump feeDue cannot be billed.' });
+      return;
+    }
     setIsIssuing(true);
     setFeedback(null);
     try {
+      let counterReceipt = '';
+      if (includeTuition && billStatus === 'paid') {
+        const token = await auth.currentUser?.getIdToken?.().catch(() => undefined);
+        const res = await fetch('/api/fees/admin/counter', {
+          method: 'POST', credentials: 'include',
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ schoolId, studentId: matchedStudent.id, amountPaise: Math.round(tuitionPrice * 100),
+            allocations: counterAllocations, paymentMode: paymentMode === 'razorpay' || paymentMode === 'cashfree' ? 'online' : paymentMode,
+            idempotencyKey: `counter-${matchedStudent.id}-${Date.now()}` }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Counter tuition payment failed; bill not issued.');
+        counterReceipt = data.receiptNumber || '';
+        setFeeDto(data.feeDto || feeDto);
+      } else if (includeTuition && billStatus !== 'paid') {
+        throw new Error('Tuition allocation is recorded only when payment is received (paid). Remove tuition or mark paid.');
+      }
       const billNumber = `SS-2026-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const orderId = gatewayOrderId.trim();
       const paymentId = gatewayPaymentId.trim();
@@ -342,7 +379,7 @@ export const BillingCounterModule: React.FC<Props> = ({
             : '';
       setFeedback((prev) => ({
         tone: 'ok',
-        text: `Bill ${billNumber} issued (${finalBill.status.toUpperCase()} · ${paymentMode.toUpperCase()})${refNote}.`,
+        text: `Bill ${billNumber} issued (${finalBill.status.toUpperCase()} · ${paymentMode.toUpperCase()})${counterReceipt ? ` · Tuition receipt ${counterReceipt}` : ''}${refNote}.`,
         seq: (prev?.seq ?? 0) + 1,
       }));
     } catch (err) {
@@ -487,26 +524,14 @@ export const BillingCounterModule: React.FC<Props> = ({
           <label className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer">
             <input type="checkbox" checked={includeTuition} onChange={(e) => setIncludeTuition(e.target.checked)} />
             {matchedStudent && matchedStudent.feeDue > 0
-              ? `Include pending tuition fee (₹${matchedStudent.feeDue})`
-              : 'Include tuition fee (no dues recorded; confirm amount below)'}
+              ? `Include tuition (ledger outstanding ₹${((feeDto?.summary.outstandingPaise || 0) / 100).toLocaleString('en-IN')})`
+              : 'Include tuition fee (select months below)'}
           </label>
-          {includeTuition && matchedStudent && matchedStudent.feeDue <= 0 && (
-            <div>
-              <label htmlFor="billing-tuition-amount" className="block text-xs font-medium text-slate-700">
-                Tuition amount to charge (₹) *
-              </label>
-              <PremiumNumberInput
-                id="billing-tuition-amount"
-                min={0}
-                value={tuitionAmountText}
-                onChange={(e) => setTuitionAmountText(e.target.value)}
-                aria-invalid={tuitionPrice <= 0}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs tabular-nums"
-              />
-              <p className="mt-1 text-[11px] text-slate-500">
-                No fee due is recorded for this student. The class monthly fee is suggested; edit and confirm
-                the exact amount before billing. No standard amount is charged automatically.
-              </p>
+          {includeTuition && matchedStudent && (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-700">Tuition amount for each month (₹) *</p>
+              <AllocationEditor ledger={feeDto?.monthlyLedger || null} value={counterAllocText} onChange={setCounterAllocText} />
+              <p className="text-[11px] text-slate-500">Month dues come from the authoritative ledger, not lump balance. Excess is not auto-applied.</p>
             </div>
           )}
 

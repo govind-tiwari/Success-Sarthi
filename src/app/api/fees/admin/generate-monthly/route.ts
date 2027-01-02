@@ -7,6 +7,7 @@ import {
   recordBillingAuditLog,
   requireFeeAdmin,
   syncLegacyFeeDueForStudents,
+  fetchAllRows,
 } from '@/lib/server/fees';
 import { notifyMonthlyInvoiceGenerated } from '@/lib/server/notificationTriggers';
 
@@ -82,12 +83,12 @@ export async function POST(req: Request) {
     const periodPaise = Math.max(0, Math.trunc(Number(r.totalPaise || 0)));
 
     results.push({
-      period,
-      dryRun,
-      createdCount,
-      skippedCount,
-      totalPaise: periodPaise,
-    });
+      period, dryRun, createdCount, skippedCount, totalPaise: periodPaise,
+      wouldCreateCount: Math.max(0, Math.trunc(Number(r.wouldCreateCount || 0))),
+      unknownFeeCount: Math.max(0, Math.trunc(Number(r.unknownFeeCount || 0))),
+      zeroFeeCount: Math.max(0, Math.trunc(Number(r.zeroFeeCount || 0))),
+      voidExistingCount: Math.max(0, Math.trunc(Number(r.voidExistingCount || 0))),
+    } as typeof results[number]);
 
     totalCreated += createdCount;
     totalSkipped += skippedCount;
@@ -100,12 +101,9 @@ export async function POST(req: Request) {
     // was created: a new current month is due whether or not generation
     // produced a row.
     after(async () => {
-      const { data: enrollments } = await supabase
-        .from('student_fee_enrollments')
-        .select('student_id')
-        .eq('school_id', effectiveSchoolId);
-
-      const studentIds = (enrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
+      const enrollments = await fetchAllRows<{ student_id: string }>('student_fee_enrollments', (from, to) =>
+        supabase.from('student_fee_enrollments').select('student_id').eq('school_id', effectiveSchoolId).range(from, to) as any);
+      const studentIds = enrollments.map((e) => String(e.student_id || '')).filter(Boolean);
 
       await Promise.allSettled([
         syncLegacyFeeDueForStudents(supabase, effectiveSchoolId, studentIds),

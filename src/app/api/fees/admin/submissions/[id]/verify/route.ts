@@ -7,6 +7,7 @@ import {
   syncLegacyStudentFeeDue,
 } from '@/lib/server/fees';
 import { notifyPaymentVerified } from '@/lib/server/notificationTriggers';
+import { parseAllocationInputs } from '@/lib/fees/dto';
 
 export async function POST(
   req: Request,
@@ -34,7 +35,7 @@ export async function POST(
   // Fetch submission to default verifiedAmountPaise if omitted
   const { data: subRow, error: subErr } = await supabase
     .from('fee_payment_submissions')
-    .select('id, student_id, student_name, submitted_amount_paise, status')
+    .select('id, student_id, student_name, submitted_amount_paise, status, requested_allocations, selected_periods, quoted_discount_paise')
     .eq('school_id', effectiveSchoolId)
     .eq('id', submissionId)
     .maybeSingle();
@@ -55,14 +56,32 @@ export async function POST(
     );
   }
 
+  // Explicit per-month allocations: admin-stated, else payer-requested.
+  // Never auto-allocate across all unpaid months.
+  const allocations = body.allocations !== undefined
+    ? parseAllocationInputs(body.allocations)
+    : parseAllocationInputs(subRow.requested_allocations);
+  const allowUnallocatedOnly = body.allowUnallocatedOnly === true;
+  if (body.allocations !== undefined && !allocations) {
+    return NextResponse.json({ error: 'allocations must list explicit {period, amountPaise} per month.' }, { status: 400 });
+  }
+  if (!allocations && !allowUnallocatedOnly) {
+    return NextResponse.json({ error: 'Explicit per-month allocation amounts are required to verify (or set allowUnallocatedOnly for advance-only).' }, { status: 400 });
+  }
+  if (verifiedAmountPaise !== null && verifiedAmountPaise <= 0) {
+    return NextResponse.json({ error: 'verifiedAmountPaise must be positive.' }, { status: 400 });
+  }
   const actorName = user.displayName || user.email || user.role;
-  const { data: rpcResult, error: rpcError } = await supabase.rpc('verify_payment_submission', {
+  const { data: rpcResult, error: rpcError } = await supabase.rpc('verify_payment_submission_v2', {
     p_school_id: effectiveSchoolId,
     p_submission_id: submissionId,
     p_verified_amount_paise: verifiedAmountPaise,
+    p_allocations: allocations || [],
+    p_allow_unallocated_only: allowUnallocatedOnly,
     p_actor_id: user.internalUserId,
     p_actor_name: actorName,
     p_actor_role: user.role,
+    p_idempotency_key: typeof body.idempotencyKey === 'string' ? body.idempotencyKey.slice(0,128) : `verify:${submissionId}`,
   });
 
   if (rpcError) {

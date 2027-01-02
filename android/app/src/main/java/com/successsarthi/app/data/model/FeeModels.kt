@@ -192,6 +192,10 @@ data class FeeInvoiceDto(
     val appliedOfferId: String? = null,
     val appliedOfferTitle: String? = null,
     val notes: String = "",
+    val invoiceKind: String = "monthly",
+    val originalBaseAmountPaise: Long? = null,
+    val classNameAtPeriod: String? = null,
+    val sectionAtPeriod: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
 ) {
@@ -233,6 +237,11 @@ data class FeePaymentSubmissionDto(
     val submittedAt: String? = null,
     val reviewedBy: String? = null,
     val reviewedAt: String? = null,
+    val requestedAllocations: List<FeeAllocationInputDto> = emptyList(),
+    val unallocatedPaise: Long = 0L,
+    val refundedPaise: Long = 0L,
+    val reversedPaise: Long = 0L,
+    val source: String = "portal",
 )
 
 @Serializable
@@ -274,11 +283,13 @@ data class FeeReceiptDto(
     val verifiedByName: String = "",
     val offerTitle: String? = null,
     val storageKey: String? = null,
+    val allocations: List<FeeAllocationInputDto> = emptyList(),
+    val unallocatedPaise: Long = 0L,
 )
 
 @Serializable
 data class FeeQuoteLineItemDto(
-    val billingPeriod: String = "",
+    @JsonNames("period") val billingPeriod: String = "",
     val label: String = "",
     val amountPaise: Long = 0L,
 )
@@ -306,6 +317,10 @@ data class StudentFinancialSummaryDto(
     val lumpSumDuePaise: Long = 0L,
     val unknownFeePeriods: List<String> = emptyList(),
     val overAllocatedPaise: Long = 0L,
+    val unallocatedAdvancePaise: Long = 0L,
+    val refundedPaise: Long = 0L,
+    val reversedPaise: Long = 0L,
+    val totalsIncomplete: Boolean = false,
 )
 
 /**
@@ -324,6 +339,8 @@ data class MonthlyFeeLedgerRowDto(
     val lateFeePaise: Long = 0L,
     val payablePaise: Long? = null,
     val allocatedPaise: Long = 0L,
+    val allocationPaise: Long = 0L,
+    val invoicePaidPaise: Long = 0L,
     val outstandingPaise: Long? = null,
     val overAllocatedPaise: Long = 0L,
     val status: String = "unpaid", // paid | partial | unpaid | unknown_fee
@@ -352,7 +369,41 @@ data class MonthlyFeeLedgerDto(
     val totalAllocatedPaise: Long = 0L,
     val overAllocatedPaise: Long = 0L,
     val unknownFeePeriods: List<String> = emptyList(),
+    val unallocatedAdvancePaise: Long = 0L,
+    val nonMonthCreditPaise: Long = 0L,
     val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
+)
+
+@Serializable
+data class FeeAllocationInputDto(val period: String = "", val amountPaise: Long = 0L)
+
+@Serializable
+data class FeePaymentAllocationDto(
+    val id: String = "", val schoolId: String = "", val submissionId: String = "",
+    val invoiceId: String = "", val billingPeriod: String = "", val allocatedPaise: Long = 0L,
+    val allocationKind: String = "payment", val studentId: String? = null, val createdAt: String? = null,
+)
+
+@Serializable
+data class FeeAdvanceSourceDto(val submissionId: String = "", val amountPaise: Long = 0L, val receiptId: String? = null)
+
+@Serializable
+data class FeeAdvanceDto(val unallocatedPaise: Long = 0L, val sources: List<FeeAdvanceSourceDto> = emptyList())
+
+/** Central DTO identical to web feeDto. Render rows; never recompute dues. */
+@Serializable
+data class FeeLedgerDto(
+    val version: Int = 2, val currency: String = "INR", val currentPeriod: String = "",
+    val monthlyLedger: MonthlyFeeLedgerDto? = null,
+    val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
+    val allocations: List<FeePaymentAllocationDto> = emptyList(),
+    val submissions: List<FeePaymentSubmissionDto> = emptyList(),
+    val invoices: List<FeeInvoiceDto> = emptyList(),
+    val receipts: List<FeeReceiptDto> = emptyList(),
+    val ledgerEntries: List<FeeLedgerEntryDto> = emptyList(),
+    val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
+    val advance: FeeAdvanceDto = FeeAdvanceDto(),
+    val totalsIncomplete: Boolean = false,
 )
 
 @Serializable
@@ -360,6 +411,8 @@ data class StudentFeeOverviewResponse(
     val enrollment: StudentFeeEnrollmentDto? = null,
     val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
     val monthlyLedger: MonthlyFeeLedgerDto? = null,
+    val feeDto: FeeLedgerDto? = null,
+    val allocations: List<FeePaymentAllocationDto> = emptyList(),
     val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
     val invoices: List<FeeInvoiceDto> = emptyList(),
     val submissions: List<FeePaymentSubmissionDto> = emptyList(),
@@ -380,6 +433,8 @@ data class AdminStudentFeeOverviewResponse(
     val enrollment: StudentFeeEnrollmentDto? = null,
     val summary: StudentFinancialSummaryDto = StudentFinancialSummaryDto(),
     val monthlyLedger: MonthlyFeeLedgerDto? = null,
+    val feeDto: FeeLedgerDto? = null,
+    val allocations: List<FeePaymentAllocationDto> = emptyList(),
     val reconciliation: List<FeeReconciliationIssueDto> = emptyList(),
     val invoices: List<FeeInvoiceDto> = emptyList(),
     val submissions: List<FeePaymentSubmissionDto> = emptyList(),
@@ -393,22 +448,24 @@ data class FeeQuoteRequest(
     val schoolId: String,
     val studentId: String? = null,
     val className: String? = null,
-    val billingPeriods: List<String>,
+    @SerialName("selectedPeriods") val billingPeriods: List<String>,
     val offerId: String? = null,
 )
 
 @Serializable
 data class FeePaymentSubmissionRequest(
     val schoolId: String,
-    val billingPeriods: List<String>,
+    @SerialName("selectedPeriods") val billingPeriods: List<String>,
     val offerId: String? = null,
-    val claimedAmountPaise: Long,
+    @SerialName("submittedAmountPaise") val claimedAmountPaise: Long,
     val paymentMode: String = "upi",
-    val utrRef: String,
-    val paymentDate: String,
-    val proofStorageKey: String? = null,
-    val remarks: String? = null,
+    @SerialName("referenceUtr") val utrRef: String,
+    val paymentDate: String = "",
+    @SerialName("proofR2Key") val proofStorageKey: String? = null,
+    @SerialName("notes") val remarks: String? = null,
     val isAdvance: Boolean = false,
+    val allowUnallocatedOnly: Boolean = false,
+    val allocations: List<FeeAllocationInputDto> = emptyList(),
     val idempotencyKey: String,
 )
 
@@ -636,6 +693,7 @@ data class FeeChangeRequestDto(
     val className: String? = null,
     val section: String? = null,
     val reason: String,
+    val idempotencyKey: String? = null,
 )
 
 @Serializable
@@ -649,6 +707,8 @@ data class StudentFeeUpdateRequest(
     val guardianPhones: List<String>? = null,
     val guardianEmail: String? = null,
     val feeChange: FeeChangeRequestDto? = null,
+    val adjustmentPaise: Long? = null,
+    val idempotencyKey: String? = null,
     val reason: String? = null,
 )
 

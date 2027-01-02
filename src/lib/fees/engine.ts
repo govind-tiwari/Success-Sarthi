@@ -41,7 +41,27 @@ function extractDateOnly(isoDate: string): string {
   if (!match) {
     throw new Error(`Invalid ISO date "${isoDate}". Expected YYYY-MM-DD or ISO-8601 string.`);
   }
+  const y = Number(match[1]); const m = Number(match[2]); const d = Number(match[3]);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    throw new Error(`Invalid calendar date "${isoDate}".`);
+  }
   return `${match[1]}-${match[2]}-${match[3]}`;
+}
+
+/** Current YYYY-MM in Asia/Kolkata regardless of server timezone. */
+export function currentPeriodAsiaKolkata(nowMs = Date.now()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).formatToParts(new Date(nowMs));
+  const y = parts.find((x) => x.type === 'year')?.value;
+  const m = parts.find((x) => x.type === 'month')?.value;
+  return `${y}-${m}`;
+}
+export function todayAsiaKolkata(nowMs = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(nowMs));
+}
+export function isValidCalendarDate(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  try { return extractDateOnly(v) === v.trim(); } catch { return false; }
 }
 
 function formatIndianInteger(absWholeRupees: number): string {
@@ -135,6 +155,8 @@ export function listPeriodsBetween(startPeriod: string, endPeriod: string): stri
   const start = assertValidPeriod(startPeriod, 'startPeriod');
   const end = assertValidPeriod(endPeriod, 'endPeriod');
   if (start > end) return [];
+  const months = (Number(end.slice(0,4))-Number(start.slice(0,4)))*12 + Number(end.slice(5,7))-Number(start.slice(5,7)) + 1;
+  if (months > 240) throw new Error('Period range exceeds 240 months; refusing unbounded ledger generation.');
 
   const result: string[] = [];
   let cursor = start;
@@ -431,6 +453,7 @@ export function allocateVerifiedPayment(input: {
   verifiedAmountPaise: number;
   invoices: AllocatableInvoice[];
 }): AllocateVerifiedPaymentResult {
+  if (!input.invoices || input.invoices.length === 0) throw new Error('Explicit month allocation is required; empty selection never allocates to all unpaid months.');
   let remaining = assertIntegerPaise(input.verifiedAmountPaise, 'verifiedAmountPaise');
 
   const sorted = [...input.invoices].sort((a, b) => {
@@ -510,7 +533,7 @@ export function computeStudentFinancialSummary(input: {
   let pendingVerificationPaise = 0;
 
   for (const sub of input.submissions || []) {
-    if (sub.status === 'verified') {
+    if (sub.status === 'verified' || sub.status === 'partially_refunded') {
       const amount =
         sub.verifiedAmountPaise !== null && sub.verifiedAmountPaise !== undefined
           ? sub.verifiedAmountPaise
@@ -523,6 +546,8 @@ export function computeStudentFinancialSummary(input: {
 
   let advanceCreditTotal = 0;
   let advanceAppliedTotal = 0;
+  let refundedTotal = 0;
+  let reversedTotal = 0;
 
   for (const entry of input.ledgerEntries || []) {
     const amount = Math.max(0, Math.trunc(entry.amountPaise || 0));
@@ -530,6 +555,10 @@ export function computeStudentFinancialSummary(input: {
       advanceCreditTotal += amount;
     } else if (entry.entryType === 'advance_applied') {
       advanceAppliedTotal += amount;
+    } else if (entry.entryType === 'refund') {
+      refundedTotal += amount;
+    } else if (entry.entryType === 'payment_reversal') {
+      reversedTotal += amount;
     }
   }
 
@@ -542,6 +571,10 @@ export function computeStudentFinancialSummary(input: {
     outstandingPaise: ledger ? ledger.totalOutstandingPaise : outstandingPaise,
     pendingVerificationPaise,
     advanceBalancePaise: Math.max(0, advanceCreditTotal - advanceAppliedTotal),
+    unallocatedAdvancePaise: Math.max(0, advanceCreditTotal - advanceAppliedTotal),
+    refundedPaise: refundedTotal,
+    reversedPaise: reversedTotal,
+    totalsIncomplete: Boolean(ledger && ledger.unknownFeePeriods.length > 0),
     monthlyDuePaise: ledger ? ledger.monthlyOutstandingPaise : outstandingPaise,
     lumpSumDuePaise: ledger ? ledger.nonMonthOutstandingPaise : 0,
     monthlyFeePaise: input.monthlyFeePaise,
@@ -764,14 +797,15 @@ export function resolveApplicableFeePaise(
 
   const className = normalizeKey(input.className);
   const section = normalizeKey(input.section);
-  const classEntry = pickEffectiveHistory(
-    (input.classFeeHistory || []).filter((e) => {
-      if (className && normalizeKey(e.className) !== className) return false;
+  // Empty class never matches every class history row (TS/SQL parity).
+  // Section-specific rows beat class-wide (blank-section) rows.
+  const classCandidates = !className ? [] : (input.classFeeHistory || []).filter((e) => {
+      if (normalizeKey(e.className) !== className) return false;
       const entrySection = normalizeKey(e.section);
       return entrySection === '' || entrySection === section;
-    }),
-    period
-  );
+    });
+  const specific = classCandidates.filter((e) => normalizeKey(e.section) !== '');
+  const classEntry = pickEffectiveHistory(specific.length ? specific : classCandidates, period);
   if (classEntry) {
     return {
       feePaise: assertIntegerPaise(classEntry.monthlyFeePaise, 'classFee.monthlyFeePaise'),
@@ -786,10 +820,17 @@ export function resolveApplicableFeePaise(
     };
   }
 
+  const expiredSpecial = (input.specialFeeHistory || []).some(
+    (e) => (!input.studentId || !e.studentId || e.studentId === input.studentId) &&
+      e.effectiveToPeriod && e.effectiveToPeriod < period && e.effectiveFromPeriod <= period
+  );
   if (
     period >= currentPeriod &&
     input.currentFeePaise !== null &&
-    input.currentFeePaise !== undefined
+    input.currentFeePaise !== undefined &&
+    // An expired special fee must not keep pricing via the stale enrollment
+    // current fee; class_current fallback remains allowed.
+    !(expiredSpecial && (input.currentFeeSource || 'enrollment_current') === 'enrollment_current')
   ) {
     return {
       feePaise: assertIntegerPaise(input.currentFeePaise, 'currentFeePaise'),
@@ -820,7 +861,7 @@ export interface MonthlyFeeLedgerInput extends FeeHistoryInput {
       | 'status'
       | 'notes'
       | 'createdAt'
-    >
+    > & { invoiceKind?: string }
   >;
   /** Verified allocations only; each clears exactly its billingPeriod. */
   allocations?: Array<{
@@ -828,7 +869,10 @@ export interface MonthlyFeeLedgerInput extends FeeHistoryInput {
     submissionId?: string;
     billingPeriod: string;
     allocatedPaise: number;
+    allocationKind?: string;
   }>;
+  /** Signed non-month adjustment net (debit +, credit -) not already in invoices. */
+  nonMonthAdjustmentPaise?: number;
   submissions?: Array<
     Pick<
       FeePaymentSubmission,
@@ -842,11 +886,14 @@ export interface MonthlyFeeLedgerInput extends FeeHistoryInput {
    * would double count.
    */
   legacyNonMonthPaise?: number;
+  /** Class/section actually applicable per period (promotions/transfers). */
+  classByPeriod?: Record<string, { className: string; section?: string }>;
   openingBalancePaise?: number;
 }
 
-function isNonMonthInvoice(notes: string | undefined): boolean {
-  const text = notes || '';
+function isNonMonthInvoice(inv: { notes?: string; invoiceKind?: string }): boolean {
+  if (inv.invoiceKind && inv.invoiceKind !== 'monthly') return true;
+  const text = inv.notes || '';
   return text.includes('[ADJUSTMENT]') || text.includes('[OPENING_BALANCE]');
 }
 
@@ -861,9 +908,13 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
   const endPeriod = input.endPeriod ? assertValidPeriod(input.endPeriod, 'endPeriod') : null;
   const lastPeriod = endPeriod && endPeriod < currentPeriod ? endPeriod : currentPeriod;
   const periods = listPeriodsBetween(startPeriod, lastPeriod);
+  if (startPeriod > currentPeriod) {
+    // Future joining: no month is due yet; never fabricate current row.
+  }
   const periodSet = new Set(periods);
   const reconciliation: FeeReconciliationIssue[] = [];
 
+  if (startPeriod > currentPeriod) reconciliation.push({ code: 'future_start_period', period: startPeriod, detail: 'Joining/start month is in the future; no month is due yet.' });
   if (joiningDate && startPeriod !== joiningDate.slice(0, 7)) {
     reconciliation.push({
       code: 'start_period_differs_from_joining_month',
@@ -894,7 +945,7 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
       });
       continue;
     }
-    const nonMonth = isNonMonthInvoice(inv.notes);
+    const nonMonth = isNonMonthInvoice(inv);
     if ((inv.notes || '').includes('[OPENING_BALANCE]')) hasOpeningInvoice = true;
     if (nonMonth || !periodSet.has(inv.billingPeriod)) {
       const outstanding = Math.max(
@@ -936,6 +987,7 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
 
   // Verified allocations, deduped by id, exact month only.
   const allocatedByPeriod = new Map<string, number>();
+  const allocationRowsByPeriod = new Map<string, Array<{id:string;submissionId?:string;amountPaise:number;kind?:string}>>();
   const seenAllocationIds = new Set<string>();
   for (const alloc of input.allocations || []) {
     const amount = assertIntegerPaise(alloc.allocatedPaise, 'allocation.allocatedPaise');
@@ -962,10 +1014,11 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
       });
       continue;
     }
-    allocatedByPeriod.set(
-      alloc.billingPeriod,
-      (allocatedByPeriod.get(alloc.billingPeriod) || 0) + amount
-    );
+    const signed = alloc.allocationKind === 'reversal' || alloc.allocationKind === 'refund' ? -amount : amount;
+    allocatedByPeriod.set(alloc.billingPeriod, (allocatedByPeriod.get(alloc.billingPeriod) || 0) + signed);
+    const rowsFor = allocationRowsByPeriod.get(alloc.billingPeriod) || [];
+    rowsFor.push({ id: alloc.id, submissionId: alloc.submissionId, amountPaise: signed, kind: alloc.allocationKind || 'payment' });
+    allocationRowsByPeriod.set(alloc.billingPeriod, rowsFor);
   }
 
   // Submission-level ambiguity flags (never invent a month for these).
@@ -1025,14 +1078,14 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
     const lateFeePaise = invoice ? Math.max(0, Math.trunc(invoice.lateFeePaise || 0)) : 0;
     const invoicePaidPaise = invoice ? Math.max(0, Math.trunc(invoice.amountPaidPaise || 0)) : 0;
     const allocationPaise = allocatedByPeriod.get(period) || 0;
-    const allocatedPaise = Math.max(allocationPaise, invoicePaidPaise);
+    const allocatedPaise = Math.max(0, allocationPaise); // invoice paid cache alone never invents a month allocation
     if (invoicePaidPaise > allocationPaise) {
       flags.push('invoice_paid_without_allocation');
       reconciliation.push({
         code: 'invoice_paid_without_allocation',
         period,
         detail:
-          'Invoice paid cache exceeds verified allocations for this month; the larger month-associated amount was used and the difference needs review.',
+          'Invoice paid cache exceeds verified allocations for this month; cache was NOT counted as allocated. Admin must create explicit allocation/reconciliation.',
         amountPaise: invoicePaidPaise - allocationPaise,
       });
     } else if (allocationPaise > invoicePaidPaise && invoice) {
@@ -1045,8 +1098,11 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
       });
     }
 
+    const periodClass = input.classByPeriod?.[period];
     const resolved = resolveApplicableFeePaise({
       ...input,
+      className: periodClass?.className ?? input.className,
+      section: periodClass?.section ?? input.section,
       period,
       currentPeriod,
       invoiceBasePaise: invoice ? Math.max(0, Math.trunc(invoice.baseAmountPaise || 0)) : null,
@@ -1059,8 +1115,8 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
     ) {
       flags.push('invoice_base_differs_from_applicable_fee');
     }
-    if (discountPaise > 0) flags.push('discount_present_undecided');
-    if (lateFeePaise > 0) flags.push('late_fee_present_undecided');
+    if (discountPaise > 0) flags.push('discount_applied');
+    if (lateFeePaise > 0) flags.push('late_fee_applied');
 
     const dueDate =
       joiningDate && period === joiningDate.slice(0, 7) && period === startPeriod
@@ -1087,6 +1143,7 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
         payablePaise: null,
         allocatedPaise,
         allocationPaise,
+        allocations: allocationRowsByPeriod.get(period) || [],
         invoicePaidPaise,
         outstandingPaise: null,
         overAllocatedPaise: 0,
@@ -1116,6 +1173,7 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
       payablePaise,
       allocatedPaise,
       allocationPaise,
+      allocations: allocationRowsByPeriod.get(period) || [],
       invoicePaidPaise,
       outstandingPaise,
       overAllocatedPaise: rowOverAllocated,
@@ -1126,14 +1184,19 @@ export function computeMonthlyFeeLedger(input: MonthlyFeeLedgerInput): MonthlyFe
     });
   }
 
+  const signedNonMonth = nonMonthOutstandingPaise + Math.trunc(input.nonMonthAdjustmentPaise || 0);
+  const nonMonthCreditPaise = Math.max(0, -signedNonMonth);
+  const effectiveNonMonth = Math.max(0, signedNonMonth);
+  if (nonMonthCreditPaise > 0) reconciliation.push({ code: 'non_month_credit_balance', detail: 'Credit adjustment exceeds non-month dues; excess is an identifiable credit, not applied to months automatically.', amountPaise: nonMonthCreditPaise });
   return {
     startPeriod,
     currentPeriod,
     endPeriod,
     rows,
     monthlyOutstandingPaise,
-    nonMonthOutstandingPaise,
-    totalOutstandingPaise: monthlyOutstandingPaise + nonMonthOutstandingPaise,
+    nonMonthOutstandingPaise: effectiveNonMonth,
+    nonMonthCreditPaise,
+    totalOutstandingPaise: monthlyOutstandingPaise + effectiveNonMonth,
     totalFeePaise,
     totalAllocatedPaise,
     overAllocatedPaise,
@@ -1156,11 +1219,14 @@ export function planExactMonthAllocations(input: {
   unallocatedPaise: number;
 } {
   const paymentPaise = assertIntegerPaise(input.paymentPaise, 'paymentPaise');
+  if (!input.allocations || input.allocations.length === 0) throw new Error('Explicit per-month allocation amounts are required.');
+  if (input.allocations.length > 60) throw new Error('Too many allocation months (max 60).');
   const byPeriod = new Map<string, number>();
   let total = 0;
   for (const alloc of input.allocations || []) {
     const period = assertValidPeriod(alloc.period, 'allocation.period');
     const amount = assertIntegerPaise(alloc.amountPaise, 'allocation.amountPaise');
+    if (amount <= 0) throw new Error('Allocation amount must be positive for each selected month.');
     byPeriod.set(period, (byPeriod.get(period) || 0) + amount);
     total += amount;
   }

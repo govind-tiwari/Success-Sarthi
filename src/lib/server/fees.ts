@@ -6,10 +6,14 @@ import { isOwnerRole, isSuperAdminRole, normalizeRole } from '@/lib/auth/permiss
 import {
   computeMonthlyFeeLedger,
   computeStudentFinancialSummary,
+  currentPeriodAsiaKolkata,
+  isValidCalendarDate,
   paiseToRupees,
   resolveApplicableFeePaise,
   rupeesToPaise,
+  todayAsiaKolkata,
 } from '@/lib/fees/engine';
+import { buildFeeLedgerDto, type FeeLedgerDto } from '@/lib/fees/dto';
 import { notifyStudentFeeChanged } from '@/lib/server/notificationTriggers';
 import { requireAdmin, requireStaffOrAdmin, type AuthorizedUserContext } from '@/lib/server/auth';
 import type {
@@ -45,21 +49,26 @@ export function isValidBillingPeriod(period: unknown): period is string {
 }
 
 export function isValidIsoDate(dateStr: unknown): dateStr is string {
-  return typeof dateStr === 'string' && ISO_DATE_RE.test(dateStr.trim());
+  return isValidCalendarDate(dateStr);
+}
+export class FeeDataError extends Error {}
+export function assertNoDbError(error: { message?: string } | null | undefined, label: string): void {
+  if (error) throw new FeeDataError(`${label}: ${error.message || 'database error'}`);
+}
+/** Paginated fetch: never silently truncates at PostgREST default limit. */
+export async function fetchAllRows<T>(label: string, makeQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message?: string; code?: string } | null }>): Promise<T[]> {
+  const out: T[] = []; const page = 1000;
+  for (let from = 0; ; from += page) {
+    const { data, error } = await makeQuery(from, from + page - 1);
+    assertNoDbError(error, label);
+    const rows = data || []; out.push(...rows);
+    if (rows.length < page) return out;
+    if (out.length > 200000) throw new FeeDataError(`${label}: result exceeds safety cap; narrow the query.`);
+  }
 }
 
-export function todayDateIso(nowMs = Date.now()): string {
-  // IST (UTC+5:30)
-  const ist = new Date(nowMs + 5.5 * 60 * 60 * 1000);
-  const y = ist.getUTCFullYear();
-  const m = String(ist.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(ist.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-export function currentBillingPeriodIso(nowMs = Date.now()): string {
-  return todayDateIso(nowMs).slice(0, 7);
-}
+export function todayDateIso(nowMs = Date.now()): string { return todayAsiaKolkata(nowMs); }
+export function currentBillingPeriodIso(nowMs = Date.now()): string { return currentPeriodAsiaKolkata(nowMs); }
 
 /**
  * Strictly parses a non-negative integer paise value.
@@ -263,6 +272,10 @@ export function mapFeeInvoice(row: Record<string, unknown>): FeeInvoice {
     amountDuePaise: Math.max(0, asInt(row.amount_due_paise, 0)),
     amountPaidPaise: Math.max(0, asInt(row.amount_paid_paise, 0)),
     status,
+    invoiceKind: (['monthly','opening_balance','adjustment','legacy'].includes(String(row.invoice_kind)) ? String(row.invoice_kind) : (String(row.notes||'').includes('[OPENING_BALANCE]') ? 'opening_balance' : String(row.notes||'').includes('[ADJUSTMENT]') ? 'adjustment' : 'monthly')) as FeeInvoice['invoiceKind'],
+    originalBaseAmountPaise: row.original_base_amount_paise == null ? Math.max(0, asInt(row.base_amount_paise,0)) : Math.max(0, asInt(row.original_base_amount_paise,0)),
+    classNameAtPeriod: row.class_name_at_period ? String(row.class_name_at_period) : String(row.class_name || ''),
+    sectionAtPeriod: row.section_at_period ? String(row.section_at_period) : '',
     notes: String(row.notes || ''),
     createdAt: String(row.created_at || ''),
     updatedAt: String(row.updated_at || ''),
@@ -274,9 +287,7 @@ const VALID_PAYMENT_MODES = new Set(['upi', 'bank_transfer', 'cash', 'cheque', '
 export function mapFeePaymentSubmission(row: Record<string, unknown>): FeePaymentSubmission {
   const statusRaw = String(row.status || 'pending_verification');
   const status: FeePaymentSubmissionStatus =
-    statusRaw === 'verified' || statusRaw === 'rejected'
-      ? statusRaw
-      : 'pending_verification';
+    (['verified','rejected','reversed','refunded','partially_refunded','partially_reversed'].includes(statusRaw) ? statusRaw : 'pending_verification') as FeePaymentSubmissionStatus;
   const modeRaw = String(row.payment_mode || 'upi');
   const paymentMode = (VALID_PAYMENT_MODES.has(modeRaw) ? modeRaw : 'upi') as FeePaymentSubmission['paymentMode'];
   return {
@@ -288,6 +299,11 @@ export function mapFeePaymentSubmission(row: Record<string, unknown>): FeePaymen
     idempotencyKey: String(row.idempotency_key || ''),
     selectedInvoiceIds: asStringArray(row.selected_invoice_ids),
     selectedPeriods: asStringArray(row.selected_periods),
+    requestedAllocations: Array.isArray(row.requested_allocations) ? (row.requested_allocations as Array<Record<string,unknown>>).map((a)=>({period:String(a.period??a.billingPeriod??''),amountPaise:Math.max(0,asInt(a.amountPaise??a.allocatedPaise,0))})).filter((a)=>a.period&&a.amountPaise>0) : [],
+    unallocatedPaise: Math.max(0, asInt(row.unallocated_paise,0)),
+    refundedPaise: Math.max(0, asInt(row.refunded_paise,0)),
+    reversedPaise: Math.max(0, asInt(row.reversed_paise,0)),
+    source: (['portal','counter','advance_apply','legacy'].includes(String(row.source)) ? String(row.source) : 'portal') as FeePaymentSubmission['source'],
     offerId: row.offer_id ? String(row.offer_id) : null,
     quotedBasePaise: Math.max(0, asInt(row.quoted_base_paise, 0)),
     quotedDiscountPaise: Math.max(0, asInt(row.quoted_discount_paise, 0)),
@@ -321,6 +337,9 @@ export function mapFeePaymentAllocation(row: Record<string, unknown>): FeePaymen
     invoiceId: String(row.invoice_id || ''),
     billingPeriod: String(row.billing_period || ''),
     allocatedPaise: Math.max(0, asInt(row.allocated_paise, 0)),
+    allocationKind: (['payment','advance_applied','reversal','refund'].includes(String(row.allocation_kind)) ? String(row.allocation_kind) : 'payment') as FeePaymentAllocation['allocationKind'],
+    reversalOfAllocationId: row.reversal_of_allocation_id ? String(row.reversal_of_allocation_id) : null,
+    studentId: row.student_id ? String(row.student_id) : undefined,
     createdAt: String(row.created_at || ''),
   };
 }
@@ -333,6 +352,9 @@ const VALID_LEDGER_TYPES = new Set<FeeLedgerEntryType>([
   'advance_applied',
   'late_fee',
   'adjustment',
+  'payment_reversal',
+  'refund',
+  'opening_balance',
 ]);
 
 export function mapFeeLedgerEntry(row: Record<string, unknown>): FeeLedgerEntry {
@@ -349,6 +371,8 @@ export function mapFeeLedgerEntry(row: Record<string, unknown>): FeeLedgerEntry 
     amountPaise: Math.max(0, asInt(row.amount_paise, 0)),
     direction: row.direction === 'credit' ? 'credit' : 'debit',
     description: String(row.description || ''),
+    billingPeriod: row.billing_period ? String(row.billing_period) : null,
+    idempotencyKey: row.idempotency_key ? String(row.idempotency_key) : null,
     createdBy: row.created_by ? String(row.created_by) : null,
     createdAt: String(row.created_at || ''),
   };
@@ -366,6 +390,8 @@ export function mapFeeReceipt(row: Record<string, unknown>): FeeReceipt {
     amountPaise: Math.max(0, asInt(row.amount_paise, 0)),
     discountPaise: Math.max(0, asInt(row.discount_paise, 0)),
     advanceCreditPaise: Math.max(0, asInt(row.advance_credit_paise, 0)),
+    allocations: Array.isArray(row.allocations) ? (row.allocations as Array<Record<string,unknown>>).map((a)=>({period:String(a.period??a.billingPeriod??''),amountPaise:Math.max(0,asInt(a.amountPaise??a.allocatedPaise,0))})) : [],
+    unallocatedPaise: Math.max(0, asInt(row.unallocated_paise, asInt(row.advance_credit_paise,0))),
     paymentMode: String(row.payment_mode || 'upi'),
     referenceUtr: String(row.reference_utr || ''),
     issuedById: row.issued_by_id ? String(row.issued_by_id) : null,
@@ -472,61 +498,52 @@ export async function loadFeeHistory(
   schoolId: string,
   studentId: string
 ): Promise<FeeHistoryBundle> {
-  const [classRes, specialRes, overrideRes] = await Promise.all([
-    supabase.from('class_fee_history').select('*').eq('school_id', schoolId),
-    supabase
-      .from('student_special_fee_history')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId),
-    supabase
-      .from('student_month_fee_overrides')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId),
+  const load = async (table: string, extra?: (q: any) => any) => {
+    try {
+      return await fetchAllRows<Record<string, unknown>>(table, (from, to) => {
+        let q: any = supabase.from(table).select('*').eq('school_id', schoolId);
+        if (extra) q = extra(q);
+        return q.range(from, to);
+      });
+    } catch (e) {
+      if (isMissingTableError(e as { code?: string; message?: string })) return null;
+      // fetchAllRows wraps message; detect missing table in text
+      if (/does not exist|schema cache|Could not find the table/i.test(String((e as Error).message))) return null;
+      throw e;
+    }
+  };
+  const [classRows, specialRows, overrideRows] = await Promise.all([
+    load('class_fee_history'),
+    load('student_special_fee_history', (q) => q.eq('student_id', studentId)),
+    load('student_month_fee_overrides', (q) => q.eq('student_id', studentId)),
   ]);
-  const migrationPending = [classRes.error, specialRes.error, overrideRes.error].some((e) =>
-    isMissingTableError(e as { code?: string; message?: string } | null)
-  );
   return {
-    classFeeHistory: (classRes.data || []).map((r) =>
-      mapClassFeeHistory(r as Record<string, unknown>)
-    ),
-    specialFeeHistory: (specialRes.data || []).map((r) =>
-      mapStudentSpecialFeeHistory(r as Record<string, unknown>)
-    ),
-    monthOverrides: (overrideRes.data || []).map((r) =>
-      mapStudentMonthFeeOverride(r as Record<string, unknown>)
-    ),
-    migrationPending,
+    classFeeHistory: (classRows || []).map(mapClassFeeHistory),
+    specialFeeHistory: (specialRows || []).map(mapStudentSpecialFeeHistory),
+    monthOverrides: (overrideRows || []).map(mapStudentMonthFeeOverride),
+    migrationPending: classRows === null || specialRows === null || overrideRows === null,
   };
 }
 
 /** Current class fee (paise) from ERP classes, for current/future fallback only. */
 export async function getCurrentClassFeePaise(
-  supabase: SupabaseClient,
-  schoolId: string,
-  className: string,
-  section: string
+  supabase: SupabaseClient, schoolId: string, className: string, section: string
 ): Promise<number | null> {
   if (!className.trim()) return null;
-  const { data, error } = await supabase
-    .from('erp_records')
-    .select('data')
-    .eq('school_id', schoolId)
-    .eq('collection', 'classes');
-  if (error || !data) return null;
+  const data = await fetchAllRows<{ data: unknown }>('classes', (from, to) =>
+    supabase.from('erp_records').select('data').eq('school_id', schoolId).eq('collection', 'classes').range(from, to) as any);
   const wantedClass = className.trim().toLowerCase();
   const wantedSection = section.trim().toLowerCase();
+  let blankMatch: number | null = null;
   for (const row of data) {
     const cls = row.data as SchoolClass | undefined;
-    if (!cls || typeof cls.monthlyFee !== 'number') continue;
+    if (!cls || typeof cls.monthlyFee !== 'number' || !Number.isFinite(cls.monthlyFee)) continue;
     if ((cls.name || '').trim().toLowerCase() !== wantedClass) continue;
     const clsSection = (cls.section || '').trim().toLowerCase();
-    if (clsSection && wantedSection && clsSection !== wantedSection) continue;
-    return rupeesToPaise(Math.max(0, cls.monthlyFee));
+    if (clsSection && wantedSection && clsSection === wantedSection) return rupeesToPaise(Math.max(0, cls.monthlyFee));
+    if (!clsSection && blankMatch === null) blankMatch = rupeesToPaise(Math.max(0, cls.monthlyFee));
   }
-  return null;
+  return blankMatch;
 }
 
 export async function getBillingSettings(
@@ -539,7 +556,8 @@ export async function getBillingSettings(
     .eq('school_id', schoolId)
     .maybeSingle();
 
-  if (error || !data) return defaultBillingSettings(schoolId);
+  assertNoDbError(error, 'billing_settings');
+  if (!data) return defaultBillingSettings(schoolId);
   return mapBillingSettings(data as Record<string, unknown>, schoolId);
 }
 
@@ -556,43 +574,22 @@ export async function getStudentRecordFromErp(
     .eq('id', studentId)
     .maybeSingle();
 
-  if (error || !data?.data || typeof data.data !== 'object') return null;
+  assertNoDbError(error, 'student record');
+  if (!data?.data || typeof data.data !== 'object') return null;
   return data.data as StudentRecord;
 }
 
-export async function getStudentMapFromErp(
-  supabase: SupabaseClient,
-  schoolId: string
-): Promise<Map<string, StudentRecord>> {
+export async function getStudentMapFromErp(supabase: SupabaseClient, schoolId: string): Promise<Map<string, StudentRecord>> {
   const map = new Map<string, StudentRecord>();
-  const { data, error } = await supabase
-    .from('erp_records')
-    .select('id, data')
-    .eq('school_id', schoolId)
-    .eq('collection', 'students');
-
-  if (error || !data) return map;
-  for (const row of data) {
-    const recordData = row.data as StudentRecord | undefined;
-    if (recordData && row.id) {
-      map.set(String(row.id), recordData);
-    }
-  }
+  const data = await fetchAllRows<{ id: string; data: unknown }>('students', (from, to) =>
+    supabase.from('erp_records').select('id, data').eq('school_id', schoolId).eq('collection', 'students').range(from, to) as any);
+  for (const row of data) if (row.data && row.id) map.set(String(row.id), row.data as StudentRecord);
   return map;
 }
 
-export async function getStudentRedeemedOfferIds(
-  supabase: SupabaseClient,
-  schoolId: string,
-  studentId: string
-): Promise<string[]> {
-  const { data, error } = await supabase
-    .from('fee_offer_redemptions')
-    .select('offer_id')
-    .eq('school_id', schoolId)
-    .eq('student_id', studentId);
-
-  if (error || !data) return [];
+export async function getStudentRedeemedOfferIds(supabase: SupabaseClient, schoolId: string, studentId: string): Promise<string[]> {
+  const data = await fetchAllRows<{ offer_id: string }>('fee_offer_redemptions', (from, to) =>
+    supabase.from('fee_offer_redemptions').select('offer_id').eq('school_id', schoolId).eq('student_id', studentId).range(from, to) as any);
   return Array.from(new Set(data.map((r) => String(r.offer_id || '')).filter(Boolean)));
 }
 
@@ -611,6 +608,7 @@ export interface StudentFinancialSnapshot {
   reconciliation: FeeReconciliationIssue[];
   feeHistory: FeeHistoryBundle;
   currentPeriod: string;
+  dto: FeeLedgerDto;
 }
 
 /**
@@ -626,54 +624,28 @@ export async function getStudentFinancialSnapshot(
   options: { currentPeriod?: string } = {}
 ): Promise<StudentFinancialSnapshot> {
   const currentPeriod = options.currentPeriod || currentBillingPeriodIso();
-  const [
-    student,
-    enrollmentRes,
-    invoicesRes,
-    submissionsRes,
-    ledgerRes,
-    receiptsRes,
-    redemptionsRes,
-    feeHistory,
-  ] = await Promise.all([
-    getStudentRecordFromErp(supabase, schoolId, studentId),
-    supabase
-      .from('student_fee_enrollments')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .maybeSingle(),
-    supabase
-      .from('fee_invoices')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .order('billing_period', { ascending: false }),
-    supabase
-      .from('fee_payment_submissions')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .order('submitted_at', { ascending: false }),
-    supabase
-      .from('fee_ledger_entries')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .order('created_at', { ascending: true }),
-    supabase
-      .from('fee_receipts')
-      .select('*')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId)
-      .order('issued_at', { ascending: false }),
-    supabase
-      .from('fee_offer_redemptions')
-      .select('offer_id')
-      .eq('school_id', schoolId)
-      .eq('student_id', studentId),
-    loadFeeHistory(supabase, schoolId, studentId),
-  ]);
+  const page = (table: string, orderCol: string, asc = true) =>
+    fetchAllRows<Record<string, unknown>>(table, (from, to) =>
+      supabase.from(table).select('*').eq('school_id', schoolId).eq('student_id', studentId)
+        .order(orderCol, { ascending: asc }).range(from, to) as any);
+  const [student, enrollmentRes, invoiceRows, submissionRows, ledgerRows, receiptRows, redemptionRows, feeHistory] =
+    await Promise.all([
+      getStudentRecordFromErp(supabase, schoolId, studentId),
+      supabase.from('student_fee_enrollments').select('*').eq('school_id', schoolId).eq('student_id', studentId).maybeSingle(),
+      page('fee_invoices', 'billing_period', false),
+      page('fee_payment_submissions', 'submitted_at', false),
+      page('fee_ledger_entries', 'created_at', true),
+      page('fee_receipts', 'issued_at', false),
+      fetchAllRows<Record<string, unknown>>('fee_offer_redemptions', (from, to) =>
+        supabase.from('fee_offer_redemptions').select('offer_id').eq('school_id', schoolId).eq('student_id', studentId).range(from, to) as any),
+      loadFeeHistory(supabase, schoolId, studentId),
+    ]);
+  assertNoDbError(enrollmentRes.error, 'student_fee_enrollments');
+  const invoicesRes = { data: invoiceRows };
+  const submissionsRes = { data: submissionRows };
+  const ledgerRes = { data: ledgerRows };
+  const receiptsRes = { data: receiptRows };
+  const redemptionsRes = { data: redemptionRows };
 
   const enrollment = enrollmentRes.data
     ? mapStudentFeeEnrollment(enrollmentRes.data as Record<string, unknown>)
@@ -691,31 +663,17 @@ export async function getStudentFinancialSnapshot(
   );
 
   let allocations: FeePaymentAllocation[] = [];
-  if (submissions.length > 0 || invoices.length > 0) {
-    const queries = [];
-    if (submissions.length > 0) {
-      queries.push(
-        supabase
-          .from('fee_payment_allocations')
-          .select('*')
-          .eq('school_id', schoolId)
-          .in('submission_id', submissions.map((s) => s.id))
-      );
-    }
-    if (invoices.length > 0) {
-      queries.push(
-        supabase
-          .from('fee_payment_allocations')
-          .select('*')
-          .eq('school_id', schoolId)
-          .in('invoice_id', invoices.map((i) => i.id))
-      );
-    }
-    const results = await Promise.all(queries);
+  {
+    const ids = submissions.map((x) => x.id);
     const byId = new Map<string, FeePaymentAllocation>();
-    for (const res of results) {
-      for (const row of res.data || []) {
-        const alloc = mapFeePaymentAllocation(row as Record<string, unknown>);
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const rows = await fetchAllRows<Record<string, unknown>>('fee_payment_allocations', (from, to) =>
+        supabase.from('fee_payment_allocations').select('*').eq('school_id', schoolId).in('submission_id', chunk).range(from, to) as any);
+      for (const row of rows) {
+        const alloc = mapFeePaymentAllocation(row);
+        if (alloc.schoolId !== schoolId) throw new FeeDataError('Cross-tenant allocation row detected.');
+        if (alloc.studentId && alloc.studentId !== studentId) throw new FeeDataError('Allocation student mismatch detected.');
         if (alloc.id) byId.set(alloc.id, alloc);
       }
     }
@@ -784,7 +742,7 @@ export async function getStudentFinancialSnapshot(
   }
 
   const verifiedSubmissionIds = new Set(
-    submissions.filter((s) => s.status === 'verified').map((s) => s.id)
+    submissions.filter((s) => ['verified','partially_refunded','partially_reversed'].includes(s.status)).map((s) => s.id)
   );
   const verifiedAllocations = allocations.filter((a) => verifiedSubmissionIds.has(a.submissionId));
   for (const alloc of allocations) {
@@ -822,6 +780,11 @@ export async function getStudentFinancialSnapshot(
       allocations: verifiedAllocations,
       submissions,
       openingBalancePaise,
+      classByPeriod: Object.fromEntries(invoices.filter((i) => i.invoiceKind === 'monthly' || !i.invoiceKind).map((i) => [i.billingPeriod, { className: i.classNameAtPeriod || i.className || className, section: i.sectionAtPeriod || section }])),
+      // Signed non-month entries not already represented by a non-month invoice.
+      nonMonthAdjustmentPaise: ledgerEntries
+        .filter((e) => (e.entryType === 'adjustment' || e.entryType === 'opening_balance') && !e.invoiceId)
+        .reduce((sum, e) => sum + (e.direction === 'credit' ? -e.amountPaise : e.amountPaise), 0),
     });
     reconciliation.push(...monthlyLedger.reconciliation);
   } else {
@@ -870,7 +833,9 @@ export async function getStudentFinancialSnapshot(
     openingBalancePaise,
   });
 
+  const dto = buildFeeLedgerDto({ currentPeriod, monthlyLedger, summary, allocations, submissions, invoices, receipts, ledgerEntries, reconciliation });
   return {
+    dto,
     student,
     enrollment,
     invoices,
@@ -893,40 +858,29 @@ export async function getStudentFinancialSnapshot(
  * fallbacks show the identical total. Never throws.
  */
 export async function syncLegacyStudentFeeDue(
-  supabase: SupabaseClient,
-  schoolId: string,
-  studentId: string
+  supabase: SupabaseClient, schoolId: string, studentId: string
 ): Promise<number | null> {
-  try {
-    const snapshot = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
-    const outstandingPaise = snapshot.summary.outstandingPaise;
-    const feeDueRupees = paiseToRupees(outstandingPaise);
-
-    const { data: erpRow } = await supabase
-      .from('erp_records')
-      .select('data')
-      .eq('school_id', schoolId)
-      .eq('collection', 'students')
-      .eq('id', studentId)
-      .maybeSingle();
-
-    if (erpRow?.data && typeof erpRow.data === 'object') {
-      const updatedData = {
-        ...(erpRow.data as Record<string, unknown>),
-        feeDue: feeDueRupees,
-      };
-      await supabase
-        .from('erp_records')
-        .update({ data: updatedData })
-        .eq('school_id', schoolId)
-        .eq('collection', 'students')
-        .eq('id', studentId);
-    }
-
-    return outstandingPaise;
-  } catch {
-    return null;
+  const snapshot = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
+  // Unknown-fee months excluded from total: syncing would fabricate a
+  // complete-looking feeDue. Refuse and let caller surface reconciliation.
+  if (snapshot.monthlyLedger && snapshot.monthlyLedger.unknownFeePeriods.length > 0) return null;
+  if (!snapshot.monthlyLedger) return null;
+  const outstandingPaise = snapshot.dto.summary.outstandingPaise;
+  const feeDueRupees = paiseToRupees(outstandingPaise);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const { data: erpRow, error } = await supabase.from('erp_records')
+      .select('data, updated_at').eq('school_id', schoolId).eq('collection', 'students').eq('id', studentId).maybeSingle();
+    assertNoDbError(error, 'erp student feeDue read');
+    if (!erpRow?.data || typeof erpRow.data !== 'object') return null;
+    const updatedData = { ...(erpRow.data as Record<string, unknown>), feeDue: feeDueRupees };
+    // Compare-and-swap on updated_at so a concurrent edit is never clobbered.
+    const { data: updated, error: updErr } = await supabase.from('erp_records')
+      .update({ data: updatedData }).eq('school_id', schoolId).eq('collection', 'students').eq('id', studentId)
+      .eq('updated_at', erpRow.updated_at).select('id');
+    assertNoDbError(updErr, 'erp student feeDue sync');
+    if (updated && updated.length > 0) return outstandingPaise;
   }
+  throw new FeeDataError('feeDue sync conflicted with a concurrent student update; retry.');
 }
 
 /** Syncs legacy feeDue for many students in bounded batches (no silent cap). */
@@ -958,92 +912,25 @@ export async function syncLegacyFeeDueForStudents(
 export async function ensureInvoiceForPeriod(
   supabase: SupabaseClient,
   params: {
-    schoolId: string;
-    studentId: string;
-    studentName: string;
-    className: string;
-    billingPeriod: string;
-    monthlyFeePaise: number;
-    /** Explicit due date (joining date for the joining month). */
-    dueDate?: string;
-    /** @deprecated Confirmed rule: later months are due on the 1st. */
-    dueDayOfMonth?: number;
-    notes?: string;
-    actorId?: string;
+    schoolId: string; studentId: string; studentName: string; className: string; section?: string;
+    billingPeriod: string; monthlyFeePaise: number; dueDate?: string; dueDayOfMonth?: number;
+    notes?: string; actorId?: string;
   }
 ): Promise<{ invoice: FeeInvoice | null; created: boolean }> {
-  const { data: existing } = await supabase
-    .from('fee_invoices')
-    .select('*')
-    .eq('school_id', params.schoolId)
-    .eq('student_id', params.studentId)
-    .eq('billing_period', params.billingPeriod)
-    .maybeSingle();
-
-  if (existing) {
-    return { invoice: mapFeeInvoice(existing as Record<string, unknown>), created: false };
-  }
-
-  const dueDate =
-    params.dueDate && ISO_DATE_RE.test(params.dueDate)
-      ? params.dueDate
-      : `${params.billingPeriod}-01`;
-
-  const { data: inserted, error: insertError } = await supabase
-    .from('fee_invoices')
-    .insert({
-      id: `inv_${randomBytes(8).toString('hex')}`,
-      school_id: params.schoolId,
-      student_id: params.studentId,
-      student_name: params.studentName,
-      class_name: params.className,
-      billing_period: params.billingPeriod,
-      due_date: dueDate,
-      base_amount_paise: params.monthlyFeePaise,
-      discount_paise: 0,
-      late_fee_paise: 0,
-      amount_due_paise: params.monthlyFeePaise,
-      amount_paid_paise: 0,
-      status: 'unpaid',
-      notes: params.notes || '',
-    })
-    .select('*')
-    .maybeSingle();
-
-  if (insertError) {
-    // Handle race condition on unique(school_id, student_id, billing_period)
-    if (insertError.code === '23505') {
-      const { data: retry } = await supabase
-        .from('fee_invoices')
-        .select('*')
-        .eq('school_id', params.schoolId)
-        .eq('student_id', params.studentId)
-        .eq('billing_period', params.billingPeriod)
-        .maybeSingle();
-      return {
-        invoice: retry ? mapFeeInvoice(retry as Record<string, unknown>) : null,
-        created: false,
-      };
-    }
-    throw new Error(insertError.message || 'Failed to create invoice.');
-  }
-
-  if (!inserted) return { invoice: null, created: false };
-  const invoice = mapFeeInvoice(inserted as Record<string, unknown>);
-
-  await supabase.from('fee_ledger_entries').insert({
-    id: `led_${randomBytes(8).toString('hex')}`,
-    school_id: params.schoolId,
-    student_id: params.studentId,
-    invoice_id: invoice.id,
-    entry_type: 'invoice_charge',
-    amount_paise: params.monthlyFeePaise,
-    direction: 'debit',
-    description: `Monthly tuition fee invoice for ${params.billingPeriod}`,
-    created_by: params.actorId || 'system:enrollment',
+  if (!isValidBillingPeriod(params.billingPeriod)) throw new Error('Invalid billing period.');
+  if (!Number.isInteger(params.monthlyFeePaise) || params.monthlyFeePaise < 0) throw new Error('monthlyFeePaise must be non-negative integer paise.');
+  const dueDate = params.dueDate && isValidIsoDate(params.dueDate) ? params.dueDate : `${params.billingPeriod}-01`;
+  const { data, error } = await supabase.rpc('materialise_monthly_invoice_v2', {
+    p_school_id: params.schoolId, p_student_id: params.studentId, p_student_name: params.studentName,
+    p_class_name: params.className, p_section: params.section || '', p_period: params.billingPeriod,
+    p_fee_paise: params.monthlyFeePaise, p_due_date: dueDate, p_actor_id: params.actorId || 'system',
   });
-
-  return { invoice, created: true };
+  if (error) throw new FeeDataError(`materialise invoice ${params.billingPeriod}: ${error.message} (migration 0018 required)`);
+  const result = data as { invoiceId: string; created: boolean };
+  const { data: row, error: readErr } = await supabase.from('fee_invoices').select('*')
+    .eq('school_id', params.schoolId).eq('id', result.invoiceId).maybeSingle();
+  assertNoDbError(readErr, 'materialised invoice read');
+  return { invoice: row ? mapFeeInvoice(row as Record<string, unknown>) : null, created: Boolean(result.created) };
 }
 
 export async function recordBillingAuditLog(
@@ -1093,7 +980,7 @@ export function outstandingByPeriodForSnapshot(
 ): Record<string, number | null> {
   const currentPeriod = snapshot.currentPeriod;
   const verifiedSubmissionIds = new Set(
-    snapshot.submissions.filter((sub) => sub.status === 'verified').map((sub) => sub.id)
+    snapshot.submissions.filter((sub) => ['verified','partially_refunded','partially_reversed'].includes(sub.status)).map((sub) => sub.id)
   );
   const result: Record<string, number | null> = {};
   for (const period of periods) {
@@ -1127,14 +1014,14 @@ export function outstandingByPeriodForSnapshot(
     }
     const allocated = snapshot.allocations
       .filter((a) => a.billingPeriod === period && verifiedSubmissionIds.has(a.submissionId))
-      .reduce((sum, a) => sum + a.allocatedPaise, 0);
+      .reduce((sum, a) => sum + (a.allocationKind === 'reversal' || a.allocationKind === 'refund' ? -a.allocatedPaise : a.allocatedPaise), 0);
     const payable = Math.max(
       0,
       resolved.feePaise - (futureInvoice?.discountPaise || 0) + (futureInvoice?.lateFeePaise || 0)
     );
     result[period] = Math.max(
       0,
-      payable - Math.max(allocated, futureInvoice?.amountPaidPaise || 0)
+      payable - Math.max(0, allocated)
     );
   }
   return result;
@@ -1241,6 +1128,7 @@ export interface FeeChangeRequest {
   section?: string;
   reason: string;
   source?: string;
+  idempotencyKey?: string;
 }
 
 export interface FeeChangeResult {
@@ -1272,287 +1160,73 @@ export interface FeeChangeResult {
 export async function applyFeeChange(
   supabase: SupabaseClient,
   params: {
-    schoolId: string;
-    studentId: string;
-    studentName: string;
-    className: string;
-    section: string;
-    change: FeeChangeRequest;
-    actorId: string;
-    actorName: string;
-    actorRole: string;
+    schoolId: string; studentId: string; studentName: string; className: string; section: string;
+    change: FeeChangeRequest; actorId: string; actorName: string; actorRole: string;
   }
 ): Promise<FeeChangeResult> {
   const { schoolId, studentId, change } = params;
+  if (!Number.isInteger(change.monthlyFeePaise) || change.monthlyFeePaise < 0) throw new Error('monthlyFeePaise must be non-negative integer paise.');
+  if (!change.reason?.trim()) throw new Error('Reason is required for a fee change.');
   const currentPeriod = currentBillingPeriodIso();
+  const intendedPeriods = change.scope === 'month'
+    ? Array.from(new Set(change.periods || [])).sort()
+    : [change.effectiveFromPeriod || currentPeriod];
+  if (change.scope === 'month' && (intendedPeriods.length === 0 || intendedPeriods.length > 60 || intendedPeriods.some((x) => !isValidBillingPeriod(x)))) {
+    throw new Error('feeChange.periods must list 1-60 intended YYYY-MM months.');
+  }
+  if (change.scope !== 'month') {
+    if (!isValidBillingPeriod(intendedPeriods[0])) throw new Error('effectiveFromPeriod must be YYYY-MM.');
+    if (change.effectiveToPeriod && (!isValidBillingPeriod(change.effectiveToPeriod) || change.effectiveToPeriod < intendedPeriods[0])) {
+      throw new Error('effectiveToPeriod must be YYYY-MM on/after effectiveFromPeriod.');
+    }
+  }
   const before = await getStudentFinancialSnapshot(supabase, schoolId, studentId);
-  const intendedPeriods =
-    change.scope === 'month'
-      ? Array.from(new Set(change.periods || [])).sort()
-      : [change.effectiveFromPeriod || currentPeriod];
   const previousFees = intendedPeriods.map((period) => {
     const row = before.monthlyLedger?.rows.find((r) => r.period === period);
     if (row) return { period, feePaise: row.feePaise, source: row.feeSource };
     const resolved = resolveApplicableFeePaise({
-      studentId,
-      className: params.className,
-      section: params.section,
-      classFeeHistory: before.feeHistory.classFeeHistory,
-      specialFeeHistory: before.feeHistory.specialFeeHistory,
-      monthOverrides: before.feeHistory.monthOverrides,
-      currentFeePaise: before.enrollment?.monthlyFeePaise ?? null,
-      period,
-      currentPeriod,
+      studentId, className: params.className, section: params.section,
+      classFeeHistory: before.feeHistory.classFeeHistory, specialFeeHistory: before.feeHistory.specialFeeHistory,
+      monthOverrides: before.feeHistory.monthOverrides, currentFeePaise: before.enrollment?.monthlyFeePaise ?? null,
+      period, currentPeriod,
     });
     return { period, feePaise: resolved.feePaise, source: resolved.source };
   });
-
-  const historyIds: string[] = [];
-  const insertRows: Array<{ table: string; row: Record<string, unknown> }> = [];
-  if (change.scope === 'month') {
-    for (const period of intendedPeriods) {
-      const id = `mfo_${randomBytes(8).toString('hex')}`;
-      historyIds.push(id);
-      insertRows.push({
-        table: 'student_month_fee_overrides',
-        row: {
-          id,
-          school_id: schoolId,
-          student_id: studentId,
-          billing_period: period,
-          monthly_fee_paise: change.monthlyFeePaise,
-          created_by: params.actorId,
-          created_by_name: params.actorName,
-          reason: change.reason,
-          source: change.source || 'admin_month_override',
-        },
-      });
-    }
-  } else if (change.scope === 'special') {
-    const id = `sfh_${randomBytes(8).toString('hex')}`;
-    historyIds.push(id);
-    insertRows.push({
-      table: 'student_special_fee_history',
-      row: {
-        id,
-        school_id: schoolId,
-        student_id: studentId,
-        monthly_fee_paise: change.monthlyFeePaise,
-        effective_from_period: intendedPeriods[0],
-        effective_to_period: change.effectiveToPeriod ?? null,
-        created_by: params.actorId,
-        created_by_name: params.actorName,
-        reason: change.reason,
-        source: change.source || 'admin_special_fee',
-      },
-    });
-  } else {
-    const id = `cfh_${randomBytes(8).toString('hex')}`;
-    historyIds.push(id);
-    insertRows.push({
-      table: 'class_fee_history',
-      row: {
-        id,
-        school_id: schoolId,
-        class_name: change.className || params.className,
-        section: change.section ?? params.section ?? '',
-        monthly_fee_paise: change.monthlyFeePaise,
-        effective_from_period: intendedPeriods[0],
-        effective_to_period: change.effectiveToPeriod ?? null,
-        created_by: params.actorId,
-        created_by_name: params.actorName,
-        reason: change.reason,
-        source: change.source || 'admin_class_fee',
-      },
-    });
-  }
-
-  for (const { table, row } of insertRows) {
-    const { error } = await supabase.from(table).insert(row);
-    if (error) {
-      return {
-        applied: false,
-        migrationPending: isMissingTableError(
-          error as { code?: string; message?: string }
-        ),
-        historyIds: [],
-        affectedStudentIds: [],
-        affectedPeriods: intendedPeriods,
-        previousFees,
-        refreshedInvoiceIds: [],
-        auditRecorded: false,
-        synced: 0,
-        syncFailed: 0,
-      };
-    }
-  }
-
-  // Affected students: this student, or every enrollment in the class.
-  let affectedStudentIds = [studentId];
-  if (change.scope === 'class') {
-    const { data: enrollments } = await supabase
-      .from('student_fee_enrollments')
-      .select('student_id, class_name, section')
-      .eq('school_id', schoolId);
-    const wantedClass = (change.className || params.className).trim().toLowerCase();
-    const wantedSection = (change.section ?? params.section ?? '').trim().toLowerCase();
-    affectedStudentIds = Array.from(
-      new Set(
-        (enrollments || [])
-          .filter(
-            (e) =>
-              String(e.class_name || '').trim().toLowerCase() === wantedClass &&
-              (!wantedSection ||
-                String(e.section || '').trim().toLowerCase() === wantedSection)
-          )
-          .map((e) => String(e.student_id || ''))
-          .filter(Boolean)
-      )
-    );
-    if (!affectedStudentIds.includes(studentId)) affectedStudentIds.push(studentId);
-  }
-
-  // Refresh existing invoice caches for intended months only. The ledger
-  // remains authoritative; this keeps invoice lists/reminders aligned.
-  const refreshedInvoiceIds: string[] = [];
-  const fromPeriod = intendedPeriods[0];
-  const toPeriod =
-    change.scope === 'month'
-      ? intendedPeriods[intendedPeriods.length - 1]
-      : change.effectiveToPeriod || '9999-12';
-  for (const affectedId of affectedStudentIds) {
-    const snapshot = await getStudentFinancialSnapshot(supabase, schoolId, affectedId);
-    const joiningDate = snapshot.student?.joiningDate || snapshot.enrollment?.enrollmentDate || '';
-    const startPeriod = snapshot.enrollment?.startPeriod || '';
-    for (const invoice of snapshot.invoices) {
-      if (invoice.status === 'void') continue;
-      if (change.scope === 'month' && !intendedPeriods.includes(invoice.billingPeriod)) continue;
-      if (change.scope !== 'month' && (invoice.billingPeriod < fromPeriod || invoice.billingPeriod > toPeriod)) {
-        continue;
-      }
-      // A higher-priority layer (override > special > class) may still win
-      // for this month; only refresh when the ledger fee actually changed
-      // to the new amount for an in-range month, or resolve it directly.
-      const row = snapshot.monthlyLedger?.rows.find((r) => r.period === invoice.billingPeriod);
-      const resolved = row
-        ? { feePaise: row.feePaise }
-        : resolveApplicableFeePaise({
-            studentId: affectedId,
-            className: snapshot.student?.className || snapshot.enrollment?.className || '',
-            section: snapshot.student?.section || snapshot.enrollment?.section || '',
-            classFeeHistory: snapshot.feeHistory.classFeeHistory,
-            specialFeeHistory: snapshot.feeHistory.specialFeeHistory,
-            monthOverrides: snapshot.feeHistory.monthOverrides,
-            currentFeePaise: snapshot.enrollment?.monthlyFeePaise ?? null,
-            period: invoice.billingPeriod,
-            currentPeriod,
-            invoiceBasePaise: invoice.baseAmountPaise,
-          });
-      if (resolved.feePaise === null || resolved.feePaise === invoice.baseAmountPaise) continue;
-      const amountDuePaise = Math.max(
-        0,
-        resolved.feePaise - invoice.discountPaise + invoice.lateFeePaise
-      );
-      const status =
-        invoice.amountPaidPaise >= amountDuePaise
-          ? 'paid'
-          : invoice.amountPaidPaise > 0
-            ? 'partial'
-            : 'unpaid';
-      const dueDate =
-        joiningDate &&
-        invoice.billingPeriod === startPeriod &&
-        joiningDate.slice(0, 7) === invoice.billingPeriod
-          ? joiningDate
-          : `${invoice.billingPeriod}-01`;
-      const { error } = await supabase
-        .from('fee_invoices')
-        .update({
-          base_amount_paise: resolved.feePaise,
-          amount_due_paise: amountDuePaise,
-          status,
-          due_date: dueDate,
-        })
-        .eq('school_id', schoolId)
-        .eq('id', invoice.id);
-      if (!error) refreshedInvoiceIds.push(invoice.id);
-    }
-  }
-
-  const syncResult = await syncLegacyFeeDueForStudents(supabase, schoolId, affectedStudentIds);
-
-  const auditRecorded = await recordBillingAuditLog(supabase, {
-    schoolId,
-    actorId: params.actorId,
-    actorName: params.actorName,
-    actorRole: params.actorRole,
-    action:
-      change.scope === 'month'
-        ? 'fee.month_override_created'
-        : change.scope === 'special'
-          ? 'fee.special_fee_changed'
-          : 'fee.class_fee_changed',
-    entityType: 'student',
-    entityId: studentId,
-    reason: change.reason,
-    metadata: {
-      studentId,
-      scope: change.scope,
-      periods: intendedPeriods,
-      effectiveFromPeriod: change.effectiveFromPeriod || null,
-      effectiveToPeriod: change.effectiveToPeriod ?? null,
-      className: change.className || params.className,
-      section: change.section ?? params.section,
-      previousFees,
-      newMonthlyFeePaise: change.monthlyFeePaise,
-      historyIds,
-      affectedStudentIds,
-      refreshedInvoiceIds,
-      changedAt: new Date().toISOString(),
-    },
+  // Atomic in DB (history + invoice cache refresh + audit + idempotency).
+  const { data, error } = await supabase.rpc('apply_fee_change_v2', {
+    p_school_id: schoolId, p_student_id: studentId, p_scope: change.scope,
+    p_monthly_fee_paise: change.monthlyFeePaise,
+    p_periods: change.scope === 'month' ? intendedPeriods : null,
+    p_effective_from: change.scope === 'month' ? null : intendedPeriods[0],
+    p_effective_to: change.effectiveToPeriod ?? null,
+    p_class_name: change.className || params.className, p_section: change.section ?? params.section ?? '',
+    p_reason: change.reason, p_actor_id: params.actorId, p_actor_name: params.actorName, p_actor_role: params.actorRole,
+    p_idempotency_key: change.idempotencyKey || null,
   });
-
+  if (error) {
+    const missing = /apply_fee_change_v2|does not exist|schema cache|Could not find/i.test(error.message || '');
+    return { applied: false, migrationPending: missing, historyIds: [], affectedStudentIds: [],
+      affectedPeriods: intendedPeriods, previousFees, refreshedInvoiceIds: [], auditRecorded: false, synced: 0, syncFailed: 0 };
+  }
+  const result = data as { historyIds?: string[]; affectedStudentIds?: string[] };
+  const affectedStudentIds = result.affectedStudentIds?.length ? result.affectedStudentIds : [studentId];
+  const syncResult = await syncLegacyFeeDueForStudents(supabase, schoolId, affectedStudentIds);
   await notifyStudentFeeChanged(supabase, {
-    schoolId,
-    studentId,
-    studentName: params.studentName,
-    scope: change.scope,
-    periods: intendedPeriods,
-    effectiveFromPeriod: change.effectiveFromPeriod,
-    monthlyFeePaise: change.monthlyFeePaise,
-    actorId: params.actorId,
-    actorName: params.actorName,
+    schoolId, studentId, studentName: params.studentName, scope: change.scope, periods: intendedPeriods,
+    effectiveFromPeriod: change.effectiveFromPeriod, monthlyFeePaise: change.monthlyFeePaise,
+    actorId: params.actorId, actorName: params.actorName,
   }).catch(() => {});
-
-  return {
-    applied: true,
-    migrationPending: false,
-    historyIds,
-    affectedStudentIds,
-    affectedPeriods: intendedPeriods,
-    previousFees,
-    refreshedInvoiceIds,
-    auditRecorded,
-    synced: syncResult.synced,
-    syncFailed: syncResult.failed,
-  };
+  return { applied: true, migrationPending: false, historyIds: result.historyIds || [], affectedStudentIds,
+    affectedPeriods: intendedPeriods, previousFees, refreshedInvoiceIds: [], auditRecorded: true,
+    synced: syncResult.synced, syncFailed: syncResult.failed };
 }
 
 export async function listAllSchoolIds(supabase: SupabaseClient): Promise<string[]> {
-  const defaultSchool = (process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim();
-  const ids = new Set<string>([defaultSchool]);
-
-  const [enrollRes, settingsRes] = await Promise.all([
-    supabase.from('student_fee_enrollments').select('school_id'),
-    supabase.from('billing_settings').select('school_id'),
-  ]);
-
-  for (const row of enrollRes.data || []) {
-    if (row.school_id) ids.add(String(row.school_id));
+  const ids = new Set<string>([(process.env.NEXT_PUBLIC_SCHOOL_ID || 'success-sarthi').trim()]);
+  for (const table of ['student_fee_enrollments', 'billing_settings']) {
+    const rows = await fetchAllRows<{ school_id: string }>(table, (from, to) =>
+      supabase.from(table).select('school_id').range(from, to) as any);
+    for (const r of rows) if (r.school_id) ids.add(String(r.school_id));
   }
-  for (const row of settingsRes.data || []) {
-    if (row.school_id) ids.add(String(row.school_id));
-  }
-
   return Array.from(ids);
 }

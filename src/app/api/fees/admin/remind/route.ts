@@ -78,16 +78,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'studentId is required.' }, { status: 400 });
   }
 
-  const rawBillingPeriods = Array.isArray(body.billingPeriods) ? body.billingPeriods : [];
-  const requestedPeriods = Array.from(
-    new Set(rawBillingPeriods.map((p) => String(p || '').trim()).filter((p) => isValidBillingPeriod(p)))
-  );
-  if (rawBillingPeriods.length > 0 && requestedPeriods.length === 0) {
-    return NextResponse.json(
-      { error: 'billingPeriods must contain valid YYYY-MM billing periods.' },
-      { status: 400 }
-    );
+  // No pending-period selector / custom amount: periods+amount are always
+  // derived from the authoritative ledger (confirmed rule).
+  if (body.customAmountPaise !== undefined || body.amountPaise !== undefined) {
+    return NextResponse.json({ error: 'Reminder amount is derived from the fee ledger; custom amount is not accepted.' }, { status: 400 });
   }
+  const requestedPeriods: string[] = [];
 
   const rawCustomMessage =
     typeof body.customMessage === 'string'
@@ -139,7 +135,7 @@ export async function POST(req: Request) {
     }
   }
   if (requestedPeriods.length === 0 && snapshot.monthlyLedger) {
-    outstandingPaise = snapshot.summary.outstandingPaise;
+    outstandingPaise = snapshot.dto.summary.outstandingPaise;
   }
   const unknownRequested = (snapshot.monthlyLedger?.unknownFeePeriods || []).filter(
     (period) => requestedPeriods.length === 0 || requestedPeriods.includes(period)
