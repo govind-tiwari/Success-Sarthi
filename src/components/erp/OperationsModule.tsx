@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, MailCheck, Package, Plus, RefreshCw, Send, Trash2, Users, X } from 'lucide-react';
+import { Award, Bell, BookOpen, Calendar, Download, Edit3, FileText, Loader2, Lock, Package, Plus, RefreshCw, Send, Trash2, Users, X } from 'lucide-react';
 import { getFirebaseAuthHeaders } from '../../lib/backend/providers/firebase/auth';
 import { ModalDialog } from '../ui/ModalDialog';
 import { EmptyStateCard } from '../ui/EmptyStateCard';
@@ -32,7 +32,6 @@ import type {
   HolidayEvent,
   InventoryItem,
   NoticeRecord,
-  NotificationOutboxRecord,
   SchoolClass,
   StaffRecord,
   StudentRecord,
@@ -489,10 +488,9 @@ export const OperationsModule: React.FC<Props> = ({
   const [holKind, setHolKind] = useState<HolidayEvent['kind']>('holiday');
   const [editingHolId, setEditingHolId] = useState<string | null>(null);
 
-  // Admin user management + notification outbox state. Backend audit records
-  // are intentionally not shown in this ordinary admin UI.
+  // Admin user management. Notification delivery records, retry processing
+  // and backend audit stay server-side and are not shown as logs here.
   const [remoteUsers, setRemoteUsers] = useState<UserProfileRecord[] | null>(null);
-  const [notifications, setNotifications] = useState<NotificationOutboxRecord[]>([]);
   const [adminStatusMsg, setAdminStatusMsg] = useState<string | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
 
@@ -620,7 +618,6 @@ export const OperationsModule: React.FC<Props> = ({
       });
       const data = (await res.json().catch(() => null)) as {
         users?: UserProfileRecord[];
-        notifications?: NotificationOutboxRecord[];
         error?: string;
       } | null;
       if (!res.ok) {
@@ -628,7 +625,6 @@ export const OperationsModule: React.FC<Props> = ({
         return;
       }
       setRemoteUsers(data?.users ?? []);
-      setNotifications(data?.notifications ?? []);
     } catch {
       setAdminStatusMsg('Admin user sync unavailable right now.');
     } finally {
@@ -667,34 +663,12 @@ export const OperationsModule: React.FC<Props> = ({
     }
   };
 
-  const handleRetryNotification = async (notificationId: string) => {
-    setAdminStatusMsg(null);
-    try {
-      const headers = await getFirebaseAuthHeaders();
-      const res = await fetch('/api/admin/notifications/retry', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ schoolId, notificationId }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
-      setAdminStatusMsg(
-        res.ok
-          ? 'Notification retried successfully.'
-          : data.error || `Retry result: ${data.status || 'failed'}`
-      );
-      await refreshAdminUsers();
-    } catch {
-      setAdminStatusMsg('Network error retrying notification.');
-    }
-  };
-
   const filteredAcademics = useMemo(
     () => academics.filter((a) => acKindFilter === 'all' || a.kind === acKindFilter),
     [academics, acKindFilter]
   );
 
   const usersPagination = useClientPagination(displayedUsers, 10, schoolId);
-  const notificationsPagination = useClientPagination(notifications, 10, schoolId);
 
   if (section === 'academics') {
     const activeMkClassTag = classTagOptions.includes(mkClassTag) ? mkClassTag : (classTagOptions[0] || mkClassTag);
@@ -1885,11 +1859,7 @@ export const OperationsModule: React.FC<Props> = ({
             return (
               <div key={n.id} className="p-4 text-xs flex items-start justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap gap-2 text-slate-500">
-                    <span>Template: <span className="font-mono">{n.templateName}</span> · {n.targetValue}</span>
-                    <span className="font-mono tabular-nums">{n.optInCount}/{n.recipientCount} opted-in</span>
-                  </div>
-                  <p className="mt-1 text-sm font-semibold text-[#0F2942]">{n.title}</p>
+                  <p className="text-sm font-semibold text-[#0F2942]">{n.title}</p>
                   <p className="mt-1 text-slate-600">{n.body}</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -2324,7 +2294,7 @@ export const OperationsModule: React.FC<Props> = ({
       <AdminPageHeader
         icon={Users}
         title="Users & Notifications"
-        subtitle="Manage sign-in access and roles, and check notification delivery. New sign-ins and access changes also appear in the bell notifications at the top."
+        subtitle="Manage sign-in access and roles. New sign-ins and access changes also appear in the bell notifications at the top."
       />
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5">
@@ -2460,79 +2430,6 @@ export const OperationsModule: React.FC<Props> = ({
         />
       </div>
 
-      {canViewAdminData && (
-        <div>
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <div className="flex items-center gap-2 border-b border-slate-200 px-5 py-3">
-              <MailCheck className="h-4 w-4 shrink-0 text-[#0F2942]" aria-hidden="true" />
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-[#0F2942]">
-                  Notification Outbox ({notifications.length})
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Delivery queue for email and push alerts. Failed email alerts can be retried here;
-                  everyone also keeps their in-app notification history in the bell.
-                </p>
-              </div>
-            </div>
-            <div className="divide-y divide-slate-100 text-xs max-h-72 overflow-y-auto">
-              {notifications.length === 0 ? (
-                <p className="p-4 text-slate-500">No notification deliveries queued yet. New sign-ins, access changes, fees, and notices will appear here when alerts are sent.</p>
-              ) : (
-                notificationsPagination.pageItems.map((n) => (
-                  <div key={n.id} className="flex items-start justify-between gap-2 p-3">
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900 break-words">{n.subject || n.eventType.replace(/[._]/g, ' ')}</p>
-                      <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 font-semibold capitalize ${
-                            n.status === 'sent'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : n.status === 'failed'
-                                ? 'bg-rose-50 text-rose-700'
-                                : n.status === 'pending'
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {n.status.replace(/_/g, ' ')}
-                        </span>
-                        <span className="font-mono">
-                          {n.channel.replace(/_/g, ' ')} · attempts: {n.attempts}
-                          {n.recipient ? ` · to ${n.recipient}` : ''}
-                        </span>
-                      </p>
-                      {n.lastError && <p className="text-[10px] text-amber-700 mt-0.5 break-words">{n.lastError}</p>}
-                    </div>
-                    {n.channel === 'email_resend' && n.status !== 'sent' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRetryNotification(n.id)}
-                        aria-label={`Retry notification: ${n.subject || n.eventType}`}
-                        className="inline-flex min-h-[36px] items-center rounded border border-slate-300 px-2.5 py-0.5 text-[10px] font-medium text-[#0F2942] hover:bg-slate-50 cursor-pointer shrink-0"
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-            <ClientPaginationBar
-              page={notificationsPagination.page}
-              pageSize={notificationsPagination.pageSize}
-              totalItems={notificationsPagination.totalItems}
-              totalPages={notificationsPagination.totalPages}
-              startIndex={notificationsPagination.startIndex}
-              endIndex={notificationsPagination.endIndex}
-              label="notifications"
-              onPageSizeChange={notificationsPagination.setPageSize}
-              onPrev={notificationsPagination.prevPage}
-              onNext={notificationsPagination.nextPage}
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 };

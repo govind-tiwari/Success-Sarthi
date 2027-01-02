@@ -574,8 +574,8 @@ export const BillingCounterModule: React.FC<Props> = ({
           </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
-            <div>
+          <div className="grid grid-cols-1 gap-3 pt-2 min-[420px]:grid-cols-2 xl:grid-cols-4">
+            <div className="min-w-0">
               <label htmlFor="billing-discount" className="block text-xs font-medium text-slate-700">Discount (₹)</label>
               <PremiumNumberInput
                 id="billing-discount"
@@ -585,7 +585,7 @@ export const BillingCounterModule: React.FC<Props> = ({
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs tabular-nums"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="billing-late-fee" className="block text-xs font-medium text-slate-700">Late Fee (₹)</label>
               <PremiumNumberInput
                 id="billing-late-fee"
@@ -595,28 +595,31 @@ export const BillingCounterModule: React.FC<Props> = ({
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 font-mono text-xs tabular-nums"
               />
             </div>
-            <div>
+            <div className="min-w-0 min-[420px]:col-span-2 xl:col-span-1">
               <label htmlFor="billing-payment-mode" className="block text-xs font-medium text-slate-700">Payment Mode</label>
               <select
                 id="billing-payment-mode"
                 value={paymentMode}
                 onChange={(e) => setPaymentMode(e.target.value as FeeBill['paymentMode'])}
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                className="mt-1 min-h-11 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
               >
-                <option value="razorpay">Razorpay (Manual Ref / Verify)</option>
-                <option value="cashfree">Cashfree (Manual Ref / Verify)</option>
+                <option value="razorpay">Razorpay</option>
+                <option value="cashfree">Cashfree</option>
                 <option value="upi">Counter UPI</option>
                 <option value="cash">Cash</option>
                 <option value="cheque">Cheque</option>
               </select>
+              {(paymentMode === 'razorpay' || paymentMode === 'cashfree') && (
+                <p className="mt-1 text-[11px] leading-4 text-slate-500">Manual reference or signature verification below.</p>
+              )}
             </div>
-            <div>
+            <div className="min-w-0">
               <label htmlFor="billing-status" className="block text-xs font-medium text-slate-700">Status</label>
               <select
                 id="billing-status"
                 value={billStatus}
                 onChange={(e) => setBillStatus(e.target.value as 'paid' | 'pending')}
-                className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                className="mt-1 min-h-11 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs"
               >
                 <option value="paid">Mark Paid</option>
                 <option value="pending">Pending Due</option>
