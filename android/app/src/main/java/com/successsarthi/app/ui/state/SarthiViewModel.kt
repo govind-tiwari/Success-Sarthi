@@ -3962,7 +3962,7 @@ class SarthiViewModel(
                 val token = maybeRefreshStaffToken(session).idToken
                 repo.updateStudentFee(token, studentId, StudentFeeUpdateRequest(
                     schoolId = _uiState.value.envConfig.schoolId,
-                    feeChange = FeeChangeRequestDto(scope, periods, effectiveFromPeriod, effectiveToPeriod, monthlyFeePaise, className, section, reason, "fee-change-$studentId-${System.currentTimeMillis()}"),
+                    feeChange = FeeChangeRequestDto(scope = scope, monthlyFeePaise = monthlyFeePaise, periods = periods, effectiveFromPeriod = effectiveFromPeriod, effectiveToPeriod = effectiveToPeriod, className = className, section = section, reason = reason, idempotencyKey = "fee-change-$studentId-${System.currentTimeMillis()}"),
                     reason = reason,
                 ))
                 _uiState.update { it.copy(statusMessage = "Fee corrected; ledger refreshed.", adminFeeError = null) }
