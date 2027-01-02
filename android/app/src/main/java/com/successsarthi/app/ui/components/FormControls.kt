@@ -236,6 +236,25 @@ private fun todayIsoDate(): String =
         .apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
         .format(Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).time)
 
+fun friendlyMonthLabel(value: String): String? {
+    val clean = value.trim()
+    if (!clean.matches(Regex("""^\d{4}-(0[1-9]|1[0-2])$"""))) return null
+    return friendlyDate("$clean-01")?.substringAfter(", ")?.substringAfter(" ")
+}
+
+private fun monthLastDayIso(month: String): String? {
+    val clean = month.trim()
+    if (!clean.matches(Regex("""^\d{4}-(0[1-9]|1[0-2])$"""))) return null
+    val calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    calendar.clear()
+    calendar.set(clean.take(4).toInt(), clean.drop(5).toInt() - 1, 1)
+    calendar.add(Calendar.MONTH, 1)
+    calendar.add(Calendar.DAY_OF_MONTH, -1)
+    return SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+        .format(calendar.time)
+}
+
 private fun friendlyDate(iso: String): String? {
     val millis = isoDateToUtcMillis(iso) ?: return null
     return SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault())
@@ -359,19 +378,17 @@ fun SarthiDateField(
     }
     val friendly = if (!invalid) friendlyDate(value) else null
     OutlinedTextField(
-        value = value,
-        onValueChange = { onValueChange(it.trim()) },
+        value = friendly ?: value,
+        onValueChange = {},
+        readOnly = true,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        placeholder = { Text(placeholder) },
+        placeholder = { Text(if (placeholder == "YYYY-MM-DD") "Select date" else placeholder) },
         supportingText = when {
             shownError != null -> {
                 { Text(shownError, color = SarthiColors.DangerText) }
             }
             supportingText != null -> {
                 { Text(supportingText) }
-            }
-            friendly != null -> {
-                { Text(friendly) }
             }
             else -> null
         },
@@ -401,7 +418,7 @@ fun SarthiDateField(
                 }
             }
         },
-        modifier = modifier.heightIn(min = 56.dp),
+        modifier = modifier.heightIn(min = 56.dp).clickable(enabled = enabled) { pickerOpen = true },
     )
     if (pickerOpen) {
         SarthiDatePickerDialog(
@@ -453,18 +470,16 @@ fun SarthiMonthField(
         outOfRange -> "Month is outside the allowed range"
         else -> null
     }
-    val friendly = if (validMonth) {
-        friendlyDate("$clean-01")?.substringAfter(", ")?.substringAfter(" ")
-    } else null
+    val friendly = if (validMonth) friendlyMonthLabel(clean) else null
     OutlinedTextField(
-        value = value,
-        onValueChange = { onValueChange(it.trim()) },
+        value = friendly ?: value,
+        onValueChange = {},
+        readOnly = true,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        placeholder = { Text("YYYY-MM") },
+        placeholder = { Text("Select month") },
         supportingText = when {
             shownError != null -> ({ Text(shownError, color = SarthiColors.DangerText) })
             supportingText != null -> ({ Text(supportingText) })
-            friendly != null -> ({ Text(friendly) })
             else -> null
         },
         isError = shownError != null,
@@ -493,13 +508,13 @@ fun SarthiMonthField(
                 }
             }
         },
-        modifier = modifier.heightIn(min = 56.dp),
+        modifier = modifier.heightIn(min = 56.dp).clickable(enabled = enabled) { pickerOpen = true },
     )
     if (pickerOpen) {
         SarthiDatePickerDialog(
             initialIso = if (validMonth) "$clean-01" else "",
             minIso = minMonth?.let { "$it-01" },
-            maxIso = maxMonth?.let { "$it-28" },
+            maxIso = maxMonth?.let { monthLastDayIso(it) },
             clearable = !required,
             onDismiss = { pickerOpen = false },
             onPick = {
@@ -951,24 +966,24 @@ fun SarthiTimeField(
     }
 }
 
-val SarthiPhoneCountries = listOf("+91", "+971", "+1", "+44")
+val SarthiPhoneCountries = listOf("+91")
+
+fun isUnsupportedSarthiPhone(value: String): Boolean {
+    var clean = value.trim().replace(Regex("[\\s().-]"), "")
+    if (clean.isEmpty()) return false
+    if (clean.startsWith("00")) clean = "+" + clean.drop(2)
+    return clean.startsWith("+") && !clean.startsWith("+91")
+}
 
 fun splitSarthiPhone(value: String): Pair<String, String> {
     var clean = value.trim().replace(Regex("[\\s().-]"), "")
     if (clean.startsWith("00")) clean = "+" + clean.drop(2)
-    val code = SarthiPhoneCountries.sortedByDescending { it.length }
-        .firstOrNull { clean.startsWith(it) }
-    if (code != null) {
-        val expected = if (code == "+971") 9 else 10
-        var national = clean.removePrefix(code).filter { it.isDigit() }
-        val codeDigits = code.drop(1)
-        if (national.length == expected + codeDigits.length && national.startsWith(codeDigits)) {
-            national = national.drop(codeDigits.length)
-        }
-        if (national.length == expected + 1 && national.startsWith("0")) {
-            national = national.drop(1)
-        }
-        return code to national.take(expected)
+    if (isUnsupportedSarthiPhone(value)) return "+91" to ""
+    if (clean.startsWith("+91")) {
+        var national = clean.removePrefix("+91").filter { it.isDigit() }
+        if (national.length == 12 && national.startsWith("91")) national = national.drop(2)
+        if (national.length == 11 && national.startsWith("0")) national = national.drop(1)
+        return "+91" to national.take(10)
     }
     var digits = clean.filter { it.isDigit() }
     if (digits.length == 12 && digits.startsWith("91")) digits = digits.drop(2)
@@ -977,18 +992,18 @@ fun splitSarthiPhone(value: String): Pair<String, String> {
 }
 
 fun formatSarthiPhone(code: String, national: String): String {
-    val digits = national.filter { it.isDigit() }
+    val digits = national.filter { it.isDigit() }.take(10)
     if (digits.isEmpty()) return ""
-    val grouped = if (code == "+91" && digits.length > 5) "${digits.take(5)} ${digits.drop(5)}" else digits
-    return "$code $grouped"
+    val grouped = if (digits.length > 5) "${digits.take(5)} ${digits.drop(5)}" else digits
+    return "+91 $grouped"
 }
 
 fun sarthiPhoneError(value: String, required: Boolean = false): String? {
     if (value.isBlank()) return if (required) "Phone number is required" else null
-    val (code, national) = splitSarthiPhone(value)
-    val expected = if (code == "+971") 9 else 10
-    if (national.length != expected) return "Enter a valid $code phone number"
-    if (code == "+91" && national.first() !in '6'..'9') return "Indian mobile numbers start with 6, 7, 8 or 9"
+    if (isUnsupportedSarthiPhone(value)) return "Only Indian +91 mobile numbers are supported"
+    val national = splitSarthiPhone(value).second
+    if (national.length != 10) return "Enter a valid 10-digit Indian mobile number"
+    if (national.first() !in '6'..'9') return "Indian mobile numbers start with 6, 7, 8 or 9"
     return null
 }
 
@@ -1004,63 +1019,33 @@ fun SarthiPhoneField(
     imeAction: ImeAction = ImeAction.Next,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
-    val (initialCode, national) = splitSarthiPhone(value)
-    var countryCode by remember(initialCode) { mutableStateOf(initialCode) }
-    var countryMenuOpen by remember { mutableStateOf(false) }
+    val national = splitSarthiPhone(value).second
+    val unsupported = isUnsupportedSarthiPhone(value)
     var touched by remember { mutableStateOf(false) }
-    val error = externalError ?: if (touched) sarthiPhoneError(value, required) else null
-    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-        OutlinedTextField(
-            value = countryCode,
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            label = { Text("Code") },
-            singleLine = true,
-            trailingIcon = {
-                Box {
-                    IconButton(
-                        onClick = { countryMenuOpen = true },
-                        enabled = enabled,
-                        modifier = Modifier.size(48.dp),
-                    ) { Icon(Icons.Outlined.ExpandMore, contentDescription = "Change country code") }
-                    DropdownMenu(
-                        expanded = countryMenuOpen,
-                        onDismissRequest = { countryMenuOpen = false },
-                    ) {
-                        SarthiPhoneCountries.forEach { code ->
-                            DropdownMenuItem(
-                                text = { Text(code) },
-                                onClick = {
-                                    countryCode = code
-                                    countryMenuOpen = false
-                                    onValueChange(formatSarthiPhone(code, national))
-                                },
-                            )
-                        }
-                    }
-                }
-            },
-            modifier = Modifier.size(width = 112.dp, height = 56.dp),
-        )
-        OutlinedTextField(
-            value = if (countryCode == "+91" && national.length > 5) "${national.take(5)} ${national.drop(5)}" else national,
-            onValueChange = {
-                touched = true
-                val parsed = splitSarthiPhone(it)
-                val code = if (it.trim().startsWith("+") || it.trim().startsWith("00")) parsed.first else countryCode
-                countryCode = code
-                onValueChange(formatSarthiPhone(code, parsed.second))
-            },
-            label = { Text(label) },
-            placeholder = { Text("98765 43210") },
-            singleLine = true,
-            enabled = enabled,
-            isError = error != null,
-            supportingText = error?.let { { Text(it, color = SarthiColors.DangerText) } },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = imeAction),
-            keyboardActions = keyboardActions,
-            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
-        )
-    }
+    val error = externalError ?: if (unsupported || touched) sarthiPhoneError(value, required) else null
+    OutlinedTextField(
+        value = when {
+            unsupported -> value
+            national.length > 5 -> "${national.take(5)} ${national.drop(5)}"
+            else -> national
+        },
+        onValueChange = {
+            touched = true
+            if (isUnsupportedSarthiPhone(it)) {
+                onValueChange(it.trim())
+            } else {
+                onValueChange(formatSarthiPhone("+91", splitSarthiPhone(it).second))
+            }
+        },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text("98765 43210") },
+        prefix = { Text("+91") },
+        singleLine = true,
+        enabled = enabled,
+        isError = error != null,
+        supportingText = error?.let { { Text(it, color = SarthiColors.DangerText) } },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = imeAction),
+        keyboardActions = keyboardActions,
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp),
+    )
 }

@@ -66,7 +66,7 @@ import type {
   StudentFinancialSummary,
   StudentRecord,
 } from '../../types/erp';
-import { parseOptionalNumber, PhoneInput, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { friendlyMonthLabel, parseOptionalNumber, PhoneInput, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 import { useVersionSyncRefresh } from '../../lib/sync/useVersionSync';
 import { FeeLedgerPanel, allocationsFromEditor, rupeesTextToPaise } from './FeeLedgerPanel';
 import type { FeeLedgerDto } from '../../lib/fees/dto';
@@ -628,7 +628,7 @@ const StudentBillingOverviewTab: React.FC<{
         kind: 'Submission',
         title: `Payment Submission (${sub.paymentMode.toUpperCase()})`,
         subtitle: [
-          sub.selectedPeriods.length ? `Months: ${sub.selectedPeriods.join(', ')}` : '',
+          sub.selectedPeriods.length ? `Months: ${sub.selectedPeriods.map(friendlyMonthLabel).join(', ')}` : '',
           sub.referenceUtr ? `Ref: ${sub.referenceUtr}` : '',
           sub.rejectionReason ? `Reason: ${sub.rejectionReason}` : '',
         ]
@@ -2326,7 +2326,7 @@ const PendingVerificationsTab: React.FC<{
                   <div>
                     <p className="text-[10px] uppercase text-slate-500">Billing Months</p>
                     <p className="font-mono font-medium text-slate-800">
-                      {sub.selectedPeriods.length > 0 ? sub.selectedPeriods.join(', ') : '—'}
+                      {sub.selectedPeriods.length > 0 ? sub.selectedPeriods.map(friendlyMonthLabel).join(', ') : '—'}
                     </p>
                   </div>
                   <div>
@@ -2465,7 +2465,7 @@ const PendingVerificationsTab: React.FC<{
               </p>
               <p>
                 <span className="text-slate-500">Billing Months:</span>{' '}
-                <span className="font-mono">{verifyTarget.selectedPeriods.join(', ') || '—'}</span>
+                <span>{verifyTarget.selectedPeriods.map(friendlyMonthLabel).join(', ') || '—'}</span>
               </p>
             </div>
             <div>
@@ -2485,10 +2485,13 @@ const PendingVerificationsTab: React.FC<{
             <div className="space-y-2">
               <p className="font-medium text-slate-700">Exact allocation per month (₹)</p>
               {verifyTarget.selectedPeriods.map((period) => (
-                <label key={period} className="flex items-center gap-2">
-                  <span className="w-24 font-mono">{period}</span>
-                  <input aria-label={`Verify allocation ${period}`} inputMode="decimal" className="w-32 rounded-md border border-slate-300 px-2 py-1.5"
-                    value={verifyAllocText[period] ?? ''} onChange={(e) => setVerifyAllocText({ ...verifyAllocText, [period]: e.target.value })} />
+                <label key={period} className="grid grid-cols-[minmax(0,1fr)_9rem] items-center gap-2">
+                  <span className="min-w-0 font-medium">{friendlyMonthLabel(period)}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span aria-hidden="true" className="shrink-0 text-slate-500">₹</span>
+                    <input aria-label={`Verify allocation ${friendlyMonthLabel(period)}`} inputMode="decimal" className="min-h-11 w-full min-w-0 rounded-md border border-slate-300 px-2.5 py-2 tabular-nums"
+                      value={verifyAllocText[period] ?? ''} onChange={(e) => setVerifyAllocText({ ...verifyAllocText, [period]: e.target.value })} />
+                  </span>
                 </label>
               ))}
               <label className="flex items-center gap-2"><input type="checkbox" checked={verifyAllowAdvance} onChange={(e) => setVerifyAllowAdvance(e.target.checked)} /> Advance-only / excess stays unallocated</label>

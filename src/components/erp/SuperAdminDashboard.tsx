@@ -31,6 +31,7 @@ import {
 } from '../../lib/auth/permissions';
 import { getRecentImageErrors, type ImageErrorEntry } from '../SafeImage';
 import { ModalDialog } from '../ui/ModalDialog';
+import { PhoneInput } from '../ui/FormControls';
 import type {
   ApprovalStatus,
   ImpersonationAuditRecord,
@@ -1156,13 +1157,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 <label htmlFor={`${idPrefix}-school-phone`} className="block font-medium text-slate-700">
                   Contact Phone
                 </label>
-                <input
+                <PhoneInput
                   id={`${idPrefix}-school-phone`}
-                  type="text"
+                  aria-label="School phone number"
                   value={newSchoolPhone}
                   onChange={(e) => setNewSchoolPhone(e.target.value)}
-                  placeholder="+91 98000 00000"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+                  placeholder="98765 43210"
+                  className="mt-1 w-full"
                 />
               </div>
               <div>

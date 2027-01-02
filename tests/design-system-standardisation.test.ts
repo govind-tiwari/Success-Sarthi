@@ -14,12 +14,12 @@ test('Billing Audit Logs visible UI removed, backend data untouched',()=>{
  assert.ok(!fee.includes('Billing Audit Logs'));
  assert.ok(fee.includes('BillingAuditLog'));
 });
-test('phone input country selector and Indian validation',()=>{
+test('phone input fixed +91 prefix and Indian validation',()=>{
  const f=read('src/components/ui/FormControls.tsx');
- assert.ok(f.includes('PHONE_COUNTRIES')); assert.ok(f.includes("code: '+91'"));
+ assert.ok(f.includes('PHONE_COUNTRIES')); assert.ok(f.includes("code: '+91'")); assert.ok(!f.includes('+971')); assert.ok(!f.includes('Country code'));
  assert.ok(f.includes('validatePhoneValue')); assert.ok(f.includes('inputMode="tel"'));
  const a=read('android/app/src/main/java/com/successsarthi/app/ui/components/FormControls.kt');
- assert.ok(a.includes('SarthiPhoneField')); assert.ok(a.includes('KeyboardType.Phone'));
+ assert.ok(a.includes('SarthiPhoneField')); assert.ok(a.includes('KeyboardType.Phone')); assert.ok(!a.includes('+971')); assert.ok(a.includes('prefix = { Text("+91") }'));
 });
 test('android radius values standardised',()=>{
  const files=walk('android/app/src/main/java').filter(p=>p.endsWith('.kt'));

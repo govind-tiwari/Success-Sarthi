@@ -108,10 +108,10 @@ test('admission and gallery duplicate hardening uses deterministic ids', () => {
   assert.match(vm, /cms_gallery_/);
 });
 
-test('android admin audit, outbox retry, role preview, CSV import and certificates', () => {
+test('android admin users, backend retry API, role preview, CSV import and certificates', () => {
   const modules = read('android/app/src/main/java/com/successsarthi/app/ui/screens/StaffErpModules.kt');
-  assert.match(modules, /Outbox/);
-  assert.match(modules, /Retry Notification|Retry/);
+  assert.doesNotMatch(modules, /Outbox \(|No Outbox Entries/);
+  assert.match(modules, /Users \(\$\{adminConsole\.users\.size\}\)/);
   assert.match(modules, /Suspend/);
   const repo = read('android/app/src/main/java/com/successsarthi/app/data/repository/UatApiRepository.kt');
   assert.match(repo, /\/api\/admin\/notifications\/retry/);

@@ -3031,10 +3031,9 @@ fun AdminUsersModule(
     onUpdateUserRole: (targetUserId: String, role: String, approvalStatus: String) -> Unit,
 ) {
     if (adminConsole == null) {
-        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles and notification deliveries.")
+        EmptyStateCard(Icons.Outlined.Shield, "Admin Console Unavailable", "Pull refresh to load user profiles.")
         return
     }
-    val vm = rememberSarthiViewModel()
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var pendingRoleChange by remember { mutableStateOf<Triple<String, String, String>?>(null) }
@@ -3043,7 +3042,7 @@ fun AdminUsersModule(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf(0 to "Users (${adminConsole.users.size})", 1 to "Notifications (${adminConsole.notifications.count { it.status == "failed" || it.status == "pending" }} to review)", 2 to "Outbox (${adminConsole.notifications.size})")) { (idx, label) ->
+            items(listOf(0 to "Users (${adminConsole.users.size})")) { (idx, label) ->
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
@@ -3140,170 +3139,6 @@ fun AdminUsersModule(
                                         ) { Text("Approve") }
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-            1 -> {
-                // Notifications: delivery health at a glance + items that need
-                // attention. Full history stays in the Outbox tab.
-                val all = adminConsole.notifications
-                val sentCount = all.count { it.status == "sent" }
-                val pendingCount = all.count { it.status == "pending" }
-                val failedCount = all.count { it.status == "failed" }
-                Surface(
-                    color = SarthiColors.SurfaceWhite,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, SarthiColors.Border),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            "Notification Delivery",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SarthiColors.Navy,
-                        )
-                        Text(
-                            "${all.size} total · $sentCount sent · $pendingCount pending · $failedCount failed",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SarthiColors.InkMuted,
-                        )
-                        val byChannel = all.groupingBy { it.channel.ifBlank { "unknown" } }.eachCount()
-                        if (byChannel.isNotEmpty()) {
-                            Text(
-                                byChannel.entries.sortedByDescending { it.value }
-                                    .joinToString(" · ") { (channel, count) -> "$channel: $count" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SarthiColors.InkSubtle,
-                            )
-                        }
-                        if (failedCount > 0) {
-                            InlineNoticeBanner(
-                                message = "$failedCount notification(s) failed to deliver. Retry them below or check the recipient details in Outbox.",
-                                isError = true,
-                            )
-                        } else if (all.isNotEmpty()) {
-                            InlineNoticeBanner(
-                                message = "No failed notifications. Pending items will be sent automatically.",
-                                isSuccess = true,
-                            )
-                        }
-                    }
-                }
-                val attention = all.filter { entry ->
-                    (entry.status == "failed" || entry.status == "pending") &&
-                        (query.isBlank() ||
-                            entry.channel.lowercase().contains(query) ||
-                            entry.status.lowercase().contains(query) ||
-                            entry.recipient.lowercase().contains(query) ||
-                            entry.subject.lowercase().contains(query) ||
-                            entry.eventType.lowercase().contains(query))
-                }
-                Text(
-                    "Needs Attention (${attention.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = SarthiColors.Navy,
-                )
-                if (attention.isEmpty()) {
-                    EmptyStateCard(
-                        Icons.Outlined.Campaign,
-                        if (all.isEmpty()) "No Notifications Yet" else "All Caught Up",
-                        if (all.isEmpty()) {
-                            "Fee reminders, marks notices and other deliveries will appear here."
-                        } else {
-                            "Nothing is failed or pending. See Outbox for the full delivery history."
-                        },
-                    )
-                }
-                attention.take(100).forEach { entry ->
-                    Surface(
-                        color = SarthiColors.SurfaceWhite,
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, SarthiColors.Border),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.subject.ifBlank { entry.eventType }, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                    Text(
-                                        "${entry.channel} · ${entry.recipient} · attempts ${entry.attempts}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SarthiColors.InkMuted,
-                                    )
-                                    entry.lastError?.takeIf { it.isNotBlank() }?.let { error ->
-                                        Text(error, style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
-                                    }
-                                    Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                                }
-                                StatusPill(
-                                    entry.status.uppercase(),
-                                    if (entry.status == "failed") SarthiColors.DangerBg else SarthiColors.GoldSoft,
-                                    if (entry.status == "failed") SarthiColors.DangerText else SarthiColors.GoldDark,
-                                )
-                            }
-                            if (isOwner) {
-                                val retryBusy = "notif_retry_${entry.id}" in busyKeys
-                                OutlinedButton(
-                                    onClick = { vm?.retryNotification(entry.id) },
-                                    enabled = !retryBusy,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(
-                                        if (retryBusy) "Retrying..." else "Retry Notification",
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            else -> {
-                val entries = adminConsole.notifications.filter { entry ->
-                    query.isBlank() ||
-                        entry.channel.lowercase().contains(query) ||
-                        entry.status.lowercase().contains(query) ||
-                        entry.recipient.lowercase().contains(query) ||
-                        entry.subject.lowercase().contains(query) ||
-                        entry.eventType.lowercase().contains(query)
-                }
-                if (entries.isEmpty()) {
-                    EmptyStateCard(Icons.Outlined.Campaign, "No Outbox Entries", "Notification deliveries and failures will appear here.")
-                }
-                entries.take(100).forEach { entry ->
-                    Surface(
-                        color = SarthiColors.SurfaceWhite,
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.dp, SarthiColors.Border),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.subject.ifBlank { entry.eventType }, style = MaterialTheme.typography.labelLarge, color = SarthiColors.Ink)
-                                    Text(
-                                        "${entry.channel} · ${entry.recipient} · attempts ${entry.attempts}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SarthiColors.InkMuted,
-                                    )
-                                    entry.lastError?.takeIf { it.isNotBlank() }?.let { error ->
-                                        Text(error, style = MaterialTheme.typography.bodySmall, color = SarthiColors.DangerText)
-                                    }
-                                    Text(entry.createdAt, style = MaterialTheme.typography.bodySmall, color = SarthiColors.InkSubtle)
-                                }
-                                StatusPill(
-                                    entry.status.uppercase(),
-                                    if (entry.status == "sent") SarthiColors.SuccessBg else SarthiColors.GoldSoft,
-                                    if (entry.status == "sent") SarthiColors.SuccessText else SarthiColors.GoldDark,
-                                )
-                            }
-                            if (isOwner && entry.status in setOf("failed", "pending")) {
-                                val retryBusy = "notif_retry_${entry.id}" in busyKeys
-                                OutlinedButton(
-                                    onClick = { vm?.retryNotification(entry.id) },
-                                    enabled = !retryBusy,
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(if (retryBusy) "Retrying..." else "Retry Notification") }
                             }
                         }
                     }

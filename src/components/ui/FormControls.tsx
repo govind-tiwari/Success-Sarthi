@@ -141,6 +141,7 @@ const pickerSelectClass =
   'min-h-11 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-[#0F2942] outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10';
 
 function CalendarChrome({ range = false }: { range?: boolean }) {
+  const uid = useId().replace(/:/g, '');
   const singleState = useContext(CalendarStateContext);
   const rangeState = useContext(RangeCalendarStateContext);
   const state = range ? rangeState : singleState;
@@ -164,11 +165,11 @@ function CalendarChrome({ range = false }: { range?: boolean }) {
           <ChevronLeft className="h-5 w-5" />
         </Button>
         <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_5.75rem] gap-1.5">
-          <label className="sr-only" htmlFor={range ? 'range-calendar-month' : 'calendar-month'}>
+          <label className="sr-only" htmlFor={`${uid}-month`}>
             Month
           </label>
           <select
-            id={range ? 'range-calendar-month' : 'calendar-month'}
+            id={`${uid}-month`}
             aria-label="Month"
             value={focusedDate.month}
             onChange={(event) => moveFocus(focusedDate.set({ month: Number(event.target.value) }))}
@@ -180,11 +181,11 @@ function CalendarChrome({ range = false }: { range?: boolean }) {
               </option>
             ))}
           </select>
-          <label className="sr-only" htmlFor={range ? 'range-calendar-year' : 'calendar-year'}>
+          <label className="sr-only" htmlFor={`${uid}-year`}>
             Year
           </label>
           <select
-            id={range ? 'range-calendar-year' : 'calendar-year'}
+            id={`${uid}-year`}
             aria-label="Year"
             value={focusedDate.year}
             onChange={(event) => moveFocus(focusedDate.set({ year: Number(event.target.value) }))}
@@ -219,6 +220,29 @@ function CalendarChrome({ range = false }: { range?: boolean }) {
   return range ? <RangeCalendar className="w-full">{content}</RangeCalendar> : <Calendar className="w-full">{content}</Calendar>;
 }
 
+const MONTH_SHORT_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+export function friendlyMonthLabel(value: string): string {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(value.trim());
+  return match ? `${MONTH_SHORT_NAMES[Number(match[2]) - 1]} ${match[1]}` : value;
+}
+function renderDateSegment(segment: { type: string; text: string; value?: number; isPlaceholder?: boolean }, monthMode = false) {
+  let text = segment.text;
+  if (!segment.isPlaceholder && segment.type === 'month' && segment.value) {
+    text = monthMode ? MONTH_SHORT_NAMES[segment.value - 1] : String(segment.value).padStart(2, '0');
+  } else if (!segment.isPlaceholder && segment.type === 'day' && segment.value) {
+    text = String(segment.value).padStart(2, '0');
+  } else if (segment.isPlaceholder && monthMode && segment.type === 'month') {
+    text = 'Mon';
+  } else if (segment.isPlaceholder && segment.type === 'day') {
+    text = 'DD';
+  } else if (segment.isPlaceholder && segment.type === 'month') {
+    text = 'MM';
+  } else if (segment.isPlaceholder && segment.type === 'year') {
+    text = 'YYYY';
+  }
+  return text;
+}
+
 export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'month' | 'datetime-local' }) {
   const {
     value,
@@ -245,12 +269,25 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
   const [touched, setTouched] = useState(false);
   const parsed = pendingDate ?? externalDate;
   const minDate = parseDateValue(min);
-  const maxDate = parseDateValue(max);
+  const parsedMaxDate = parseDateValue(max);
+  const maxDate = mode === 'month' && typeof max === 'string' && /^\d{4}-\d{2}$/.test(max.trim()) && parsedMaxDate
+    ? parsedMaxDate.add({ months: 1 }).subtract({ days: 1 })
+    : parsedMaxDate;
+  const monthYearSelectId = `${useId().replace(/:/g, '')}-picker-year`;
+  const [monthViewYear, setMonthViewYear] = useState((parsed ?? parseDate(todayIstIso())).year);
+  useEffect(() => {
+    if (isOpen && mode === 'month') setMonthViewYear((parsed ?? parseDate(todayIstIso())).year);
+    // parsed identity changes on each render for some callers; opening is the sync point.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, mode]);
   const existingTime = mode === 'datetime-local' && /T\d{2}:\d{2}/.test(stringValue) ? stringValue.slice(11, 16) : '';
   const timePart = pendingTime || existingTime;
   const label = ariaLabel || placeholder || (mode === 'month' ? 'Month' : 'Date');
   const localError =
     error ||
+    (stringValue && !externalDate
+      ? mode === 'month' ? 'Choose a valid month' : 'Choose a valid date'
+      : null) ||
     (touched && required && !stringValue
       ? mode === 'datetime-local' && parsed
         ? 'Choose a time as well'
@@ -276,6 +313,7 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
   return (
     <I18nProvider locale="en-IN">
       <DatePicker
+        id={id}
         aria-label={label}
         value={parsed}
         minValue={minDate ?? undefined}
@@ -290,7 +328,7 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
           setTouched(true);
           onBlur?.(event as unknown as React.FocusEvent<HTMLInputElement>);
         }}
-        onChange={(date) => commit(date)}
+        onChange={(date) => { commit(date); if (date && mode !== 'datetime-local') setIsOpen(false); }}
         className="block w-full min-w-0"
       >
         <Group
@@ -302,7 +340,9 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
                 segment={segment}
                 data-segment-type={segment.type}
                 className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
-              />
+              >
+                {renderDateSegment(segment, mode === 'month')}
+              </DateSegment>
             )}
           </DateInput>
           {mode === 'datetime-local' && timePart ? (
@@ -334,7 +374,54 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
         ) : null}
         <Popover placement="bottom start" offset={8} shouldFlip className={calendarClass}>
           <Dialog className="outline-none" aria-label={`${label} calendar`}>
-            <CalendarChrome />
+            {mode === 'month' ? (
+              <div>
+                <div className="mb-3 flex items-center gap-1.5">
+                  <button type="button" aria-label="Previous year" className={navButtonClass} onClick={() => setMonthViewYear((y) => y - 1)}>
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <label className="sr-only" htmlFor={monthYearSelectId}>Year</label>
+                  <select
+                    id={monthYearSelectId}
+                    aria-label="Year"
+                    value={monthViewYear}
+                    onChange={(event) => setMonthViewYear(Number(event.target.value))}
+                    className={`${pickerSelectClass} flex-1 text-center`}
+                  >
+                    {Array.from({ length: 121 }, (_, index) => Number(todayIstIso().slice(0, 4)) - 80 + index).map((year) => (
+                      <option key={year} value={year}>{year}</option>
+                    ))}
+                  </select>
+                  <button type="button" aria-label="Next year" className={navButtonClass} onClick={() => setMonthViewYear((y) => y + 1)}>
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2" role="group" aria-label="Choose month">
+                  {MONTH_SHORT_NAMES.map((name, index) => {
+                    const monthValue = `${monthViewYear}-${String(index + 1).padStart(2, '0')}`;
+                    const disabledMonth = Boolean(
+                      (typeof min === 'string' && /^\d{4}-\d{2}$/.test(min.trim()) && monthValue < min.trim()) ||
+                      (typeof max === 'string' && /^\d{4}-\d{2}$/.test(max.trim()) && monthValue > max.trim()),
+                    );
+                    const selected = stringValue.slice(0, 7) === monthValue;
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        disabled={disabledMonth}
+                        aria-pressed={selected}
+                        onClick={() => { commit(parseDate(`${monthValue}-01`)); setIsOpen(false); }}
+                        className={`min-h-11 rounded-lg px-3 text-sm font-semibold outline-none transition focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-not-allowed disabled:text-slate-300 ${selected ? 'bg-[#0F2942] text-white' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'}`}
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <CalendarChrome />
+            )}
             {mode === 'datetime-local' ? (
               <label className="mt-2 block text-xs font-semibold text-slate-600">
                 Time
@@ -362,7 +449,7 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
                   if (mode !== 'datetime-local' || timePart) setIsOpen(false);
                 }}
               >
-                Today
+                {mode === 'month' ? 'This month' : 'Today'}
               </button>
               {!required ? (
                 <button
@@ -379,7 +466,7 @@ export function PremiumDateInput(props: NativeInputProps & { mode?: 'date' | 'mo
             </div>
           </Dialog>
         </Popover>
-        <input {...rest} id={id} name={name} type="hidden" value={stringValue} readOnly />
+        <input {...rest} name={name} type="hidden" value={stringValue} readOnly />
       </DatePicker>
     </I18nProvider>
   );
@@ -434,7 +521,9 @@ export function PremiumDateRangeInput({
               <DateSegment
                 segment={segment}
                 className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
-              />
+              >
+                {renderDateSegment(segment)}
+              </DateSegment>
             )}
           </DateInput>
           <span aria-hidden="true" className="shrink-0 text-slate-400">
@@ -445,7 +534,9 @@ export function PremiumDateRangeInput({
               <DateSegment
                 segment={segment}
                 className="premium-date-segment rounded px-0.5 outline-none data-[placeholder]:text-slate-400 data-[focused]:bg-[#0F2942] data-[focused]:text-white"
-              />
+              >
+                {renderDateSegment(segment)}
+              </DateSegment>
             )}
           </DateInput>
           {(start || end) && !required ? (
@@ -856,74 +947,68 @@ export function PremiumSelect(props: React.SelectHTMLAttributes<HTMLSelectElemen
 
 export const PHONE_COUNTRIES = [
   { code: '+91', label: 'India (+91)', nationalLength: 10 },
-  { code: '+971', label: 'UAE (+971)', nationalLength: 9 },
-  { code: '+1', label: 'USA/Canada (+1)', nationalLength: 10 },
-  { code: '+44', label: 'UK (+44)', nationalLength: 10 },
 ] as const;
 
-export function splitPhoneValue(value: string): { countryCode: string; national: string } {
+export function isUnsupportedPhoneValue(value: string): boolean {
+  let clean = value.trim().replace(/[\s().-]/g, '');
+  if (!clean) return false;
+  if (clean.startsWith('00')) clean = `+${clean.slice(2)}`;
+  return clean.startsWith('+') && !clean.startsWith('+91');
+}
+
+export function splitPhoneValue(value: string): { countryCode: string; national: string; unsupported: boolean } {
   let clean = value.trim().replace(/[\s().-]/g, '');
   if (clean.startsWith('00')) clean = `+${clean.slice(2)}`;
-  const country = [...PHONE_COUNTRIES].sort((a, b) => b.code.length - a.code.length)
-    .find((item) => clean.startsWith(item.code));
-  if (country) {
-    let national = clean.slice(country.code.length).replace(/[^\d]/g, '');
-    const codeDigits = country.code.slice(1);
+  if (isUnsupportedPhoneValue(value)) {
+    return { countryCode: '+91', national: '', unsupported: true };
+  }
+  if (clean.startsWith('+91')) {
+    let national = clean.slice(3).replace(/[^\d]/g, '');
     // Repair duplicated prefixes such as +91 91XXXXXXXXXX or +91 0XXXXXXXXXX.
-    if (national.length === country.nationalLength + codeDigits.length && national.startsWith(codeDigits)) {
-      national = national.slice(codeDigits.length);
-    }
-    if (national.length === country.nationalLength + 1 && national.startsWith('0')) {
-      national = national.slice(1);
-    }
-    return { countryCode: country.code, national: national.slice(0, country.nationalLength) };
+    if (national.length === 12 && national.startsWith('91')) national = national.slice(2);
+    if (national.length === 11 && national.startsWith('0')) national = national.slice(1);
+    return { countryCode: '+91', national: national.slice(0, 10), unsupported: false };
   }
   let digits = clean.replace(/[^\d]/g, '');
   // Pasted Indian numbers may arrive as 91XXXXXXXXXX or 0XXXXXXXXXX.
   if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
   if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
-  return { countryCode: '+91', national: digits.slice(0, 10) };
+  return { countryCode: '+91', national: digits.slice(0, 10), unsupported: false };
 }
 
 export function formatPhoneValue(countryCode: string, national: string): string {
-  const digits = national.replace(/[^\d]/g, '');
+  void countryCode;
+  const digits = national.replace(/[^\d]/g, '').slice(0, 10);
   if (!digits) return '';
-  const grouped = countryCode === '+91' && digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;
-  return `${countryCode} ${grouped}`;
+  const grouped = digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;
+  return `+91 ${grouped}`;
 }
 
 export function validatePhoneValue(value: string, required = false): string | null {
   if (!value.trim()) return required ? 'Phone number is required' : null;
-  const { countryCode, national } = splitPhoneValue(value);
-  const country = PHONE_COUNTRIES.find((item) => item.code === countryCode);
-  if (!country || national.length !== country.nationalLength) {
-    return `Enter a valid ${country?.label ?? 'phone'} number`;
-  }
-  if (countryCode === '+91' && !/^[6-9]/.test(national)) return 'Indian mobile numbers start with 6, 7, 8 or 9';
+  if (isUnsupportedPhoneValue(value)) return 'Only Indian +91 mobile numbers are supported';
+  const { national } = splitPhoneValue(value);
+  if (national.length !== 10) return 'Enter a valid 10-digit Indian mobile number';
+  if (!/^[6-9]/.test(national)) return 'Indian mobile numbers start with 6, 7, 8 or 9';
   return null;
 }
 
 export function PhoneInput(props: NativeInputProps & { showError?: boolean }) {
-  const { value, onChange, className = '', required, disabled, error, id, name, placeholder, 'aria-label': ariaLabel, showError = true, ...rest } = props;
+  const { value, onChange, className = '', required, disabled, error, id, name, placeholder, 'aria-label': ariaLabel, showError = true, onBlur, ...rest } = props;
   const raw = value == null ? '' : String(value);
   const parsed = splitPhoneValue(raw);
-  const [countryCode, setCountryCode] = useState(parsed.countryCode);
-  useEffect(() => { setCountryCode(parsed.countryCode); }, [parsed.countryCode]);
   const [touched, setTouched] = useState(false);
-  const localError = error || (touched ? validatePhoneValue(raw, Boolean(required)) : null);
-  const emitPhone = (code: string, national: string) => emit(onChange, formatPhoneValue(code, national));
+  const localError = error || (parsed.unsupported ? validatePhoneValue(raw, Boolean(required)) : touched ? validatePhoneValue(raw, Boolean(required)) : null);
+  const cleanPlaceholder = !placeholder || placeholder.includes('+91') || placeholder.length > 16 ? '98765 43210' : placeholder;
+  const displayValue = parsed.unsupported
+    ? raw
+    : parsed.national.length > 5
+      ? `${parsed.national.slice(0, 5)} ${parsed.national.slice(5)}`
+      : parsed.national;
   return (
-    <span className="block min-w-0">
-      <span className="flex min-w-0 gap-2">
-        <select
-          aria-label="Country code"
-          value={countryCode}
-          disabled={disabled}
-          onChange={(event) => { setCountryCode(event.target.value); emitPhone(event.target.value, parsed.national); }}
-          className="min-h-11 w-[7.5rem] shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10 disabled:cursor-not-allowed disabled:bg-slate-50"
-        >
-          {PHONE_COUNTRIES.map((country) => <option key={country.code} value={country.code}>{country.label}</option>)}
-        </select>
+    <span className="block min-w-0 flex-1">
+      <span className={`${fieldClass} ${className} flex min-w-0 items-center gap-2 focus-within:border-[#0F2942] focus-within:ring-4 focus-within:ring-[#0F2942]/10 ${localError ? 'border-rose-500 ring-rose-100' : ''}`}>
+        <span aria-hidden="true" className="shrink-0 border-r border-slate-200 pr-2 font-semibold tabular-nums text-slate-700">+91</span>
         <input
           {...rest}
           id={id}
@@ -931,15 +1016,25 @@ export function PhoneInput(props: NativeInputProps & { showError?: boolean }) {
           type="tel"
           inputMode="tel"
           autoComplete="tel-national"
-          aria-label={ariaLabel || 'Phone number'}
+          aria-label={ariaLabel || 'Indian mobile number'}
           aria-invalid={Boolean(localError)}
           required={required}
           disabled={disabled}
-          value={countryCode === '+91' && parsed.national.length > 5 ? `${parsed.national.slice(0, 5)} ${parsed.national.slice(5)}` : parsed.national}
-          placeholder={placeholder || '98765 43210'}
-          onBlur={() => setTouched(true)}
-          onChange={(event) => { const next = splitPhoneValue(event.target.value); const code = event.target.value.trim().startsWith('+') || event.target.value.trim().startsWith('00') ? next.countryCode : countryCode; setCountryCode(code); emitPhone(code, next.national); }}
-          className={`${fieldClass} min-w-0 flex-1 tabular-nums ${className}`}
+          value={displayValue}
+          placeholder={cleanPlaceholder}
+          onBlur={(event) => { setTouched(true); onBlur?.(event); }}
+          onChange={(event) => {
+            const nextRaw = event.target.value;
+            if (isUnsupportedPhoneValue(nextRaw)) {
+              // Preserve what was entered so validation can explain it; never
+              // silently convert a non-Indian number into a fake +91 number.
+              emit(onChange, nextRaw.trim());
+              return;
+            }
+            const next = splitPhoneValue(nextRaw);
+            emit(onChange, formatPhoneValue('+91', next.national));
+          }}
+          className="min-w-0 flex-1 bg-transparent tabular-nums outline-none placeholder:text-slate-400 disabled:cursor-not-allowed disabled:text-slate-500"
         />
       </span>
       {showError && localError ? <span role="alert" className="mt-1.5 block text-xs font-medium text-rose-700">{localError}</span> : null}

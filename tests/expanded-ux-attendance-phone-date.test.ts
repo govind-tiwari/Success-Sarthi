@@ -6,7 +6,7 @@ import {
   buildAttendanceClassOptions,
   studentsForAttendanceClass,
 } from '../src/lib/attendance/classGroups';
-import { formatPhoneValue, splitPhoneValue, todayIstIso } from '../src/components/ui/FormControls';
+import { formatPhoneValue, friendlyMonthLabel, splitPhoneValue, todayIstIso, validatePhoneValue } from '../src/components/ui/FormControls';
 
 const root = process.cwd();
 const read = (path: string) => readFileSync(join(root, path), 'utf8');
@@ -50,21 +50,25 @@ test('new attendance is Tap In only and Attendance Done only follows success', (
   assert.doesNotMatch(processor, /Tapped Out/);
 });
 
-test('phone split defaults India and repairs duplicate prefixes without truncating international values', () => {
-  assert.deepEqual(splitPhoneValue('98765 43210'), { countryCode: '+91', national: '9876543210' });
-  assert.deepEqual(splitPhoneValue('+91 98765 43210'), { countryCode: '+91', national: '9876543210' });
-  assert.deepEqual(splitPhoneValue('+91 91 98765 43210'), { countryCode: '+91', national: '9876543210' });
-  assert.deepEqual(splitPhoneValue('919876543210'), { countryCode: '+91', national: '9876543210' });
-  assert.deepEqual(splitPhoneValue('09876543210'), { countryCode: '+91', national: '9876543210' });
-  assert.deepEqual(splitPhoneValue('+971 50 123 4567'), { countryCode: '+971', national: '501234567' });
+test('phone split is India only and repairs duplicate +91 prefixes', () => {
+  assert.deepEqual(splitPhoneValue('98765 43210'), { countryCode: '+91', national: '9876543210', unsupported: false });
+  assert.deepEqual(splitPhoneValue('+91 98765 43210'), { countryCode: '+91', national: '9876543210', unsupported: false });
+  assert.deepEqual(splitPhoneValue('+91 91 98765 43210'), { countryCode: '+91', national: '9876543210', unsupported: false });
+  assert.deepEqual(splitPhoneValue('919876543210'), { countryCode: '+91', national: '9876543210', unsupported: false });
+  assert.deepEqual(splitPhoneValue('09876543210'), { countryCode: '+91', national: '9876543210', unsupported: false });
+  assert.deepEqual(splitPhoneValue('+971 50 123 4567'), { countryCode: '+91', national: '', unsupported: true });
+  assert.equal(validatePhoneValue('+971 50 123 4567'), 'Only Indian +91 mobile numbers are supported');
+  assert.equal(friendlyMonthLabel('2027-01'), 'Jan 2027');
   assert.equal(formatPhoneValue('+91', '9876543210'), '+91 98765 43210');
 });
 
-test('every phone field uses shared India-default controls on web and Android', () => {
+test('every phone field uses shared India-only controls on web and Android', () => {
   for (const path of [
     'src/components/erp/CloudStorageSettings.tsx',
     'src/components/erp/FeeManagementSubTabs.tsx',
     'src/components/erp/PeopleClassesModule.tsx',
+    'src/components/erp/SuperAdminDashboard.tsx',
+    'src/components/PublicWebsite.tsx',
   ]) {
     assert.doesNotMatch(read(path), /type="tel"/, path);
     assert.match(read(path), /PhoneInput/, path);

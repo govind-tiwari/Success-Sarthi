@@ -3,7 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { formatPaiseInr } from '@/lib/fees/engine';
 import type { FeeAllocationInput, MonthlyFeeLedger } from '@/types/erp';
 import type { FeeLedgerDto } from '@/lib/fees/dto';
-import { PremiumDateInput } from '@/components/ui/FormControls';
+import { PremiumDateInput, friendlyMonthLabel } from '@/components/ui/FormControls';
 
 export function rupeesTextToPaise(text: string): number | null {
   const clean = text.trim().replace(/,/g, '').replace('₹', '');
@@ -25,16 +25,19 @@ export const AllocationEditor: React.FC<{
   return (
     <div className="space-y-2">
       {rows.map((row) => (
-        <label key={row.period} className="flex items-center gap-3 text-xs">
-          <span className="w-36">{row.period} · due {row.dueDate}<br />
-            <span className="text-slate-500">{row.feePaise === null ? 'fee unknown' : `${formatPaiseInr(row.feePaise)} (${row.feeSource})`} · paid {formatPaiseInr(row.allocatedPaise)} · outstanding {row.outstandingPaise === null ? 'unknown' : formatPaiseInr(row.outstandingPaise)}</span>
+        <label key={row.period} className="grid grid-cols-1 items-center gap-2 rounded-lg border border-slate-100 bg-slate-50/60 p-3 text-xs min-[520px]:grid-cols-[minmax(0,1fr)_9rem]">
+          <span className="min-w-0">
+            <span className="block font-semibold text-slate-800">{friendlyMonthLabel(row.period)} <span className="font-normal text-slate-500">· due {row.dueDate}</span></span>
+            <span className="mt-0.5 block leading-5 text-slate-500">{row.feePaise === null ? 'Fee unknown' : `Fee ${formatPaiseInr(row.feePaise)} (${row.feeSource})`} · Paid {formatPaiseInr(row.allocatedPaise)} · Outstanding {row.outstandingPaise === null ? 'unknown' : formatPaiseInr(row.outstandingPaise)}</span>
           </span>
-          <input aria-label={`Allocation for ${row.period} in rupees`} inputMode="decimal" placeholder="0"
-            disabled={row.outstandingPaise === null}
-            className="w-32 rounded-md border border-slate-300 px-2 py-1.5"
-            value={value[row.period] ?? ''}
-            onChange={(e) => onChange({ ...value, [row.period]: e.target.value })} />
-          <span>₹ for this month</span>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true" className="shrink-0 font-semibold text-slate-500">₹</span>
+            <input aria-label={`Allocation for ${friendlyMonthLabel(row.period)} in rupees`} inputMode="decimal" placeholder="0"
+              disabled={row.outstandingPaise === null}
+              className="min-h-11 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2.5 py-2 tabular-nums outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10 disabled:bg-slate-100"
+              value={value[row.period] ?? ''}
+              onChange={(e) => onChange({ ...value, [row.period]: e.target.value })} />
+          </span>
         </label>
       ))}
     </div>
@@ -135,14 +138,14 @@ export const FeeLedgerPanel: React.FC<{
         <div className="space-y-2 rounded-md border border-slate-200 p-3">
           <h3 className="text-sm font-semibold">Correct fee</h3>
           <div className="flex flex-wrap gap-2 text-xs">
-            <select aria-label="Correction scope" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} className="rounded-md border px-2 py-1.5">
+            <select aria-label="Correction scope" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} className="min-h-11 min-w-0 flex-1 rounded-md border px-2.5 py-2 sm:flex-none">
               <option value="month">One month</option><option value="special">Student special from month</option><option value="class">Class from month</option>
             </select>
-            <PremiumDateInput aria-label="Month" mode="month" value={period} onChange={(e) => setPeriod(e.target.value)} required className="w-44" />
-            {scope !== 'month' && <PremiumDateInput aria-label="Effective to month optional" mode="month" value={effectiveTo} onChange={(e) => setEffectiveTo(e.target.value)} className="w-44" />}
-            <input aria-label="Revised monthly fee rupees" value={feeText} onChange={(e) => setFeeText(e.target.value)} placeholder="Revised fee ₹" inputMode="decimal" className="w-36 rounded-md border px-2 py-1.5" />
+            <PremiumDateInput aria-label="Month" mode="month" value={period} onChange={(e) => setPeriod(e.target.value)} required className="min-w-[10rem] flex-1 sm:flex-none" />
+            {scope !== 'month' && <PremiumDateInput aria-label="Effective to month optional" mode="month" value={effectiveTo} onChange={(e) => setEffectiveTo(e.target.value)} className="min-w-[10rem] flex-1 sm:flex-none" />}
+            <input aria-label="Revised monthly fee rupees" value={feeText} onChange={(e) => setFeeText(e.target.value)} placeholder="Revised fee ₹" inputMode="decimal" className="min-h-11 min-w-[9rem] flex-1 rounded-md border px-2.5 py-2 tabular-nums sm:flex-none" />
           </div>
-          <p className="text-xs text-slate-600">Original fee: {selectedRow?.feePaise == null ? 'unknown' : formatPaiseInr(selectedRow.feePaise)} · Revised: {revisedPaise === null ? '—' : formatPaiseInr(revisedPaise)} · Updated due for {period || 'month'}: {updatedDue === null ? '—' : formatPaiseInr(updatedDue)}</p>
+          <p className="text-xs text-slate-600">Original fee: {selectedRow?.feePaise == null ? 'unknown' : formatPaiseInr(selectedRow.feePaise)} · Revised: {revisedPaise === null ? '—' : formatPaiseInr(revisedPaise)} · Updated due for {period ? friendlyMonthLabel(period) : 'month'}: {updatedDue === null ? '—' : formatPaiseInr(updatedDue)}</p>
           <input aria-label="Correction reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required, audited and other admins notified)" className="w-full rounded-md border px-2 py-1.5 text-xs" />
           {error && <p className="text-xs text-red-700">{error}</p>}
           <button type="button" disabled={busy} onClick={() => void submitCorrection()} className="rounded-md bg-slate-900 px-3 py-1.5 text-xs text-white disabled:opacity-50">Apply correction</button>
