@@ -643,6 +643,10 @@
     flex-shrink: 0;
     white-space: nowrap;
   }
+  .premium-month-group [data-segment-type="day"],
+  .premium-month-group [data-segment-type="literal"] {
+    display: none;
+  }
   .premium-date-icon-button {
     width: 2.75rem;
     height: 2.75rem;
@@ -658,7 +662,8 @@
   }
 }
 
-@layer base {
+@layer utilities {
+  .portal-shell [class*="text-[9px]"],
   .portal-shell [class*="text-[10px]"] { font-size: 0.6875rem; }
   .portal-shell [class*="text-[11px]"] { font-size: 0.75rem; }
   .portal-shell :where(button, [role="button"], a[href]) { min-height: 2.75rem; }
@@ -669,8 +674,10 @@
 /* Design-system normalisation for authenticated surfaces. Legacy screens use
    many one-off Tailwind radius/height classes; component purpose, not the
    call-site class, decides shape here. Pill radius is reserved for chips,
-   badges, avatars and circular icon actions marked data-ds-shape="pill". */
-@layer base {
+   badges, avatars and circular icon actions marked data-ds-shape="pill".
+   This must live in utilities: Tailwind utilities otherwise override the
+   normalisation regardless of selector specificity. */
+@layer utilities {
   .portal-shell :where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]), select, textarea) {
     min-height: var(--ds-control-height);
     border-radius: var(--ds-radius-control);
@@ -696,6 +703,11 @@
   }
   .portal-shell select {
     padding-right: 2.5rem;
+  }
+  .portal-shell :where(section, article, aside, form, table)[class*="rounded-xl"],
+  .portal-shell :where(section, article, aside, form, table)[class*="rounded-2xl"],
+  .portal-shell :where(section, article, aside, form, table)[class*="rounded-3xl"] {
+    border-radius: var(--ds-radius-card);
   }
 }
 @layer utilities {

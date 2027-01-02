@@ -27,6 +27,7 @@ import com.successsarthi.app.data.model.MonthlyFeeLedgerDto
 import com.successsarthi.app.data.model.formatPaiseInr
 import com.successsarthi.app.data.model.formatPeriodLabel
 import com.successsarthi.app.data.model.rupeesTextToPaise
+import com.successsarthi.app.ui.components.SarthiMonthField
 import com.successsarthi.app.ui.theme.SarthiColors
 
 fun allocationsFromText(values: Map<String, String>): List<FeeAllocationInputDto>? {
@@ -140,8 +141,8 @@ fun FeeLedgerPanel(
                         OutlinedButton(onClick = { scope = key }) { Text(if (scope == key) "● $label" else label) }
                     }
                 }
-                OutlinedTextField(period, { period = it }, label = { Text("Month YYYY-MM") }, modifier = Modifier.fillMaxWidth())
-                if (scope != "month") OutlinedTextField(effectiveTo, { effectiveTo = it }, label = { Text("To YYYY-MM (optional)") }, modifier = Modifier.fillMaxWidth())
+                SarthiMonthField(value = period, onValueChange = { period = it }, label = "Month", required = true, modifier = Modifier.fillMaxWidth())
+                if (scope != "month") SarthiMonthField(value = effectiveTo, onValueChange = { effectiveTo = it }, label = "To (optional)", modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(feeText, { feeText = it }, label = { Text("Revised monthly fee ₹") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
                 Text(
                     "Original ${row?.feePaise?.let { formatPaiseInr(it) } ?: "unknown"} · Revised ${revised?.let { formatPaiseInr(it) } ?: "—"} · Updated due ${updatedDue?.let { formatPaiseInr(it) } ?: "—"}",

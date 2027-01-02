@@ -240,11 +240,7 @@ class AttendanceProcessor(
             resp.status.equals("SERVER_ERROR", ignoreCase = true) -> "Server Error"
             outcome == AttendanceOutcome.ALREADY_MARKED -> "Already Tapped In"
             outcome == AttendanceOutcome.MARKED -> {
-                when (resp.attendance?.status?.uppercase()) {
-                    "TAP_OUT" -> "Tapped Out"
-                    "LATE" -> "Present (Late)"
-                    else -> "Present"
-                }
+                "Attendance Done"
             }
             else -> outcome.label
         }

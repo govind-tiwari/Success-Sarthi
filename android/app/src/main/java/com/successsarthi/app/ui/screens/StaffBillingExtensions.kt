@@ -77,7 +77,9 @@ import com.successsarthi.app.ui.components.InlineNoticeBanner
 import com.successsarthi.app.ui.components.KpiCard
 import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDropdown
+import com.successsarthi.app.ui.components.SarthiMonthField
 import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.SarthiPhoneField
 import com.successsarthi.app.ui.components.isValidIsoDateOrBlank
 import com.successsarthi.app.ui.components.parseOptionalInt
 import com.successsarthi.app.ui.components.SmartSchoolImage
@@ -495,16 +497,14 @@ private fun CustomFeeReminderDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedTextField(
+                        SarthiPhoneField(
                             value = extraPhoneInput,
                             onValueChange = {
                                 extraPhoneInput = it
                                 extraPhoneError = null
                             },
-                            label = { Text("Add extra phone") },
-                            singleLine = true,
-                            isError = extraPhoneError != null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            label = "Add extra phone",
+                            externalError = extraPhoneError,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(
@@ -1338,11 +1338,11 @@ fun AdminQrAndMonthlyRunTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text("Monthly Billing Run", style = MaterialTheme.typography.titleSmall, color = SarthiColors.Navy)
-                    OutlinedTextField(
+                    SarthiMonthField(
                         value = billingPeriod,
-                        onValueChange = { billingPeriod = it.trim() },
-                        label = { Text("Billing Period (YYYY-MM)") },
-                        singleLine = true,
+                        onValueChange = { billingPeriod = it },
+                        label = "Billing Period",
+                        required = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

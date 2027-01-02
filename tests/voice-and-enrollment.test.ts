@@ -74,7 +74,7 @@ test('buildAttendanceSpeech handles marked, already marked, absent, and denied s
       personName: 'Rohan Mehta',
       timestampMs: evening,
     }),
-    { kind: 'tap_out', text: 'Good evening, Rohan Mehta. Checked out.' }
+    { kind: 'present', text: 'Good evening, Rohan Mehta. Present.' }
   );
 
   assert.deepEqual(

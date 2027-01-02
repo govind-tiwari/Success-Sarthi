@@ -27,6 +27,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -230,7 +232,9 @@ private fun utcMillisToIsoDate(millis: Long): String =
         .format(millis)
 
 private fun todayIsoDate(): String =
-    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Calendar.getInstance().time)
+    SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        .apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
+        .format(Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).time)
 
 private fun friendlyDate(iso: String): String? {
     val millis = isoDateToUtcMillis(iso) ?: return null
@@ -408,6 +412,98 @@ fun SarthiDateField(
             onDismiss = { pickerOpen = false },
             onPick = {
                 onValueChange(it)
+                pickerOpen = false
+            },
+            onClear = {
+                onValueChange("")
+                pickerOpen = false
+            },
+        )
+    }
+}
+
+/**
+ * Month field storing ISO `yyyy-MM`, with the same Material 3 calendar used
+ * by website month fields. Picking any day stores that calendar month only.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SarthiMonthField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    required: Boolean = false,
+    enabled: Boolean = true,
+    minMonth: String? = null,
+    maxMonth: String? = null,
+    supportingText: String? = null,
+    errorText: String? = null,
+    imeAction: ImeAction = ImeAction.Next,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    var pickerOpen by remember { mutableStateOf(false) }
+    val clean = value.trim()
+    val validMonth = clean.matches(Regex("""^\d{4}-(0[1-9]|1[0-2])$"""))
+    val invalid = clean.isNotBlank() && !validMonth
+    val outOfRange = validMonth &&
+        ((minMonth != null && clean < minMonth) || (maxMonth != null && clean > maxMonth))
+    val shownError = errorText ?: when {
+        invalid -> "Use a real month in YYYY-MM format"
+        outOfRange -> "Month is outside the allowed range"
+        else -> null
+    }
+    val friendly = if (validMonth) {
+        friendlyDate("$clean-01")?.substringAfter(", ")?.substringAfter(" ")
+    } else null
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onValueChange(it.trim()) },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        placeholder = { Text("YYYY-MM") },
+        supportingText = when {
+            shownError != null -> ({ Text(shownError, color = SarthiColors.DangerText) })
+            supportingText != null -> ({ Text(supportingText) })
+            friendly != null -> ({ Text(friendly) })
+            else -> null
+        },
+        isError = shownError != null,
+        singleLine = true,
+        enabled = enabled,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFont),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = imeAction),
+        keyboardActions = keyboardActions,
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!required && value.isNotBlank()) {
+                    IconButton(
+                        onClick = { onValueChange("") },
+                        enabled = enabled,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Clear month", tint = SarthiColors.InkSubtle)
+                    }
+                }
+                IconButton(
+                    onClick = { pickerOpen = true },
+                    enabled = enabled,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(Icons.Outlined.CalendarMonth, contentDescription = "Pick month", tint = SarthiColors.Navy)
+                }
+            }
+        },
+        modifier = modifier.heightIn(min = 56.dp),
+    )
+    if (pickerOpen) {
+        SarthiDatePickerDialog(
+            initialIso = if (validMonth) "$clean-01" else "",
+            minIso = minMonth?.let { "$it-01" },
+            maxIso = maxMonth?.let { "$it-28" },
+            clearable = !required,
+            onDismiss = { pickerOpen = false },
+            onPick = {
+                onValueChange(it.take(7))
                 pickerOpen = false
             },
             onClear = {
@@ -858,10 +954,26 @@ fun SarthiTimeField(
 val SarthiPhoneCountries = listOf("+91", "+971", "+1", "+44")
 
 fun splitSarthiPhone(value: String): Pair<String, String> {
-    val clean = value.trim()
-    val code = SarthiPhoneCountries.sortedByDescending { it.length }.firstOrNull { clean.startsWith(it) } ?: "+91"
-    val national = clean.removePrefix(code).filter { it.isDigit() }
-    return code to national
+    var clean = value.trim().replace(Regex("[\\s().-]"), "")
+    if (clean.startsWith("00")) clean = "+" + clean.drop(2)
+    val code = SarthiPhoneCountries.sortedByDescending { it.length }
+        .firstOrNull { clean.startsWith(it) }
+    if (code != null) {
+        val expected = if (code == "+971") 9 else 10
+        var national = clean.removePrefix(code).filter { it.isDigit() }
+        val codeDigits = code.drop(1)
+        if (national.length == expected + codeDigits.length && national.startsWith(codeDigits)) {
+            national = national.drop(codeDigits.length)
+        }
+        if (national.length == expected + 1 && national.startsWith("0")) {
+            national = national.drop(1)
+        }
+        return code to national.take(expected)
+    }
+    var digits = clean.filter { it.isDigit() }
+    if (digits.length == 12 && digits.startsWith("91")) digits = digits.drop(2)
+    if (digits.length == 11 && digits.startsWith("0")) digits = digits.drop(1)
+    return "+91" to digits.take(10)
 }
 
 fun formatSarthiPhone(code: String, national: String): String {
@@ -893,7 +1005,8 @@ fun SarthiPhoneField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val (initialCode, national) = splitSarthiPhone(value)
-    var countryCode by remember { mutableStateOf(initialCode) }
+    var countryCode by remember(initialCode) { mutableStateOf(initialCode) }
+    var countryMenuOpen by remember { mutableStateOf(false) }
     var touched by remember { mutableStateOf(false) }
     val error = externalError ?: if (touched) sarthiPhoneError(value, required) else null
     Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
@@ -905,21 +1018,40 @@ fun SarthiPhoneField(
             label = { Text("Code") },
             singleLine = true,
             trailingIcon = {
-                IconButton(
-                    onClick = {
-                        val next = SarthiPhoneCountries[(SarthiPhoneCountries.indexOf(countryCode) + 1) % SarthiPhoneCountries.size]
-                        countryCode = next
-                        onValueChange(formatSarthiPhone(next, national))
-                    },
-                    enabled = enabled,
-                    modifier = Modifier.size(48.dp),
-                ) { Icon(Icons.Outlined.ExpandMore, contentDescription = "Change country code") }
+                Box {
+                    IconButton(
+                        onClick = { countryMenuOpen = true },
+                        enabled = enabled,
+                        modifier = Modifier.size(48.dp),
+                    ) { Icon(Icons.Outlined.ExpandMore, contentDescription = "Change country code") }
+                    DropdownMenu(
+                        expanded = countryMenuOpen,
+                        onDismissRequest = { countryMenuOpen = false },
+                    ) {
+                        SarthiPhoneCountries.forEach { code ->
+                            DropdownMenuItem(
+                                text = { Text(code) },
+                                onClick = {
+                                    countryCode = code
+                                    countryMenuOpen = false
+                                    onValueChange(formatSarthiPhone(code, national))
+                                },
+                            )
+                        }
+                    }
+                }
             },
             modifier = Modifier.size(width = 112.dp, height = 56.dp),
         )
         OutlinedTextField(
-            value = national,
-            onValueChange = { touched = true; onValueChange(formatSarthiPhone(countryCode, it.filter { ch -> ch.isDigit() }.take(15))) },
+            value = if (countryCode == "+91" && national.length > 5) "${national.take(5)} ${national.drop(5)}" else national,
+            onValueChange = {
+                touched = true
+                val parsed = splitSarthiPhone(it)
+                val code = if (it.trim().startsWith("+") || it.trim().startsWith("00")) parsed.first else countryCode
+                countryCode = code
+                onValueChange(formatSarthiPhone(code, parsed.second))
+            },
             label = { Text(label) },
             placeholder = { Text("98765 43210") },
             singleLine = true,

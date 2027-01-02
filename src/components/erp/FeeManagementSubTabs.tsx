@@ -66,7 +66,7 @@ import type {
   StudentFinancialSummary,
   StudentRecord,
 } from '../../types/erp';
-import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { parseOptionalNumber, PhoneInput, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 import { useVersionSyncRefresh } from '../../lib/sync/useVersionSync';
 import { FeeLedgerPanel, allocationsFromEditor, rupeesTextToPaise } from './FeeLedgerPanel';
 import type { FeeLedgerDto } from '../../lib/fees/dto';
@@ -1866,8 +1866,7 @@ const StudentBillingOverviewTab: React.FC<{
                 <p className="text-[11px] text-slate-500">No phone numbers on file. Add one below.</p>
               )}
               <div className="flex gap-1.5">
-                <input
-                  type="tel"
+                <PhoneInput
                   aria-label="Add extra phone number for reminder"
                   value={remindExtraPhone}
                   onChange={(e) => {
@@ -1880,7 +1879,7 @@ const StudentBillingOverviewTab: React.FC<{
                       handleAddRemindExtraPhone();
                     }
                   }}
-                  placeholder="Add extra phone (+91 98765 43210)"
+                  placeholder="98765 43210"
                   className="flex-1 rounded-md border border-slate-300 px-2.5 py-1 font-mono text-xs"
                 />
                 <button

@@ -3,6 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { formatPaiseInr } from '@/lib/fees/engine';
 import type { FeeAllocationInput, MonthlyFeeLedger } from '@/types/erp';
 import type { FeeLedgerDto } from '@/lib/fees/dto';
+import { PremiumDateInput } from '@/components/ui/FormControls';
 
 export function rupeesTextToPaise(text: string): number | null {
   const clean = text.trim().replace(/,/g, '').replace('₹', '');
@@ -137,8 +138,8 @@ export const FeeLedgerPanel: React.FC<{
             <select aria-label="Correction scope" value={scope} onChange={(e) => setScope(e.target.value as typeof scope)} className="rounded-md border px-2 py-1.5">
               <option value="month">One month</option><option value="special">Student special from month</option><option value="class">Class from month</option>
             </select>
-            <input aria-label="Month YYYY-MM" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="YYYY-MM" className="w-28 rounded-md border px-2 py-1.5" />
-            {scope !== 'month' && <input aria-label="Effective to YYYY-MM optional" value={effectiveTo} onChange={(e) => setEffectiveTo(e.target.value)} placeholder="To YYYY-MM (optional)" className="w-40 rounded-md border px-2 py-1.5" />}
+            <PremiumDateInput aria-label="Month" mode="month" value={period} onChange={(e) => setPeriod(e.target.value)} required className="w-44" />
+            {scope !== 'month' && <PremiumDateInput aria-label="Effective to month optional" mode="month" value={effectiveTo} onChange={(e) => setEffectiveTo(e.target.value)} className="w-44" />}
             <input aria-label="Revised monthly fee rupees" value={feeText} onChange={(e) => setFeeText(e.target.value)} placeholder="Revised fee ₹" inputMode="decimal" className="w-36 rounded-md border px-2 py-1.5" />
           </div>
           <p className="text-xs text-slate-600">Original fee: {selectedRow?.feePaise == null ? 'unknown' : formatPaiseInr(selectedRow.feePaise)} · Revised: {revisedPaise === null ? '—' : formatPaiseInr(revisedPaise)} · Updated due for {period || 'month'}: {updatedDue === null ? '—' : formatPaiseInr(updatedDue)}</p>

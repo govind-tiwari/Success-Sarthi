@@ -639,6 +639,7 @@ export const StudentFeesTab: React.FC<StudentFeesTabProps> = ({
           offerId: selectedOfferId || undefined,
           submittedAmountPaise: claimedAmountPaise,
           paymentMode,
+          paymentDate,
           referenceUtr: trimmedUtr || undefined,
           proofR2Key: proofStorageKey || undefined,
           notes: remarks.trim() || undefined,

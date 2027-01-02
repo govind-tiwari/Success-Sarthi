@@ -60,21 +60,13 @@ private data class OutcomeVisual(
 
 private fun outcomeVisual(result: AttendanceProcessResult): OutcomeVisual = when (result.outcome) {
     AttendanceOutcome.MARKED -> when (result.attendanceStatus?.uppercase(Locale.US)) {
-        "TAP_OUT" -> OutcomeVisual(
-            icon = Icons.Outlined.CheckCircle,
-            bannerBg = SarthiColors.InfoText,
-            softBg = SarthiColors.InfoBg,
-            fg = SarthiColors.InfoText,
-            border = SarthiColors.InfoText.copy(alpha = 0.25f),
-            badgeText = "TAPPED OUT",
-        )
         "LATE" -> OutcomeVisual(
             icon = Icons.Outlined.Schedule,
             bannerBg = SarthiColors.WarningText,
             softBg = SarthiColors.WarningBg,
             fg = SarthiColors.WarningText,
             border = SarthiColors.WarningText.copy(alpha = 0.28f),
-            badgeText = "PRESENT · LATE",
+            badgeText = "ATTENDANCE DONE · LATE",
         )
         else -> OutcomeVisual(
             icon = Icons.Outlined.CheckCircle,
@@ -82,7 +74,7 @@ private fun outcomeVisual(result: AttendanceProcessResult): OutcomeVisual = when
             softBg = SarthiColors.SuccessBg,
             fg = SarthiColors.SuccessText,
             border = SarthiColors.SuccessText.copy(alpha = 0.28f),
-            badgeText = "PRESENT",
+            badgeText = "ATTENDANCE DONE",
         )
     }
     AttendanceOutcome.ALREADY_MARKED -> OutcomeVisual(
@@ -187,8 +179,7 @@ fun AttendanceResultCard(
         val timeText = formatPopupTime(result.timestampMs)
         val timeLabel = when {
             result.outcome == AttendanceOutcome.ALREADY_MARKED -> "Tapped In At"
-            result.attendanceStatus.equals("TAP_OUT", ignoreCase = true) -> "Tap-Out Time"
-            else -> "Tap-In Time"
+            else -> "Attendance Time"
         }
 
         Surface(

@@ -284,12 +284,6 @@ export function buildAttendanceSessions(classes: SchoolClass[], cutoffTime: stri
       dateKey: today,
       kind: 'gate',
     },
-    {
-      id: `dismissal-${today}`,
-      label: 'Afternoon Dismissal / Tap-Out',
-      dateKey: today,
-      kind: 'dismissal',
-    },
     ...classes.map((cls) => ({
       id: `cls-${cls.id}-${today}`,
       label: `${formatClassLabel(cls.name, cls.section, sectionsEnabled)} Classroom`,
@@ -827,30 +821,24 @@ export async function processNfcAttendanceTap(params: {
     };
   };
 
-  // Duplicate prevention (2-minute cooldown window): return existing record WITHOUT creating a duplicate row
-  const recentSame = state.attendance.find(
+  // Attendance is Tap In only. The first valid tap/manual correction for the
+  // IST day marks attendance; every later tap returns the original record as
+  // ALREADY_MARKED. Historical tap_out rows remain readable in reports, but
+  // this flow never creates another tap_out event.
+  const existingAttendanceToday = state.attendance.find(
     (e) =>
       e.personId === personId &&
       e.dateKey === dateKey &&
-      (e.eventType === 'tap_in' || e.eventType === 'tap_out') &&
-      Math.abs(nowMs - e.timestampMs) < DUPLICATE_TAP_WINDOW_MS
+      (e.eventType === 'tap_in' || e.eventType === 'manual_correction')
   );
-
-  if (recentSame) {
-    return buildAlreadyMarkedResponse(recentSame);
+  if (existingAttendanceToday) {
+    return buildAlreadyMarkedResponse(existingAttendanceToday);
   }
 
-  // Server decides tap_in vs tap_out and PRESENT vs LATE using IST cutoff time
-  const existingTapInToday = state.attendance.find(
-    (e) => e.personId === personId && e.dateKey === dateKey && e.eventType === 'tap_in'
-  );
-  const eventType: AttendanceEvent['eventType'] = existingTapInToday ? 'tap_out' : 'tap_in';
-  const attendanceStatus: 'PRESENT' | 'LATE' | 'TAP_OUT' =
-    eventType === 'tap_out'
-      ? 'TAP_OUT'
-      : isLateAgainstCutoff(nowMs, state.cutoffTime)
-      ? 'LATE'
-      : 'PRESENT';
+  const eventType: AttendanceEvent['eventType'] = 'tap_in';
+  const attendanceStatus: 'PRESENT' | 'LATE' = isLateAgainstCutoff(nowMs, state.cutoffTime)
+    ? 'LATE'
+    : 'PRESENT';
 
   const reasonParts = [
     usedDevTestMapping ? 'DEV HCE TEST credential mapped' : `${credentialType} via ${reader.name}`,
@@ -924,7 +912,7 @@ export async function processNfcAttendanceTap(params: {
     body: {
       success: true,
       status: 'MARKED',
-      message: `${personName} (${personLoginId}) marked ${attendanceStatus === 'TAP_OUT' ? 'Tap-Out' : attendanceStatus}${
+      message: `Attendance Done — ${personName} (${personLoginId}) marked ${attendanceStatus}${
         usedDevTestMapping ? ' (dev HCE test card)' : ''
       }.`,
       student: {

@@ -15,7 +15,7 @@ import {
   formatStudentId,
 } from '../../lib/erpHelpers';
 import type { DbProviderId, SchoolSettings, StudentRecord } from '../../types/erp';
-import { parseOptionalNumber, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { parseOptionalNumber, PhoneInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 import {
   MAX_INLINE_LOGO_BYTES,
   acceptForFolder,
@@ -277,9 +277,9 @@ export const CloudStorageSettings: React.FC<Props> = ({
                     : [settings.schoolPhone || ''];
                 return phoneList.map((phoneVal, idx) => (
                   <div key={idx} className="flex items-center gap-2">
-                    <input
+                    <PhoneInput
                       id={`settings-phone-${idx}`}
-                      type="tel"
+                      aria-label={idx === 0 ? 'Primary phone number' : `Additional phone ${idx + 1}`}
                       value={phoneVal}
                       onChange={(e) => {
                         const next = [...phoneList];
@@ -290,7 +290,7 @@ export const CloudStorageSettings: React.FC<Props> = ({
                           schoolPhone: next.find((p) => p.trim())?.trim() ?? '',
                         });
                       }}
-                      placeholder={idx === 0 ? 'Primary phone number' : `Additional phone #${idx + 1}`}
+                      placeholder="98765 43210"
                       className="w-full rounded-md border border-slate-300 px-3 py-2"
                     />
                     {phoneList.length > 1 && (
