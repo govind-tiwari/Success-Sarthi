@@ -60,6 +60,8 @@ export interface SmsSendResult {
   requestId: string;
   recipient?: string;
   error?: string;
+  /** Names of missing/invalid settings when off/unconfigured (never values). */
+  missing?: string[];
   errorCode?: SmsErrorCode;
   retryable: boolean;
   duplicate?: boolean;
@@ -137,6 +139,44 @@ export function resolveSmsConfig(env: EnvLike = process.env): SmsConfig {
 
 export function isSmsConfigured(config: SmsConfig): boolean {
   return config.missing.length === 0;
+}
+
+export interface SmsStatusDiagnostics {
+  enabled: boolean;
+  providerConfigured: boolean;
+  configured: boolean;
+  /** Names of missing/invalid send settings (never values). */
+  missing: string[];
+  webhookConfigured: boolean;
+  webhookUrlConfigured: boolean;
+  /** Names of missing webhook settings (never values). */
+  webhookMissing: string[];
+  fromNumberConfigured: boolean;
+}
+
+/**
+ * Staff-facing SMS diagnosis: booleans and missing setting NAMES only.
+ * API key, from number, signing key, webhook URL and provider value are
+ * never included, so this is safe to return from GET /api/sms/status.
+ */
+export function smsStatusDiagnostics(
+  config: SmsConfig = resolveSmsConfig()
+): SmsStatusDiagnostics {
+  const webhookMissing: string[] = [];
+  if (!config.enabled) webhookMissing.push('SMS_ENABLED');
+  if (config.provider !== 'httpsms') webhookMissing.push('SMS_PROVIDER');
+  if (!config.webhookSigningKey) webhookMissing.push('HTTPSMS_WEBHOOK_SIGNING_KEY');
+  if (!config.webhookUrl) webhookMissing.push('HTTPSMS_WEBHOOK_URL');
+  return {
+    enabled: config.enabled,
+    providerConfigured: config.provider === 'httpsms',
+    configured: isSmsConfigured(config),
+    missing: [...config.missing],
+    webhookConfigured: Boolean(config.webhookSigningKey),
+    webhookUrlConfigured: Boolean(config.webhookUrl),
+    webhookMissing,
+    fromNumberConfigured: Boolean(config.fromNumber),
+  };
 }
 
 /** Strict E.164 normalization. Returns null instead of guessing. */
@@ -403,6 +443,7 @@ export async function sendSms(input: SmsSendInput, deps: SendSmsDeps = {}): Prom
       provider: config.provider || 'none',
       requestId,
       error: `SMS is off or unconfigured (missing: ${config.missing.join(', ')}).`,
+      missing: [...config.missing],
       errorCode: config.enabled ? 'unconfigured' : 'disabled',
       retryable: false,
     };
@@ -617,6 +658,7 @@ export async function dispatchSmsWithOutbox(
         requestId: smsRequestId(input.idempotencyKey),
         recipient,
         error: 'Duplicate SMS suppressed by idempotency key.',
+        missing: [...config.missing],
         errorCode: 'duplicate',
         retryable: false,
         duplicate: true,

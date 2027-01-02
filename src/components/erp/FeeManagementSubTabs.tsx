@@ -36,6 +36,13 @@ import {
   rupeesToPaise,
 } from '../../lib/fees/engine';
 import { formatClassLabel } from '../../lib/erpHelpers';
+import {
+  normalizeUnknownFeePeriods,
+  smsDiagnosticsLabel,
+  smsReminderLabel,
+  unknownFeeBannerText,
+  type SmsStatusDiagnostics,
+} from '../../lib/fees/reminderDiagnostics';
 import { getPresignedDownloadUrl } from '../../lib/storage/r2';
 import { SafeImage } from '../SafeImage';
 import { ModalDialog } from '../ui/ModalDialog';
@@ -54,6 +61,8 @@ import type {
   FeeReceipt,
   SchoolClass,
   StudentFeeEnrollment,
+  FeeReconciliationIssue,
+  MonthlyFeeLedger,
   StudentFinancialSummary,
   StudentRecord,
 } from '../../types/erp';
@@ -352,6 +361,8 @@ interface StudentOverviewResponse {
   activeOffers?: FeeOffer[];
   offers?: FeeOffer[];
   auditLogs?: BillingAuditLog[];
+  monthlyLedger?: MonthlyFeeLedger | null;
+  reconciliation?: FeeReconciliationIssue[];
 }
 
 const REMIND_PHONE_CHAR_RE = /^[+]?[\d\s()-]{7,20}$/;
@@ -392,6 +403,9 @@ type ReminderDeliverySummary = {
   emailLabel: string;
   smsStatus?: string;
   smsLabel: string;
+  smsMissing?: string[];
+  smsError?: string;
+  unknownFeePeriods?: string[];
   outstandingPaise?: number;
   periods?: string[];
   recipientPhones: string[];
@@ -450,6 +464,9 @@ const StudentBillingOverviewTab: React.FC<{
   const remindBaseRef = useRef<string | null>(null);
   const [remindError, setRemindError] = useState<string | null>(null);
   const [remindResult, setRemindResult] = useState<ReminderDeliverySummary | null>(null);
+  const [smsDiagnostics, setSmsDiagnostics] = useState<SmsStatusDiagnostics | null>(null);
+  const [smsDiagnosticsError, setSmsDiagnosticsError] = useState<string | null>(null);
+  const smsDiagnosticsRequestRef = useRef(0);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -543,7 +560,6 @@ const StudentBillingOverviewTab: React.FC<{
   const ledger = data?.ledgerEntries || data?.ledger || [];
   const receipts = data?.receipts || [];
   const offers = data?.activeOffers || data?.offers || [];
-  const auditLogs = data?.auditLogs || [];
   const summary: StudentFinancialSummary = data?.summary || {
     totalGeneratedPaise: 0,
     totalVerifiedPaise: 0,
@@ -551,6 +567,25 @@ const StudentBillingOverviewTab: React.FC<{
     pendingVerificationPaise: 0,
     advanceBalancePaise: 0,
   };
+
+  const unknownFeePeriods = useMemo(
+    () =>
+      normalizeUnknownFeePeriods(
+        data?.monthlyLedger?.unknownFeePeriods ?? summary.unknownFeePeriods ?? []
+      ),
+    [data?.monthlyLedger?.unknownFeePeriods, summary.unknownFeePeriods]
+  );
+  const reconciliationNotes = useMemo(() => {
+    const issues = data?.reconciliation ?? data?.monthlyLedger?.reconciliation ?? [];
+    return issues
+      .filter(
+        (issue) =>
+          issue.code === 'start_period_differs_from_joining_month' ||
+          issue.code === 'unknown_historical_fee'
+      )
+      .map((issue) => issue.detail)
+      .filter(Boolean);
+  }, [data?.reconciliation, data?.monthlyLedger?.reconciliation]);
 
   const unpaidInvoices = useMemo(
     () => invoices.filter((inv) => inv.status === 'unpaid' || inv.status === 'partial'),
@@ -842,6 +877,23 @@ const StudentBillingOverviewTab: React.FC<{
     setRemindResult(null);
     setRemindMessage(buildPrefilledReminderMessage());
     setRemindOpen(true);
+    // Pre-send SMS diagnosis: booleans + missing setting names only.
+    const requestSeq = ++smsDiagnosticsRequestRef.current;
+    setSmsDiagnostics(null);
+    setSmsDiagnosticsError(null);
+    void feeApiFetch<SmsStatusDiagnostics & { ok?: boolean }>(
+      `/api/sms/status?schoolId=${encodeURIComponent(schoolId)}`
+    )
+      .then((res) => {
+        if (smsDiagnosticsRequestRef.current !== requestSeq) return;
+        setSmsDiagnostics(res);
+      })
+      .catch((err) => {
+        if (smsDiagnosticsRequestRef.current !== requestSeq) return;
+        setSmsDiagnosticsError(
+          err instanceof Error ? err.message : 'Unable to check SMS configuration.'
+        );
+      });
   };
 
   const handleAddRemindExtraPhone = () => {
@@ -949,18 +1001,24 @@ const StudentBillingOverviewTab: React.FC<{
             : willSendSms
               ? 'skipped_unconfigured'
               : 'not_selected';
-      const smsLabel =
-        smsStatusRaw === 'delivered'
-          ? `Delivered to ${effectivePhones.length} number(s)`
-          : smsStatusRaw === 'sent'
-            ? `Sent by gateway phone to ${effectivePhones.length} number(s) (delivery pending)`
-            : ['queued', 'accepted', 'processing', 'pending'].includes(smsStatusRaw)
-              ? `Queued at SMS gateway (${effectivePhones.length} number(s)) — not yet delivered`
-              : smsStatusRaw === 'skipped_unconfigured' || smsStatusRaw === 'disabled'
-                ? `Recorded as ${smsStatusRaw} (${effectivePhones.length} number(s) — SMS is off/not configured on the server)`
-                : smsStatusRaw === 'not_selected'
-                  ? 'Not selected'
-                  : smsStatusRaw;
+      const smsMissing = Array.isArray(smsObj.missing)
+        ? (smsObj.missing as unknown[]).filter(
+            (name): name is string => typeof name === 'string' && Boolean(name)
+          )
+        : [];
+      const smsError = typeof smsObj.error === 'string' ? smsObj.error : undefined;
+      const smsLabel = smsReminderLabel({
+        status: smsStatusRaw,
+        missing: smsMissing,
+        error: smsError,
+        recipientCount: effectivePhones.length,
+        selected: willSendSms,
+      });
+      const resultUnknownFeePeriods = normalizeUnknownFeePeriods(
+        Array.isArray(apiRes.unknownFeePeriods)
+          ? (apiRes.unknownFeePeriods as string[])
+          : unknownFeePeriods
+      );
 
       const summaryObj: ReminderDeliverySummary = {
         portalSent: willSendPortal && portalStatus !== 'failed',
@@ -971,8 +1029,11 @@ const StudentBillingOverviewTab: React.FC<{
             ? `Queued / sent to ${studentGuardianEmail}`
             : 'Skipped (email provider unavailable)'
           : 'Not selected',
-        smsStatus: smsStatusRaw,
+        smsStatus: willSendSms ? smsStatusRaw : 'not_selected',
         smsLabel,
+        smsMissing,
+        smsError,
+        unknownFeePeriods: resultUnknownFeePeriods,
         outstandingPaise: typeof apiRes.outstandingPaise === 'number' ? apiRes.outstandingPaise : undefined,
         periods: Array.isArray(apiRes.periods) ? (apiRes.periods as string[]) : [],
         recipientPhones: effectivePhones,
@@ -1167,6 +1228,22 @@ const StudentBillingOverviewTab: React.FC<{
             </div>
           </div>
 
+          {unknownFeeBannerText(unknownFeePeriods, summary.outstandingPaise, 'billing') && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900"
+            >
+              <p className="font-semibold">
+                {unknownFeeBannerText(unknownFeePeriods, summary.outstandingPaise, 'billing')}
+              </p>
+              {reconciliationNotes.map((note) => (
+                <p key={note} className="mt-1 text-[11px] opacity-90">
+                  {note}
+                </p>
+              ))}
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
             <div className="rounded-lg border border-slate-200 bg-white p-3.5">
@@ -1347,65 +1424,6 @@ const StudentBillingOverviewTab: React.FC<{
             </div>
           </div>
 
-          {/* Billing Audit Logs */}
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-              <div className="flex items-center gap-1.5">
-                <History className="h-4 w-4 text-[#0F2942]" aria-hidden="true" />
-                <h4 className="text-sm font-semibold text-[#0F2942]">
-                  Billing Audit Logs ({auditLogs.length})
-                </h4>
-              </div>
-              <span className="text-[11px] text-slate-500">Immutable activity trail</span>
-            </div>
-            {auditLogs.length === 0 ? (
-              <p className="px-4 py-6 text-center text-xs text-slate-500">
-                No billing audit entries recorded for this student yet.
-              </p>
-            ) : (
-              <div className="portal-table-wrap" tabIndex={0} aria-label="Scrollable data table">
-                <table className="w-full min-w-[600px] text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                    <tr>
-                      <th scope="col" className="px-4 py-2 font-medium">Timestamp</th>
-                      <th scope="col" className="px-4 py-2 font-medium">Action</th>
-                      <th scope="col" className="px-4 py-2 font-medium">Actor</th>
-                      <th scope="col" className="px-4 py-2 font-medium">Entity</th>
-                      <th scope="col" className="px-4 py-2 font-medium">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-slate-50">
-                        <td className="px-4 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                          {formatDateTime(log.createdAt)}
-                        </td>
-                        <td className="px-4 py-2 font-mono text-[11px] font-medium text-[#0F2942]">
-                          {log.action}
-                        </td>
-                        <td className="px-4 py-2 text-slate-700">
-                          {log.actorName || 'System'}{' '}
-                          <span className="text-[10px] text-slate-500">({log.actorRole})</span>
-                        </td>
-                        <td className="px-4 py-2 font-mono text-[11px] text-slate-600">
-                          {log.entityType}:{log.entityId}
-                        </td>
-                        <td className="px-4 py-2 text-[11px] text-slate-600">
-                          {log.reason ||
-                            (log.metadata && Object.keys(log.metadata).length > 0
-                              ? Object.entries(log.metadata)
-                                  .slice(0, 3)
-                                  .map(([k, v]) => `${k}: ${String(v)}`)
-                                  .join(' · ')
-                              : '—')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
         </>
       )}
 
@@ -1686,7 +1704,9 @@ const StudentBillingOverviewTab: React.FC<{
                 <span className="font-medium text-slate-700">SMS Gateway</span>
                 <span
                   className={`text-right font-mono text-[11px] ${
-                    remindResult.smsStatus === 'skipped_unconfigured'
+                    remindResult.smsStatus === 'skipped_unconfigured' ||
+                    remindResult.smsStatus === 'disabled' ||
+                    remindResult.smsStatus === 'failed'
                       ? 'text-amber-800'
                       : 'text-slate-900'
                   }`}
@@ -1695,6 +1715,22 @@ const StudentBillingOverviewTab: React.FC<{
                 </span>
               </div>
             </div>
+            {unknownFeeBannerText(
+              remindResult.unknownFeePeriods,
+              remindResult.outstandingPaise,
+              'result'
+            ) && (
+              <p
+                role="alert"
+                className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900"
+              >
+                {unknownFeeBannerText(
+                  remindResult.unknownFeePeriods,
+                  remindResult.outstandingPaise,
+                  'result'
+                )}
+              </p>
+            )}
             <div className="flex justify-end">
               <button
                 type="button"
@@ -1713,6 +1749,14 @@ const StudentBillingOverviewTab: React.FC<{
             <p className="text-slate-600">
               Send a custom SMS, Email, and/or Portal payment reminder for <strong>{studentDisplayName}</strong>.
             </p>
+            {unknownFeeBannerText(unknownFeePeriods, summary.outstandingPaise, 'reminder') && (
+              <p
+                role="alert"
+                className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900"
+              >
+                {unknownFeeBannerText(unknownFeePeriods, summary.outstandingPaise, 'reminder')}
+              </p>
+            )}
 
             {/* Pending periods and amount are derived automatically from the fee ledger. */}
             {/* Channel toggles */}
@@ -1749,9 +1793,17 @@ const StudentBillingOverviewTab: React.FC<{
                 </label>
               </div>
               {remindChannelSms && (
-                <p className="rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                  Note: SMS stays off until the server provider and gateway phone are approved and configured. Until then SMS reminders are honestly recorded as{' '}
-                  <span className="font-mono font-semibold">skipped_unconfigured</span> — never faked as sent. Provider acceptance only means queued, not delivered.
+                <p
+                  role="status"
+                  className={`rounded border px-2.5 py-1.5 text-[11px] ${
+                    smsDiagnostics?.configured
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-amber-200 bg-amber-50 text-amber-900'
+                  }`}
+                >
+                  {smsDiagnosticsError
+                    ? `Could not check SMS configuration: ${smsDiagnosticsError}`
+                    : smsDiagnosticsLabel(smsDiagnostics)}
                 </p>
               )}
             </div>

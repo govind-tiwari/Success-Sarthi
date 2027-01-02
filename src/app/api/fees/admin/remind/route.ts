@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
 import { normalizeAndDedupePhones } from '@/lib/fees/engine';
-import { dispatchSmsWithOutbox, type SmsLifecycle } from '@/lib/server/sms';
+import {
+  dispatchSmsWithOutbox,
+  resolveSmsConfig,
+  type SmsLifecycle,
+} from '@/lib/server/sms';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   getStudentFinancialSnapshot,
@@ -226,13 +230,25 @@ export async function POST(req: Request) {
   // Acceptance by a provider is queued/accepted, not delivered.
   let smsResult: {
     status: SmsLifecycle | 'disabled';
+    /** False when staff did not select SMS; status disabled then means not selected. */
+    selected: boolean;
     recipients: string[];
     error?: string;
+    /** Names of missing server settings when off/unconfigured (never values). */
+    missing: string[];
     outboxRecorded: boolean;
-    results?: Array<{ recipient: string; status: SmsLifecycle; duplicate?: boolean }>;
+    results?: Array<{
+      recipient: string;
+      status: SmsLifecycle;
+      duplicate?: boolean;
+      missing: string[];
+    }>;
   } = {
     status: 'disabled',
+    selected: false,
     recipients: targetPhones,
+    // Channel not selected: no configuration diagnosis is claimed.
+    missing: [],
     outboxRecorded: false,
   };
 
@@ -267,15 +283,27 @@ export async function POST(req: Request) {
             : statuses.includes('expired')
               ? 'expired'
               : statuses[0] ?? 'skipped_unconfigured';
+    const missing = Array.from(
+      new Set(results.flatMap((r) => r.missing ?? []))
+    );
     smsResult = {
       status: aggregate,
+      selected: true,
       recipients: targetPhones,
       error: results.find((r) => r.error)?.error,
+      // Fall back to the live config names if a duplicate/outbox path
+      // reported disabled/skipped_unconfigured without them.
+      missing:
+        missing.length > 0 ||
+        (aggregate !== 'disabled' && aggregate !== 'skipped_unconfigured')
+          ? missing
+          : [...resolveSmsConfig().missing],
       outboxRecorded: results.some((r) => r.outboxRecorded),
       results: results.map((r) => ({
         recipient: r.recipient ?? '',
         status: r.status,
         duplicate: r.duplicate,
+        missing: [...(r.missing ?? [])],
       })),
     };
   }
@@ -299,6 +327,7 @@ export async function POST(req: Request) {
         emailStatus,
         emailError: emailError || null,
         portalSent,
+        unknownFeePeriods: unknownRequested,
         sms: smsResult,
       },
     });
@@ -318,6 +347,10 @@ export async function POST(req: Request) {
     emailError: emailError || null,
     selectedEmail: channels.email ? recipientEmail : null,
     selectedPhones: targetPhones,
+    // Warn-and-send-known: unknown historical months are excluded from
+    // outstandingPaise/periods above and named here so web + Android can
+    // banner them; fee rules themselves are unchanged.
+    unknownFeePeriods: unknownRequested,
     sms: smsResult,
   });
 }

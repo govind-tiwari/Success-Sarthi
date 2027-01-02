@@ -29,6 +29,7 @@ import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.SendFeeReminderRequest
+import com.successsarthi.app.data.model.SmsStatusDto
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
@@ -245,6 +246,9 @@ interface SchoolRepository {
         idToken: String,
         request: SendFeeReminderRequest,
     ): FeeReminderResponse
+
+    /** Staff-only SMS diagnosis: booleans + missing setting names, never values. */
+    suspend fun loadSmsStatus(idToken: String): SmsStatusDto
 
     suspend fun loadFeeReceipt(
         bearerToken: String,

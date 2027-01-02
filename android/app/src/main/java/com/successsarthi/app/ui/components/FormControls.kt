@@ -622,7 +622,7 @@ fun SarthiSearchableSelector(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(enabled = enabled, onClickLabel = "Select $label") {
                     query = ""
                     sheetOpen = true
@@ -692,7 +692,7 @@ fun SarthiSearchableSelector(
                             val selected = value == selectedValue
                             Surface(
                                 color = if (selected) SarthiColors.GoldSoft else SarthiColors.SurfaceWhite,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -851,6 +851,84 @@ fun SarthiTimeField(
                     TextButton(onClick = { pickerOpen = false }) { Text("Cancel") }
                 }
             },
+        )
+    }
+}
+
+val SarthiPhoneCountries = listOf("+91", "+971", "+1", "+44")
+
+fun splitSarthiPhone(value: String): Pair<String, String> {
+    val clean = value.trim()
+    val code = SarthiPhoneCountries.sortedByDescending { it.length }.firstOrNull { clean.startsWith(it) } ?: "+91"
+    val national = clean.removePrefix(code).filter { it.isDigit() }
+    return code to national
+}
+
+fun formatSarthiPhone(code: String, national: String): String {
+    val digits = national.filter { it.isDigit() }
+    if (digits.isEmpty()) return ""
+    val grouped = if (code == "+91" && digits.length > 5) "${digits.take(5)} ${digits.drop(5)}" else digits
+    return "$code $grouped"
+}
+
+fun sarthiPhoneError(value: String, required: Boolean = false): String? {
+    if (value.isBlank()) return if (required) "Phone number is required" else null
+    val (code, national) = splitSarthiPhone(value)
+    val expected = if (code == "+971") 9 else 10
+    if (national.length != expected) return "Enter a valid $code phone number"
+    if (code == "+91" && national.first() !in '6'..'9') return "Indian mobile numbers start with 6, 7, 8 or 9"
+    return null
+}
+
+@Composable
+fun SarthiPhoneField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    required: Boolean = false,
+    enabled: Boolean = true,
+    externalError: String? = null,
+    imeAction: ImeAction = ImeAction.Next,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    val (initialCode, national) = splitSarthiPhone(value)
+    var countryCode by remember { mutableStateOf(initialCode) }
+    var touched by remember { mutableStateOf(false) }
+    val error = externalError ?: if (touched) sarthiPhoneError(value, required) else null
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+        OutlinedTextField(
+            value = countryCode,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            label = { Text("Code") },
+            singleLine = true,
+            trailingIcon = {
+                IconButton(
+                    onClick = {
+                        val next = SarthiPhoneCountries[(SarthiPhoneCountries.indexOf(countryCode) + 1) % SarthiPhoneCountries.size]
+                        countryCode = next
+                        onValueChange(formatSarthiPhone(next, national))
+                    },
+                    enabled = enabled,
+                    modifier = Modifier.size(48.dp),
+                ) { Icon(Icons.Outlined.ExpandMore, contentDescription = "Change country code") }
+            },
+            modifier = Modifier.size(width = 112.dp, height = 56.dp),
+        )
+        OutlinedTextField(
+            value = national,
+            onValueChange = { touched = true; onValueChange(formatSarthiPhone(countryCode, it.filter { ch -> ch.isDigit() }.take(15))) },
+            label = { Text(label) },
+            placeholder = { Text("98765 43210") },
+            singleLine = true,
+            enabled = enabled,
+            isError = error != null,
+            supportingText = error?.let { { Text(it, color = SarthiColors.DangerText) } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = imeAction),
+            keyboardActions = keyboardActions,
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp),
         )
     }
 }

@@ -2044,7 +2044,7 @@ private fun DevPaginationBar(
     }
     Surface(
         color = DevPalette.Surface,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, DevPalette.Border),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -2303,7 +2303,7 @@ private fun DevEnvPill(env: String) {
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, border),
     ) {
         Text(

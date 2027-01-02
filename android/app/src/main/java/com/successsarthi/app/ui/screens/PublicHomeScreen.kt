@@ -91,6 +91,7 @@ import com.successsarthi.app.data.model.PublicContentItem
 import com.successsarthi.app.data.model.WebsiteSectionConfig
 import com.successsarthi.app.data.model.defaultWebsiteConfig
 import com.successsarthi.app.data.model.defaultWebsiteSections
+import com.successsarthi.app.ui.components.SarthiPhoneField
 import com.successsarthi.app.ui.components.BrandCrest
 import com.successsarthi.app.ui.components.EmptyStateCard
 import com.successsarthi.app.ui.components.InlineNoticeBanner
@@ -220,9 +221,9 @@ fun PublicHomeScreen(
                         ) {
                             val branding = state.publicSettings
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 color = SarthiColors.SurfaceWhite,
-                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)),
+                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
                             ) {
                                 SmartSchoolImage(
                                     url = branding.schoolLogoUrl,
@@ -268,7 +269,7 @@ fun PublicHomeScreen(
                                     containerColor = SarthiColors.Navy,
                                     contentColor = Color.White,
                                 ),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = SarthiSpacing.md, vertical = SarthiSpacing.sm),
                                 modifier = Modifier
                                     .pressScale(signInInteraction)
@@ -658,7 +659,7 @@ fun PublicHomeScreen(
                                                 if (state.publicFeeOffers.isNotEmpty()) {
                                                     Surface(
                                                         color = SarthiColors.GoldSoft,
-                                                        shape = RoundedCornerShape(10.dp),
+                                                        shape = RoundedCornerShape(8.dp),
                                                         border = BorderStroke(1.dp, SarthiColors.Gold.copy(alpha = 0.45f)),
                                                         modifier = Modifier.padding(top = 4.dp),
                                                     ) {
@@ -721,19 +722,13 @@ fun PublicHomeScreen(
                                                     .testTag("admission_guardian_name"),
                                             )
 
-                                            OutlinedTextField(
+                                            SarthiPhoneField(
                                                 value = phone,
                                                 onValueChange = { phone = it },
-                                                label = { Text("Mobile Number") },
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(
-                                                    keyboardType = KeyboardType.Phone,
-                                                    imeAction = ImeAction.Next,
-                                                ),
+                                                label = "Mobile Number",
+                                                required = true,
                                                 keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("admission_phone"),
+                                                modifier = Modifier.testTag("admission_phone"),
                                             )
 
                                             OutlinedTextField(
@@ -825,7 +820,7 @@ fun PublicHomeScreen(
                                                     containerColor = SarthiColors.Navy,
                                                     contentColor = Color.White,
                                                 ),
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .heightIn(min = 48.dp)
@@ -1059,7 +1054,7 @@ private fun HeroSectionCard(
                             containerColor = Color.White,
                             contentColor = SarthiColors.Navy,
                         ),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .pressScale(heroInteraction)
                             .testTag("hero_portal_button"),
@@ -1223,11 +1218,11 @@ private fun ContactCallWhatsAppCard(
             if (hasPhone) {
                 Surface(
                     color = SarthiColors.SuccessBg,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, SarthiColors.SuccessText.copy(alpha = 0.3f)),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onWhatsApp)
                         .testTag("campus_contact_whatsapp"),
                 ) {

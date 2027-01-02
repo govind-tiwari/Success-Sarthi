@@ -389,7 +389,7 @@ fun SchoolLogoLoader(
             Box(
                 modifier = Modifier
                     .size(crestDp.dp)
-                    .clip(RoundedCornerShape(10.dp)),
+                    .clip(RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 when {
@@ -1027,7 +1027,7 @@ fun ImageCropPreviewDialog(
                     decoding -> {
                         Surface(
                             color = SarthiColors.NavyDeep,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(220.dp),
@@ -1081,7 +1081,7 @@ fun ImageCropPreviewDialog(
                             // alpha edge is visible instead of reading as
                             // a dark flattened background.
                             color = if (preserveTransparency) SarthiColors.SurfaceSubtle else SarthiColors.NavyDeep,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(220.dp),
@@ -2069,7 +2069,7 @@ fun UnifiedFileUploaderBar(
                         }
                     },
                     enabled = controlsEnabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2094,7 +2094,7 @@ fun UnifiedFileUploaderBar(
                         }
                     },
                     enabled = controlsEnabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2116,7 +2116,7 @@ fun UnifiedFileUploaderBar(
                         }
                     },
                     enabled = controlsEnabled,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -2129,7 +2129,7 @@ fun UnifiedFileUploaderBar(
         if (preparingCrop) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
                     color = SarthiColors.Navy,
                     trackColor = SarthiColors.Border,
                 )
@@ -2144,7 +2144,7 @@ fun UnifiedFileUploaderBar(
         if (uploading) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
                     color = SarthiColors.Navy,
                     trackColor = SarthiColors.Border,
                 )
@@ -2438,7 +2438,7 @@ fun TopperShowcaseBanner(
                 ) {
                     // 3:4 Passport Photo Frame
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(2.dp, SarthiColors.Gold),
                         color = SarthiColors.NavyDeep,
                         modifier = Modifier

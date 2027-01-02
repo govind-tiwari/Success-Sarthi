@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -135,34 +136,38 @@ fun GlidingSegmentedTabs(
     )
 
     val scrollState = rememberScrollState()
+    // Drop stale tab bounds when the role-gated tab set changes.
+    LaunchedEffect(tabs) {
+        positions.keys.retainAll(tabs.indices.toSet())
+    }
     LaunchedEffect(scrollable, safeIndex, targetBounds) {
         if (scrollable && targetBounds.second > 0f) {
-            val target = (targetBounds.first - 24f).toInt().coerceAtLeast(0)
+            val insetPx = with(density) { SarthiSpacing.lg.toPx() }
+            val target = (targetBounds.first - insetPx).toInt().coerceAtLeast(0)
             scrollState.animateScrollTo(target.coerceAtMost(scrollState.maxValue))
         }
-    }
-    val containerModifier = if (scrollable) {
-        modifier
-            .fillMaxWidth()
-            .horizontalScroll(scrollState)
-    } else {
-        modifier.fillMaxWidth()
     }
 
     Surface(
         color = SarthiColors.SurfaceSubtle,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, SarthiColors.Border),
-        modifier = containerModifier,
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Box(modifier = Modifier.padding(SarthiSpacing.xs)) {
+        // Scroll the tab strip inside the bordered surface; scrolling the
+        // surface itself clipped the first/last tab against its corners.
+        Box(
+            modifier = (if (scrollable) Modifier.horizontalScroll(scrollState) else Modifier)
+                .padding(SarthiSpacing.xs),
+        ) {
             if (targetBounds.second > 0f) {
                 Box(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .offset { IntOffset(indicatorX.roundToInt(), 0) }
                         .width(indicatorWidth)
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(SarthiColors.Navy),
                 )
             }
@@ -188,7 +193,7 @@ fun GlidingSegmentedTabs(
                             .onGloballyPositioned { coords ->
                                 positions[index] = coords.positionInParent().x to coords.size.width.toFloat()
                             }
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .heightIn(min = 48.dp)
                             .semantics { selected = isSelected }
                             .clickable(role = Role.Tab) {

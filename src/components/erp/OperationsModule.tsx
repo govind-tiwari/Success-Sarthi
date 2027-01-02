@@ -183,8 +183,8 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="font-semibold text-[#0F2942]">
+        <div className="min-w-0 flex-1 basis-48">
+          <p className="font-semibold text-[#0F2942] [overflow-wrap:anywhere]">
             Option B: Spreadsheet-Style Editor ({kindLabel})
           </p>
           <p className="text-[11px] text-slate-500">
@@ -195,7 +195,7 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
           <button
             type="button"
             onClick={handleAddRow}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
             Add Row
@@ -203,7 +203,7 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
           <button
             type="button"
             onClick={handleAddColumn}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F2942] hover:bg-slate-100 cursor-pointer"
           >
             <Plus className="h-3 w-3" aria-hidden="true" />
             Add Column
@@ -211,7 +211,7 @@ const SpreadsheetTableEditor: React.FC<SpreadsheetTableEditorProps> = ({
           <button
             type="button"
             onClick={() => setShowPreview((p) => !p)}
-            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="inline-flex min-h-[44px] shrink-0 items-center whitespace-nowrap rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
             {showPreview ? 'Hide Preview' : 'Live Preview'}
           </button>

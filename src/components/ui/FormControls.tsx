@@ -39,7 +39,7 @@ export {
 import { parseOptionalNumber, validateNumericDraft } from '../../lib/forms/formValidation';
 
 export const fieldClass =
-  'min-h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-5 text-slate-900 shadow-xs outline-none transition placeholder:text-slate-400 hover:border-slate-400 focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 aria-[invalid=true]:border-rose-500 aria-[invalid=true]:ring-rose-100';
+  'min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-5 text-slate-900 shadow-xs outline-none transition placeholder:text-slate-400 hover:border-slate-400 focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 aria-[invalid=true]:border-rose-500 aria-[invalid=true]:ring-rose-100';
 
 export function FormField({
   label,
@@ -123,13 +123,13 @@ export function formatDateValue(
 }
 
 const calendarClass =
-  'max-h-[calc(100dvh-1.5rem)] w-[min(94vw,24rem)] overflow-y-auto rounded-3xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/15 outline-none sm:p-4';
+  'max-h-[calc(100dvh-1.5rem)] w-[min(94vw,24rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3 shadow-2xl shadow-slate-900/15 outline-none sm:p-4';
 const cellClass =
   'mx-auto flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-sm text-slate-700 outline-none transition hover:bg-slate-100 data-[selected]:bg-[#0F2942] data-[selected]:font-bold data-[selected]:text-white data-[selection-start]:bg-[#0F2942] data-[selection-start]:text-white data-[selection-end]:bg-[#0F2942] data-[selection-end]:text-white data-[disabled]:cursor-not-allowed data-[disabled]:text-slate-300 data-[outside-month]:text-slate-300 data-[focus-visible]:ring-2 data-[focus-visible]:ring-amber-400 data-[today]:ring-1 data-[today]:ring-[#c9973e]';
 const navButtonClass =
   'flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#0F2942] outline-none transition hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-amber-400 disabled:cursor-not-allowed disabled:opacity-40';
 const pickerSelectClass =
-  'min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-2 text-sm font-semibold text-[#0F2942] outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10';
+  'min-h-11 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-[#0F2942] outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10';
 
 function CalendarChrome({ range = false }: { range?: boolean }) {
   const singleState = useContext(CalendarStateContext);
@@ -737,7 +737,7 @@ export function SearchableSelect({
         ) : null}
       </div>
       {open ? (
-        <div className="absolute z-50 mt-2 max-h-[min(26rem,calc(100dvh-2rem))] w-full min-w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="absolute z-50 mt-2 max-h-[min(26rem,calc(100dvh-2rem))] w-full min-w-[min(18rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
           <label className="flex items-center gap-2 border-b border-slate-100 px-3">
             <Search className="h-4 w-4 shrink-0 text-slate-400" />
             <input
@@ -797,7 +797,7 @@ export function SearchableSelect({
                       disabled={option.disabled}
                       onMouseEnter={() => setActiveIndex(index)}
                       onClick={() => choose(option)}
-                      className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-xl px-3 text-left text-sm outline-none disabled:opacity-40 ${
+                      className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-3 text-left text-sm outline-none disabled:opacity-40 ${
                         index === activeIndex ? 'bg-slate-100' : 'hover:bg-slate-50'
                       }`}
                     >
@@ -811,7 +811,7 @@ export function SearchableSelect({
           </div>
           {multiple ? (
             <div className="border-t border-slate-100 p-2">
-              <button type="button" onClick={() => close()} className="min-h-11 w-full rounded-xl bg-[#0F2942] px-4 text-sm font-semibold text-white">
+              <button type="button" onClick={() => close()} className="min-h-11 w-full rounded-lg bg-[#0F2942] px-4 text-sm font-semibold text-white">
                 Done
               </button>
             </div>
@@ -840,5 +840,82 @@ export function PremiumSelect(props: React.SelectHTMLAttributes<HTMLSelectElemen
         </span>
       ) : null}
     </>
+  );
+}
+
+
+export const PHONE_COUNTRIES = [
+  { code: '+91', label: 'India (+91)', nationalLength: 10 },
+  { code: '+971', label: 'UAE (+971)', nationalLength: 9 },
+  { code: '+1', label: 'USA/Canada (+1)', nationalLength: 10 },
+  { code: '+44', label: 'UK (+44)', nationalLength: 10 },
+] as const;
+
+export function splitPhoneValue(value: string): { countryCode: string; national: string } {
+  const clean = value.trim();
+  const country = [...PHONE_COUNTRIES].sort((a, b) => b.code.length - a.code.length)
+    .find((item) => clean.startsWith(item.code));
+  if (country) return { countryCode: country.code, national: clean.slice(country.code.length).replace(/[^\d]/g, '') };
+  return { countryCode: '+91', national: clean.replace(/[^\d]/g, '').replace(/^0+(?=\d{10}$)/, '') };
+}
+
+export function formatPhoneValue(countryCode: string, national: string): string {
+  const digits = national.replace(/[^\d]/g, '');
+  if (!digits) return '';
+  const grouped = countryCode === '+91' && digits.length > 5 ? `${digits.slice(0, 5)} ${digits.slice(5)}` : digits;
+  return `${countryCode} ${grouped}`;
+}
+
+export function validatePhoneValue(value: string, required = false): string | null {
+  if (!value.trim()) return required ? 'Phone number is required' : null;
+  const { countryCode, national } = splitPhoneValue(value);
+  const country = PHONE_COUNTRIES.find((item) => item.code === countryCode);
+  if (!country || national.length !== country.nationalLength) {
+    return `Enter a valid ${country?.label ?? 'phone'} number`;
+  }
+  if (countryCode === '+91' && !/^[6-9]/.test(national)) return 'Indian mobile numbers start with 6, 7, 8 or 9';
+  return null;
+}
+
+export function PhoneInput(props: NativeInputProps & { showError?: boolean }) {
+  const { value, onChange, className = '', required, disabled, error, id, name, placeholder, 'aria-label': ariaLabel, showError = true, ...rest } = props;
+  const raw = value == null ? '' : String(value);
+  const parsed = splitPhoneValue(raw);
+  const [countryCode, setCountryCode] = useState(parsed.countryCode);
+  const [touched, setTouched] = useState(false);
+  const localError = error || (touched ? validatePhoneValue(raw, Boolean(required)) : null);
+  const emitPhone = (code: string, national: string) => emit(onChange, formatPhoneValue(code, national));
+  return (
+    <span className="block min-w-0">
+      <span className="flex min-w-0 gap-2">
+        <select
+          aria-label="Country code"
+          value={countryCode}
+          disabled={disabled}
+          onChange={(event) => { setCountryCode(event.target.value); emitPhone(event.target.value, parsed.national); }}
+          className="min-h-11 w-[7.5rem] shrink-0 rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900 outline-none focus:border-[#0F2942] focus:ring-4 focus:ring-[#0F2942]/10 disabled:cursor-not-allowed disabled:bg-slate-50"
+        >
+          {PHONE_COUNTRIES.map((country) => <option key={country.code} value={country.code}>{country.label}</option>)}
+        </select>
+        <input
+          {...rest}
+          id={id}
+          name={name}
+          type="tel"
+          inputMode="tel"
+          autoComplete="tel-national"
+          aria-label={ariaLabel || 'Phone number'}
+          aria-invalid={Boolean(localError)}
+          required={required}
+          disabled={disabled}
+          value={parsed.national}
+          placeholder={placeholder || '98765 43210'}
+          onBlur={() => setTouched(true)}
+          onChange={(event) => emitPhone(countryCode, event.target.value.replace(/[^\d]/g, '').slice(0, 15))}
+          className={`${fieldClass} min-w-0 flex-1 tabular-nums ${className}`}
+        />
+      </span>
+      {showError && localError ? <span role="alert" className="mt-1.5 block text-xs font-medium text-rose-700">{localError}</span> : null}
+    </span>
   );
 }

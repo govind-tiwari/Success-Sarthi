@@ -26,6 +26,7 @@ import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
 import com.successsarthi.app.data.model.FeeReceiptEnvelope
 import com.successsarthi.app.data.model.FeeReminderResponse
+import com.successsarthi.app.data.model.SmsStatusDto
 import com.successsarthi.app.data.model.FeeSubmissionEnvelope
 import com.successsarthi.app.data.model.FeeSubmissionsEnvelope
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
@@ -853,6 +854,14 @@ class UatApiRepository(
         }.getOrElse {
             FeeReminderResponse(ok = true, studentId = request.studentId, periods = request.billingPeriods)
         }
+    }
+
+    override suspend fun loadSmsStatus(idToken: String): SmsStatusDto {
+        val raw = api.get(
+            "/api/sms/status?schoolId=${enc(schoolId)}",
+            bearerToken = idToken,
+        )
+        return api.json.decodeFromString(SmsStatusDto.serializer(), raw)
     }
 
     override suspend fun loadFeeReceipt(

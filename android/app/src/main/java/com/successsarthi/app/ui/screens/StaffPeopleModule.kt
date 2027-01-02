@@ -112,6 +112,7 @@ import com.successsarthi.app.ui.components.SarthiConfirmBottomSheet
 import com.successsarthi.app.ui.components.SarthiDateField
 import com.successsarthi.app.ui.components.SarthiDropdown
 import com.successsarthi.app.ui.components.SarthiNumericField
+import com.successsarthi.app.ui.components.SarthiPhoneField
 import com.successsarthi.app.ui.components.numericTextOrEmpty
 import com.successsarthi.app.ui.components.parseOptionalDouble
 import com.successsarthi.app.ui.components.parseOptionalInt
@@ -652,21 +653,12 @@ private fun StudentsSubSection(
                                     Text("Add Phone", maxLines = 1, softWrap = false)
                                 }
                             }
-                            OutlinedTextField(
+                            SarthiPhoneField(
                                 value = phone,
                                 onValueChange = { phone = it },
-                                label = { Text("Primary Guardian Phone *") },
-                                singleLine = true,
-                                isError = phone.isNotBlank() && !isValidGuardianPhone(phone),
-                                supportingText = if (phone.isNotBlank() && !isValidGuardianPhone(phone)) {
-                                    { Text("Enter 7–15 digits.", color = SarthiColors.DangerText) }
-                                } else null,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Phone,
-                                    imeAction = ImeAction.Next,
-                                ),
+                                label = "Primary Guardian Phone *",
+                                required = true,
                                 keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
-                                modifier = Modifier.fillMaxWidth(),
                             )
                             extraPhones.forEachIndexed { idx, extraVal ->
                                 Row(
@@ -1123,7 +1115,7 @@ private fun StudentsSubSection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -1133,7 +1125,7 @@ private fun StudentsSubSection(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(6.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 border = BorderStroke(1.dp, SarthiColors.Border),
                                 modifier = Modifier.width(40.dp).aspectRatio(3f / 4f),
                             ) {

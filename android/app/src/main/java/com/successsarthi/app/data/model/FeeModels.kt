@@ -467,20 +467,159 @@ data class SendFeeReminderRequest(
 )
 
 @Serializable
+data class FeeReminderSmsResultDto(
+    val recipient: String = "",
+    val status: String = "",
+    val duplicate: Boolean? = null,
+    /** Names of missing server settings (never values). */
+    val missing: List<String> = emptyList(),
+)
+
+/** Nested `sms` object returned by POST /api/fees/admin/remind. */
+@Serializable
+data class FeeReminderSmsDto(
+    val status: String = "",
+    val selected: Boolean = true,
+    val recipients: List<String> = emptyList(),
+    val error: String? = null,
+    /** Names of missing server settings when off/unconfigured (never values). */
+    val missing: List<String> = emptyList(),
+    val outboxRecorded: Boolean = false,
+    val results: List<FeeReminderSmsResultDto> = emptyList(),
+)
+
+/**
+ * Staff-only GET /api/sms/status diagnosis: booleans and missing setting
+ * NAMES only. The server never returns key/number/signing-key values.
+ */
+@Serializable
+data class SmsStatusDto(
+    val ok: Boolean = true,
+    val enabled: Boolean = false,
+    val providerConfigured: Boolean = false,
+    val configured: Boolean = false,
+    val missing: List<String> = emptyList(),
+    val webhookConfigured: Boolean = false,
+    val webhookUrlConfigured: Boolean = false,
+    val webhookMissing: List<String> = emptyList(),
+    val fromNumberConfigured: Boolean = false,
+)
+
+@Serializable
 data class FeeReminderResponse(
     val ok: Boolean = true,
     val studentId: String = "",
     val outstandingPaise: Long = 0L,
     val periods: List<String> = emptyList(),
     val emailQueued: Boolean = false,
-    val smsStatus: String? = null,
-    val smsReason: String? = null,
+    val sms: FeeReminderSmsDto? = null,
     val emailStatus: String? = null,
-    val portalNotified: Boolean = false,
+    val emailError: String? = null,
+    val portalSent: Boolean = false,
+    val selectedPhones: List<String> = emptyList(),
+    /** Unknown historical months excluded from this reminder (warn-and-send-known). */
+    val unknownFeePeriods: List<String> = emptyList(),
     val warnings: List<String> = emptyList(),
     val message: String? = null,
     val channels: JsonElement? = null,
-)
+) {
+    // The API nests SMS under `sms:{status,error,missing,recipients}`;
+    // these accessors keep call sites honest instead of parsing nulls
+    // from the old top-level smsStatus/smsReason fields that never existed.
+    val smsStatus: String? get() = sms?.status?.takeIf { it.isNotBlank() }
+    val smsReason: String? get() = sms?.error
+    val smsMissing: List<String> get() = sms?.missing.orEmpty()
+    val portalNotified: Boolean get() = portalSent
+}
+
+/**
+ * One honest SMS outcome label, identical wording to the web helper
+ * smsReminderLabel in src/lib/fees/reminderDiagnostics.ts.
+ */
+fun smsReminderLabel(
+    status: String?,
+    missing: List<String> = emptyList(),
+    error: String? = null,
+    recipientCount: Int = 0,
+    selected: Boolean = true,
+): String {
+    if (!selected) return "Not selected"
+    val numbers = if (recipientCount > 0) " ($recipientCount number(s))" else ""
+    return when (status?.trim().orEmpty()) {
+        "delivered" -> "Delivered to $recipientCount number(s)"
+        "sent" -> "Sent by gateway phone to $recipientCount number(s) (delivery pending)"
+        "queued", "accepted", "processing", "pending" ->
+            "Queued at SMS gateway$numbers — not yet delivered"
+        "disabled" ->
+            if (missing.isNotEmpty()) {
+                "SMS disabled$numbers: missing ${missing.joinToString(", ")} on the server"
+            } else {
+                "SMS disabled$numbers: SMS is off on the server"
+            }
+        "skipped_unconfigured" ->
+            if (missing.isNotEmpty()) {
+                "SMS skipped_unconfigured$numbers: missing ${missing.joinToString(", ")} on the server"
+            } else {
+                "SMS skipped_unconfigured$numbers: SMS is not configured on the server"
+            }
+        "not_selected" -> "Not selected"
+        "failed", "expired" ->
+            if (!error.isNullOrBlank()) "SMS $status$numbers: $error" else "SMS $status$numbers"
+        "" -> "SMS status unknown (server did not report it)"
+        else -> if (!error.isNullOrBlank()) "SMS $status: $error" else "SMS $status"
+    }
+}
+
+/** Pre-send diagnosis wording, identical to web smsDiagnosticsLabel. */
+fun smsDiagnosticsLabel(diagnostics: SmsStatusDto?): String {
+    if (diagnostics == null) return "Checking SMS configuration on the server…"
+    if (diagnostics.configured) {
+        val webhook = if (diagnostics.webhookConfigured) {
+            ""
+        } else {
+            " Webhook is not configured (missing " +
+                diagnostics.webhookMissing.joinToString(", ").ifBlank { "HTTPSMS_WEBHOOK_SIGNING_KEY" } +
+                "), so sent/delivered updates may not arrive."
+        }
+        return "SMS ready: configured on the server. Provider acceptance only means " +
+            "queued at the gateway, not delivered.$webhook"
+    }
+    val recorded = if (diagnostics.enabled) "skipped_unconfigured" else "disabled"
+    val missing = diagnostics.missing.joinToString(", ").ifBlank { "SMS settings" }
+    return "SMS not ready: missing $missing on the server. This reminder will be " +
+        "recorded as $recorded — never faked as sent. Add the missing setting(s) " +
+        "in the production environment and redeploy."
+}
+
+/**
+ * Warn-and-send-known banner, identical wording to web unknownFeeBannerText.
+ * Returns null when no month is unknown. context: billing|reminder|result.
+ */
+fun unknownFeeBannerText(
+    periods: List<String>?,
+    outstandingPaise: Long? = null,
+    context: String = "billing",
+): String? {
+    val periodPattern = Regex("^\\d{4}-(0[1-9]|1[0-2])$")
+    val unknown = periods.orEmpty()
+        .filter { periodPattern.matches(it) }
+        .distinct()
+        .sorted()
+    if (unknown.isEmpty()) return null
+    val labels = unknown.joinToString(", ") { formatPeriodLabel(it) }
+    val total = if (outstandingPaise != null) {
+        "the ${formatPaiseInr(outstandingPaise)} outstanding total"
+    } else {
+        "the outstanding total"
+    }
+    val tail = when (context) {
+        "result" -> "This reminder covered known months only. Admin reconciliation is needed to price the unknown month(s)."
+        "reminder" -> "They will not be included in this reminder; known months can still be sent. Admin reconciliation is needed to price them."
+        else -> "Admin reconciliation is needed to price them; known months can still be reminded."
+    }
+    return "Fee unknown for $labels. These month(s) are excluded from $total " +
+        "and are not priced at today's fee. $tail"
+}
 
 /**
  * Admin fee change for exactly the intended month(s): scope=month uses

@@ -406,7 +406,7 @@ private fun StudentAttendanceReportRow(row: AttendanceDailyRow, sectionsEnabled:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, SarthiColors.Border),
             color = SarthiColors.SurfaceSubtle,
             modifier = Modifier.width(36.dp).aspectRatio(3f / 4f),

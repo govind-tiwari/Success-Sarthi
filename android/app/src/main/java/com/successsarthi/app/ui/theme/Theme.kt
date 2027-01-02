@@ -175,11 +175,29 @@ val SarthiTypography = Typography(
     ),
 )
 
+object SarthiRadius {
+    val control = 8.dp
+    val button = 8.dp
+    val card = 12.dp
+    val dialog = 16.dp
+    val sheet = 24.dp
+    val chip = 999.dp
+}
+
+object SarthiControls {
+    val height = 48.dp
+    val minTouchTarget = 48.dp
+    val horizontalPadding = 14.dp
+    val iconSize = 18.dp
+    val borderWidth = 1.dp
+}
+
 val SarthiShapes = Shapes(
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(24.dp),
+    extraSmall = RoundedCornerShape(SarthiRadius.control),
+    small = RoundedCornerShape(SarthiRadius.control),
+    medium = RoundedCornerShape(SarthiRadius.card),
+    large = RoundedCornerShape(SarthiRadius.dialog),
+    extraLarge = RoundedCornerShape(SarthiRadius.sheet),
 )
 
 @Composable

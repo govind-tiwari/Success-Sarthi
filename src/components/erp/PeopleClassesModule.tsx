@@ -55,7 +55,7 @@ import {
   formatStudentId,
   normalizeEnrollmentType,
   normalizeNfcUid, newRecordId } from '../../lib/erpHelpers';
-import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
+import { parseOptionalNumber, PhoneInput, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 import { reconcileEditingDraft } from '../../lib/snapshotMerge';
 
 interface Props {
@@ -1520,19 +1520,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                       placeholder="Parent / Guardian *"
                       className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs"
                     />
-                    <input
-                      type="tel"
-                      inputMode="tel"
-                      autoComplete="tel"
-                      aria-label="Primary Guardian Mobile Number"
-                      value={stuPhone}
-                      onChange={(e) => {
-                        setStuPhone(e.target.value);
-                        if (stuPhoneErr) setStuPhoneErr(null);
-                      }}
-                      placeholder="Primary Mobile"
-                      className="min-h-[44px] w-full min-w-0 rounded-md border border-slate-300 px-3 py-2 text-xs"
-                    />
+                    <PhoneInput required aria-label="Primary Guardian Mobile Number" value={stuPhone} onChange={(e) => { setStuPhone(e.target.value); if (stuPhoneErr) setStuPhoneErr(null); }} />
                     <select
                       aria-label="NFC Card Status"
                       value={stuCardStatus}
@@ -3378,7 +3366,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
                 ))}
               </select>
               <input aria-label="Guardian name" value={editingAdm.guardianName} onChange={(e) => setEditingAdm({ ...editingAdm, guardianName: e.target.value })} placeholder="Guardian" className="rounded border border-slate-300 px-3 py-1.5" />
-              <input aria-label="Guardian phone" value={editingAdm.phone} onChange={(e) => setEditingAdm({ ...editingAdm, phone: e.target.value })} placeholder="Phone" className="rounded border border-slate-300 px-3 py-1.5" />
+              <PhoneInput aria-label="Guardian phone" value={editingAdm.phone} onChange={(e) => setEditingAdm({ ...editingAdm, phone: e.target.value })} />
               <input aria-label="Guardian email" value={editingAdm.email} onChange={(e) => setEditingAdm({ ...editingAdm, email: e.target.value })} placeholder="Email" className="rounded border border-slate-300 px-3 py-1.5" />
               <select aria-label="Enquiry status" value={editingAdm.status} onChange={(e) => setEditingAdm({ ...editingAdm, status: e.target.value as AdmissionRecord['status'] })} className="rounded border border-slate-300 bg-white px-3 py-1.5">
                 <option value="pending">Pending</option>
@@ -3896,7 +3884,7 @@ export const PeopleClassesModule: React.FC<Props> = ({
             <input aria-label="Staff Google Email" value={stEmail} onChange={(e) => setStEmail(e.target.value)} type="email" placeholder="Google Email (links teacher login)" className="w-full rounded border border-slate-300 px-3 py-2" />
             <input aria-label="Department" value={stDept} onChange={(e) => setStDept(e.target.value)} placeholder="Department" className="w-full rounded border border-slate-300 px-3 py-2" />
             <div className="grid grid-cols-2 gap-2">
-              <input aria-label="Staff phone" value={stPhone} onChange={(e) => setStPhone(e.target.value)} placeholder="Phone" className="rounded border border-slate-300 px-2 py-2" />
+              <PhoneInput aria-label="Staff phone" value={stPhone} onChange={(e) => setStPhone(e.target.value)} />
               <input aria-label="Staff NFC card code" value={stCard} onChange={(e) => setStCard(e.target.value)} placeholder="NFC Card Code" className="rounded border border-slate-300 px-2 py-2 font-mono" />
             </div>
             <input aria-label="Staff NFC hardware UUID" value={stCardUid} onChange={(e) => setStCardUid(e.target.value)} placeholder="NFC Hardware UUID (optional)" className="w-full rounded border border-slate-300 px-3 py-2 font-mono" />

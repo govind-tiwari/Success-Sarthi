@@ -221,7 +221,7 @@ fun SignInDialog(
                                 containerColor = SarthiColors.Navy,
                                 contentColor = Color.White,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -279,7 +279,7 @@ fun SignInDialog(
                                 containerColor = SarthiColors.Navy,
                                 contentColor = Color.White,
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)

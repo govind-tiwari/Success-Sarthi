@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { PhoneInput } from '@/components/ui/FormControls';
 import { ArrowRight, Award, Bell, BookOpen, Camera, CheckCircle2, Crown, Mail, MapPin, Menu, MessageCircle, Phone, Tag, User, X } from 'lucide-react';
 import { SafeImage } from './SafeImage';
 import { MagneticButton, RollingNumberText, WordRevealText } from './ui/motion';
@@ -1032,15 +1033,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </div>
                   <div>
                     <label htmlFor="admission-phone" className="block text-xs font-medium text-slate-700">Mobile Number *</label>
-                    <input
-                      id="admission-phone"
-                      type="tel"
-                      required
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+91 98XXXXXXXX"
-                      className="mt-1.5 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2942] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/15"
-                    />
+                    <PhoneInput id="admission-phone" required aria-label="Mobile Number" value={phone} onChange={(e) => setPhone(e.target.value)} className="mt-1.5" />
                   </div>
                   <div className="sm:col-span-2">
                     <label htmlFor="admission-email" className="block text-xs font-medium text-slate-700">Email Address</label>
