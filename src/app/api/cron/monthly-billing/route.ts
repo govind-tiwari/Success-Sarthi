@@ -7,6 +7,7 @@ import {
   getBillingSettings,
   listAllSchoolIds,
   syncLegacyFeeDueForStudents,
+  fetchAllRows,
 } from '@/lib/server/fees';
 import { notifyMonthlyInvoiceGenerated } from '@/lib/server/notificationTriggers';
 
@@ -73,9 +74,8 @@ async function runMonthlyBillingCron(req: Request) {
       ? String(earliestRows[0].start_period)
       : targetPeriod;
 
-    const allPeriods = listPeriodsBetween(earliest, targetPeriod);
-    // Cap catch-up window to last 12 months per cron run for safety
-    const periods = allPeriods.slice(-12);
+    const periods = listPeriodsBetween(earliest, targetPeriod); // all missed months, no silent cap
+    const periodErrors: Array<{ period: string; error: string }> = [];
 
     let totalCreated = 0;
     let totalSkipped = 0;
@@ -88,7 +88,7 @@ async function runMonthlyBillingCron(req: Request) {
         p_dry_run: false,
       });
 
-      if (error) continue;
+      if (error) { periodErrors.push({ period, error: error.message }); continue; }
 
       const r = (data || {}) as Record<string, unknown>;
       const createdCount = Math.max(0, Math.trunc(Number(r.createdCount || 0)));
@@ -116,11 +116,9 @@ async function runMonthlyBillingCron(req: Request) {
     // from the ledger for all enrolled students, with no silent cap,
     // whether or not invoice generation created rows.
     {
-      const { data: enrollments } = await supabase
-        .from('student_fee_enrollments')
-        .select('student_id')
-        .eq('school_id', schoolId);
-      const studentIds = (enrollments || []).map((e) => String(e.student_id || '')).filter(Boolean);
+      const enrollments = await fetchAllRows<{ student_id: string }>('student_fee_enrollments', (from, to) =>
+        supabase.from('student_fee_enrollments').select('student_id').eq('school_id', schoolId).range(from, to) as any);
+      const studentIds = enrollments.map((e) => String(e.student_id || '')).filter(Boolean);
       await syncLegacyFeeDueForStudents(supabase, schoolId, studentIds);
     }
 
@@ -131,7 +129,8 @@ async function runMonthlyBillingCron(req: Request) {
       totalCreated,
       totalSkipped,
       totalPaise,
-    });
+      periodErrors,
+    } as typeof summary[number]);
   }
 
   return NextResponse.json({

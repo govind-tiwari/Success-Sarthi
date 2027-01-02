@@ -122,7 +122,7 @@ fun AdminStudentFeeOverviewTab(
     val enrollment = overview?.enrollment
     val summary = overview?.summary
     val invoices = overview?.invoices.orEmpty()
-    val unpaidPeriods = invoices.filter { it.status == "unpaid" || it.status == "partial" }.map { it.billingPeriod }
+    val unpaidPeriods = (overview?.feeDto?.monthlyLedger ?: overview?.monthlyLedger)?.rows?.filter { (it.outstandingPaise ?: 0L) > 0L }?.map { it.period }.orEmpty()
     val allGuardianPhones = remember(selectedStudentRecord) {
         if (selectedStudentRecord == null) emptyList()
         else normalizeGuardianPhones(selectedStudentRecord.guardianPhone, selectedStudentRecord.guardianPhones)
@@ -323,6 +323,14 @@ fun AdminStudentFeeOverviewTab(
             }
         }
 
+        FeeLedgerPanel(
+            dto = overview?.feeDto,
+            ledgerFallback = overview?.monthlyLedger,
+            canCorrect = true,
+            onCorrect = { input -> vm?.correctStudentFee(selectedStudentId, input.scope, input.periods, input.effectiveFromPeriod, input.effectiveToPeriod, input.monthlyFeePaise, input.reason, selectedStudentRecord?.className, selectedStudentRecord?.section) },
+            onApplyAdvance = { sourceId, allocations, reason -> vm?.applyAdvance(selectedStudentId, sourceId, allocations, reason) },
+            onReverse = { submissionId, kind, amount, allocations, unallocated, reason -> vm?.reverseOrRefund(selectedStudentId, submissionId, kind, amount, allocations, unallocated, reason) },
+        )
         if (invoices.isNotEmpty()) {
             Surface(
                 color = SarthiColors.SurfaceWhite,
@@ -662,6 +670,13 @@ private fun VerificationQueueCard(
     }
     var rejectReason by remember(sub.id) { mutableStateOf("") }
     var showRejectField by remember(sub.id) { mutableStateOf(false) }
+    var allocationText by remember(sub.id) {
+        mutableStateOf(sub.requestedAllocations.associate { alloc ->
+            val rs = alloc.amountPaise / 100L; val ps = alloc.amountPaise % 100L
+            alloc.period to if (ps == 0L) rs.toString() else "$rs.${ps.toString().padStart(2, '0')}"
+        })
+    }
+    var allowAdvanceOnly by remember(sub.id) { mutableStateOf(false) }
 
     LaunchedEffect(sub.proofStorageKey) {
         if (proofUrl.isNullOrBlank() && sub.proofStorageKey.isNotBlank() && vm != null) {
@@ -743,6 +758,20 @@ private fun VerificationQueueCard(
             }
 
             if (canWrite && sub.status == "pending_verification") {
+                Text("Exact allocation per month (₹); remainder stays unallocated advance", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                sub.billingPeriods.forEach { period ->
+                    OutlinedTextField(
+                        value = allocationText[period].orEmpty(),
+                        onValueChange = { allocationText = allocationText + (period to it) },
+                        label = { Text("${formatPeriodLabel(period)} ($period) ₹") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(checked = allowAdvanceOnly, onCheckedChange = { allowAdvanceOnly = it })
+                    Text("Advance only / excess unallocated", style = MaterialTheme.typography.bodySmall)
+                }
                 SarthiNumericField(
                     value = verifiedAmountText,
                     onValueChange = { verifiedAmountText = it },
@@ -765,7 +794,7 @@ private fun VerificationQueueCard(
                         onClick = {
                             val paise = rupeesTextToPaise(verifiedAmountText) ?: return@Button
                             if (paise > 0L) {
-                                vm?.verifyFeeSubmission(sub.id, paise)
+                                vm?.verifyFeeSubmission(sub.id, paise, allocationsFromText(allocationText).orEmpty(), allowAdvanceOnly)
                             }
                         },
                         enabled = !state.isBusy("fee_verify_${sub.id}"),

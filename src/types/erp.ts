@@ -495,7 +495,7 @@ export type FeeOfferScope = 'global' | 'class' | 'student';
 
 export type FeeInvoiceStatus = 'unpaid' | 'partial' | 'paid' | 'void';
 
-export type FeePaymentSubmissionStatus = 'pending_verification' | 'verified' | 'rejected';
+export type FeePaymentSubmissionStatus = 'pending_verification' | 'verified' | 'rejected' | 'reversed' | 'refunded' | 'partially_refunded';
 
 export interface BillingSettings {
   schoolId: string;
@@ -576,6 +576,12 @@ export interface FeeInvoice {
   amountDuePaise: number;
   amountPaidPaise: number;
   status: FeeInvoiceStatus;
+  /** monthly | opening_balance | adjustment | legacy — non-month kinds never masquerade as a month charge. */
+  invoiceKind?: 'monthly' | 'opening_balance' | 'adjustment' | 'legacy';
+  /** Immutable base as first materialised; corrections live in fee history, not by rewriting this. */
+  originalBaseAmountPaise?: number;
+  classNameAtPeriod?: string;
+  sectionAtPeriod?: string;
   notes?: string;
   createdAt: string;
   updatedAt: string;
@@ -590,6 +596,13 @@ export interface FeePaymentSubmission {
   idempotencyKey: string;
   selectedInvoiceIds: string[];
   selectedPeriods: string[];
+  /** Explicit per-month amounts requested by payer (integer paise). Empty = not stated; never auto-filled. */
+  requestedAllocations?: FeeAllocationInput[];
+  /** Verified amount not allocated to any month (identifiable advance/unallocated). */
+  unallocatedPaise?: number;
+  refundedPaise?: number;
+  reversedPaise?: number;
+  source?: 'portal' | 'counter' | 'advance_apply' | 'legacy';
   offerId?: string | null;
   quotedBasePaise: number;
   quotedDiscountPaise: number;
@@ -611,6 +624,8 @@ export interface FeePaymentSubmission {
   updatedAt: string;
 }
 
+export interface FeeAllocationInput { period: string; amountPaise: number; }
+
 export interface FeePaymentAllocation {
   id: string;
   schoolId: string;
@@ -618,6 +633,10 @@ export interface FeePaymentAllocation {
   invoiceId: string;
   billingPeriod: string;
   allocatedPaise: number;
+  /** payment | advance_applied | reversal | refund — compensating rows are append-only, signed via kind. */
+  allocationKind?: 'payment' | 'advance_applied' | 'reversal' | 'refund';
+  reversalOfAllocationId?: string | null;
+  studentId?: string;
   createdAt: string;
 }
 
@@ -628,7 +647,10 @@ export type FeeLedgerEntryType =
   | 'advance_credit'
   | 'advance_applied'
   | 'late_fee'
-  | 'adjustment';
+  | 'adjustment'
+  | 'payment_reversal'
+  | 'refund'
+  | 'opening_balance';
 
 export interface FeeLedgerEntry {
   id: string;
@@ -641,6 +663,8 @@ export interface FeeLedgerEntry {
   amountPaise: number;
   direction: 'debit' | 'credit';
   description: string;
+  billingPeriod?: string | null;
+  idempotencyKey?: string | null;
   createdBy?: string | null;
   createdAt: string;
 }
@@ -656,6 +680,8 @@ export interface FeeReceipt {
   amountPaise: number;
   discountPaise: number;
   advanceCreditPaise: number;
+  allocations?: FeeAllocationInput[];
+  unallocatedPaise?: number;
   paymentMode: string;
   referenceUtr?: string;
   issuedById?: string | null;
@@ -693,6 +719,11 @@ export interface StudentFinancialSummary {
   /** Periods whose historical applicable fee is unknown (not priced at today's fee). */
   unknownFeePeriods?: string[];
   overAllocatedPaise?: number;
+  unallocatedAdvancePaise?: number;
+  refundedPaise?: number;
+  reversedPaise?: number;
+  /** True when any month fee is unknown: totals exclude those months and must be labelled partial. */
+  totalsIncomplete?: boolean;
 }
 
 // =============================================================================
@@ -765,6 +796,7 @@ export interface MonthlyFeeLedgerRow {
   /** Verified allocations to exactly this month (deduped), or invoice-paid cache if larger. */
   allocatedPaise: number;
   allocationPaise: number;
+  allocations?: Array<{ id: string; submissionId?: string; amountPaise: number; kind?: string }>;
   invoicePaidPaise: number;
   /** max(0, payable - allocated); null when fee unknown. */
   outstandingPaise: number | null;
@@ -794,6 +826,8 @@ export interface MonthlyFeeLedger {
   totalFeePaise: number;
   totalAllocatedPaise: number;
   overAllocatedPaise: number;
+  unallocatedAdvancePaise?: number;
+  nonMonthCreditPaise?: number;
   unknownFeePeriods: string[];
   reconciliation: FeeReconciliationIssue[];
 }

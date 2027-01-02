@@ -1,10 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import {
-  computeEnrollmentInitialPeriod,
-  normalizeAndDedupePhones,
-  previousPeriod,
-} from '@/lib/fees/engine';
+import { computeEnrollmentInitialPeriod, normalizeAndDedupePhones } from '@/lib/fees/engine';
 import { getAuthorizedSchoolId, getServerSupabaseForUat } from '@/lib/server/auth';
 import {
   ensureInvoiceForPeriod,
@@ -18,23 +14,12 @@ import {
   recordBillingAuditLog,
   seedFeeHistoryAtEnrollment,
   requireFeeStaff,
+  currentBillingPeriodIso,
   syncLegacyStudentFeeDue,
   todayDateIso,
 } from '@/lib/server/fees';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-async function findUnusedOpeningPeriod(
-  usedPeriods: Set<string>,
-  startPeriod: string
-): Promise<string> {
-  let cursor = previousPeriod(startPeriod);
-  for (let i = 0; i < 60; i += 1) {
-    if (!usedPeriods.has(cursor)) return cursor;
-    cursor = previousPeriod(cursor);
-  }
-  throw new Error('Could not allocate an unused billing period for opening balance invoice.');
-}
 
 export async function POST(req: Request) {
   const { supabase, errorResponse } = getServerSupabaseForUat();
@@ -157,12 +142,27 @@ export async function POST(req: Request) {
     getStudentRecordFromErp(supabase, effectiveSchoolId, studentId),
     supabase
       .from('student_fee_enrollments')
-      .select('id')
+      .select('*')
       .eq('school_id', effectiveSchoolId)
       .eq('student_id', studentId)
       .maybeSingle(),
   ]);
 
+  const existingEnrollment = existingEnrollRes.data ? mapStudentFeeEnrollment(existingEnrollRes.data as Record<string, unknown>) : null;
+  const isAdmin = ['owner','super_admin','superadmin'].includes(String(user.role).toLowerCase().replace(/[\s-]/g,'_'));
+  if (existingEnrollment && !isAdmin) {
+    const changesHistory = existingEnrollment.monthlyFeePaise !== monthlyFeePaise
+      || existingEnrollment.enrollmentDate !== joiningDate
+      || existingEnrollment.startPeriod !== startPeriod
+      || openingBalancePaise > 0;
+    if (changesHistory) {
+      return NextResponse.json({ error: 'Only an admin can change fee/joining/start month or opening balance for an already-enrolled student; use fee correction with reason.' }, { status: 403 });
+    }
+  }
+  if (existingEnrollment && isAdmin && (existingEnrollment.monthlyFeePaise !== monthlyFeePaise || existingEnrollment.enrollmentDate !== joiningDate || existingEnrollment.startPeriod !== startPeriod)
+      && !String(body.reason || '').trim()) {
+    return NextResponse.json({ error: 'A reason is required when changing fee/joining/start month for an enrolled student.' }, { status: 400 });
+  }
   const studentName = String(body.studentName || erpStudent?.name || studentId).trim().slice(0, 160);
   const className = String(body.className || erpStudent?.className || '').trim().slice(0, 80);
   const section = String(body.section || erpStudent?.section || '').trim().slice(0, 40);
@@ -203,7 +203,7 @@ export async function POST(req: Request) {
 
   const enrollment = mapStudentFeeEnrollment(enrollmentRow as Record<string, unknown>);
   const generateInitial =
-    body.generateInitialInvoice !== false && isActive && status === 'active' && monthlyFeePaise > 0;
+    body.generateInitialInvoice !== false && isActive && status === 'active' && monthlyFeePaise > 0 && startPeriod <= currentBillingPeriodIso();
 
   let initialInvoice = null;
   let initialInvoiceCreated = false;
@@ -212,12 +212,18 @@ export async function POST(req: Request) {
 
   const settings = generateInitial ? await getBillingSettings(supabase, effectiveSchoolId) : null;
 
+  const feeHistorySeed = await seedFeeHistoryAtEnrollment(supabase, {
+    schoolId: effectiveSchoolId, studentId, className, section, monthlyFeePaise, startPeriod,
+    isSpecialFee: body.isSpecialFee === true, actorId: user.internalUserId,
+    actorName: user.displayName || user.email || user.role, actorRole: user.role,
+  });
   if (generateInitial && settings) {
     const invResult = await ensureInvoiceForPeriod(supabase, {
       schoolId: effectiveSchoolId,
       studentId,
       studentName,
       className,
+      section,
       billingPeriod: startPeriod,
       monthlyFeePaise,
       // Joining month is due on the joining date; later months on the 1st.
@@ -232,87 +238,15 @@ export async function POST(req: Request) {
     initialInvoiceCreated = invResult.created;
   }
 
-  const feeHistorySeed = await seedFeeHistoryAtEnrollment(supabase, {
-    schoolId: effectiveSchoolId,
-    studentId,
-    className,
-    section,
-    monthlyFeePaise,
-    startPeriod,
-    isSpecialFee: body.isSpecialFee === true,
-    actorId: user.internalUserId,
-    actorName: user.displayName || user.email || user.role,
-    actorRole: user.role,
-  });
-
   if (openingBalancePaise > 0) {
-    const { data: existingInvoices } = await supabase
-      .from('fee_invoices')
-      .select('*')
-      .eq('school_id', effectiveSchoolId)
-      .eq('student_id', studentId);
-
-    const existingOpening = (existingInvoices || []).find((inv) =>
-      String(inv.notes || '').includes('[OPENING_BALANCE]')
-    );
-
-    if (existingOpening) {
-      openingInvoice = mapFeeInvoice(existingOpening as Record<string, unknown>);
-      openingInvoiceCreated = false;
-    } else {
-      const usedPeriods = new Set<string>(
-        (existingInvoices || []).map((inv) => String(inv.billing_period || ''))
-      );
-      if (initialInvoice?.billingPeriod) {
-        usedPeriods.add(initialInvoice.billingPeriod);
-      }
-      const openingPeriod = await findUnusedOpeningPeriod(usedPeriods, startPeriod);
-      const openingInvoiceId = `inv_${randomBytes(8).toString('hex')}`;
-      const openingNotes = `Opening / Lump-Sum Balance [OPENING_BALANCE]${notes ? ` — ${notes}` : ''}`.slice(0, 600);
-
-      const { data: insertedOpening, error: openingErr } = await supabase
-        .from('fee_invoices')
-        .insert({
-          id: openingInvoiceId,
-          school_id: effectiveSchoolId,
-          student_id: studentId,
-          student_name: studentName,
-          class_name: className,
-          billing_period: openingPeriod,
-          due_date: joiningDate,
-          base_amount_paise: openingBalancePaise,
-          discount_paise: 0,
-          late_fee_paise: 0,
-          amount_due_paise: openingBalancePaise,
-          amount_paid_paise: 0,
-          status: 'unpaid',
-          notes: openingNotes,
-        })
-        .select('*')
-        .single();
-
-      if (openingErr) {
-        return NextResponse.json(
-          { error: openingErr.message || 'Failed to create opening balance invoice.' },
-          { status: 500 }
-        );
-      }
-
-      openingInvoice = mapFeeInvoice(insertedOpening as Record<string, unknown>);
-      openingInvoiceCreated = true;
-
-      await supabase.from('fee_ledger_entries').insert({
-        id: `led_${randomBytes(8).toString('hex')}`,
-        school_id: effectiveSchoolId,
-        student_id: studentId,
-        invoice_id: openingInvoice.id,
-        entry_type: 'adjustment',
-        amount_paise: openingBalancePaise,
-        direction: 'debit',
-        description: `Opening / lump-sum balance recorded at enrollment (${openingPeriod})`,
-        created_by: user.internalUserId,
-      });
-    }
+    const { error: openingErr } = await supabase.rpc('record_fee_adjustment_v2', {
+      p_school_id: effectiveSchoolId, p_student_id: studentId, p_signed_amount_paise: openingBalancePaise,
+      p_kind: 'opening_balance', p_reason: String(body.reason || 'Opening balance recorded at enrollment').slice(0,500),
+      p_actor_id: user.internalUserId, p_actor_name: user.displayName || user.email || user.role, p_actor_role: user.role,
+      p_idempotency_key: `enroll-opening:${studentId}:${openingBalancePaise}`,
+    });
+    if (openingErr) return NextResponse.json({ error: openingErr.message }, { status: 400 });
+    openingInvoiceCreated = true; // non-month ledger entry, no fake-period invoice
   }
 
   // Persist admission & optional contact metadata cleanly onto ERP student record
@@ -322,12 +256,7 @@ export async function POST(req: Request) {
       admissionType,
       joiningDate,
       pendingFromMonth: startPeriod,
-      openingBalancePaise:
-        openingBalancePaise > 0
-          ? openingInvoice && !openingInvoiceCreated
-            ? openingInvoice.baseAmountPaise
-            : openingBalancePaise
-          : erpStudent.openingBalancePaise ?? 0,
+      openingBalancePaise: openingBalancePaise > 0 ? openingBalancePaise : erpStudent.openingBalancePaise ?? 0,
     };
     if (normalizedGuardianPhones !== undefined) {
       updatedStudentData.guardianPhones = normalizedGuardianPhones;

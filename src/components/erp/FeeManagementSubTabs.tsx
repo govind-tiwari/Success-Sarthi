@@ -68,6 +68,8 @@ import type {
 } from '../../types/erp';
 import { parseOptionalNumber, PremiumDateInput, PremiumNumberInput, validateNumericDraft } from '@/components/ui/FormControls';
 import { useVersionSyncRefresh } from '../../lib/sync/useVersionSync';
+import { FeeLedgerPanel, allocationsFromEditor, rupeesTextToPaise } from './FeeLedgerPanel';
+import type { FeeLedgerDto } from '../../lib/fees/dto';
 import {
   mergeAuthoritativeRecord,
   reconcileEditingDraft,
@@ -197,6 +199,8 @@ function normalizeSubmission(raw: Record<string, unknown>): FeePaymentSubmission
     idempotencyKey: String(raw.idempotencyKey ?? ''),
     selectedInvoiceIds,
     selectedPeriods,
+    requestedAllocations: Array.isArray(raw.requestedAllocations) ? raw.requestedAllocations as FeePaymentSubmission['requestedAllocations'] : [],
+    unallocatedPaise: Number(raw.unallocatedPaise ?? 0),
     offerId: raw.offerId ? String(raw.offerId) : null,
     quotedBasePaise: Number(raw.quotedBasePaise ?? submittedAmount),
     quotedDiscountPaise: Number(raw.quotedDiscountPaise ?? 0),
@@ -362,6 +366,7 @@ interface StudentOverviewResponse {
   offers?: FeeOffer[];
   auditLogs?: BillingAuditLog[];
   monthlyLedger?: MonthlyFeeLedger | null;
+  feeDto?: FeeLedgerDto | null;
   reconciliation?: FeeReconciliationIssue[];
 }
 
@@ -850,8 +855,9 @@ const StudentBillingOverviewTab: React.FC<{
 
   const buildPrefilledReminderMessage = () => {
     const resolvedSchool = schoolName?.trim() || 'Success Sarthi';
-    const breakdown = unpaidInvoices
-      .map((inv) => `${inv.billingPeriod}: ${formatPaiseInr(Math.max(0, inv.amountDuePaise - inv.amountPaidPaise))}`)
+    const breakdown = (data?.monthlyLedger?.rows || [])
+      .filter((r) => (r.outstandingPaise ?? 0) > 0)
+      .map((r) => `${r.period}: ${formatPaiseInr(r.outstandingPaise || 0)}`)
       .join(', ');
     const breakdownText = breakdown ? ` Month-wise pending: ${breakdown}.` : '';
     return `Dear Parent, this is a fee payment reminder from ${resolvedSchool} for ${studentDisplayName}. Total outstanding amount: ${formatPaiseInr(summary.outstandingPaise)}.${breakdownText} Kindly clear the dues at your earliest convenience via the Student Portal or school office. Thank you.`;
@@ -1289,6 +1295,23 @@ const StudentBillingOverviewTab: React.FC<{
               </p>
             </div>
           </div>
+
+          <FeeLedgerPanel dto={data?.feeDto || null} ledger={data?.monthlyLedger || null} canCorrect={canEditJoining}
+            onCorrect={async (input) => {
+              await feeApiFetch(`/api/fees/admin/students/${encodeURIComponent(selectedStudentId)}`, {
+                method: 'PATCH', body: JSON.stringify({ schoolId, reason: input.reason, feeChange: { ...input, idempotencyKey: `fee-change-${selectedStudentId}-${Date.now()}` } }),
+              });
+              setFeedback({ tone: 'ok', text: 'Fee correction applied; dues recalculated from month ledger.' });
+              await loadOverview(selectedStudentId);
+            }}
+            onApplyAdvance={async (sourceSubmissionId, allocations, reason) => {
+              await feeApiFetch('/api/fees/admin/advance/apply', { method: 'POST', body: JSON.stringify({ schoolId, studentId: selectedStudentId, sourceSubmissionId, allocations, reason, idempotencyKey: `advance-${sourceSubmissionId}-${Date.now()}` }) });
+              await loadOverview(selectedStudentId);
+            }}
+            onReverse={async (submissionId, kind, amountPaise, allocations, unallocatedPaise, reason) => {
+              await feeApiFetch(`/api/fees/admin/submissions/${encodeURIComponent(submissionId)}/reverse`, { method: 'POST', body: JSON.stringify({ schoolId, kind, amountPaise, allocations, unallocatedPaise, reason, idempotencyKey: `${kind}-${submissionId}-${Date.now()}` }) });
+              await loadOverview(selectedStudentId);
+            }} />
 
           {/* Active Eligible Offers */}
           {offers.length > 0 && (
@@ -1964,6 +1987,8 @@ const PendingVerificationsTab: React.FC<{
   // Verify modal
   const [verifyTarget, setVerifyTarget] = useState<FeePaymentSubmission | null>(null);
   const [verifyAmountRupees, setVerifyAmountRupees] = useState('');
+  const [verifyAllocText, setVerifyAllocText] = useState<Record<string,string>>({});
+  const [verifyAllowAdvance, setVerifyAllowAdvance] = useState(false);
   const [verifying, setVerifying] = useState(false);
 
   // Reject modal
@@ -2099,6 +2124,8 @@ const PendingVerificationsTab: React.FC<{
     setSubmissionDialogStaleNotice(null);
     setVerifyTarget(sub);
     setVerifyAmountRupees(String(paiseToRupees(sub.submittedAmountPaise)));
+    setVerifyAllocText(Object.fromEntries((sub.requestedAllocations || []).map((a) => [a.period, String(paiseToRupees(a.amountPaise))])));
+    setVerifyAllowAdvance(false);
   };
 
   const handleVerifyConfirm = async (e: React.FormEvent) => {
@@ -2129,7 +2156,7 @@ const PendingVerificationsTab: React.FC<{
         `/api/fees/admin/submissions/${encodeURIComponent(verifyTarget.id)}/verify`,
         {
           method: 'POST',
-          body: JSON.stringify({ schoolId, verifiedAmountPaise }),
+          body: JSON.stringify({ schoolId, verifiedAmountPaise, allocations: allocationsFromEditor(verifyAllocText) || [], allowUnallocatedOnly: verifyAllowAdvance, idempotencyKey: `verify-${verifyTarget.id}` }),
         }
       );
       const receiptNo = res.receiptNumber || res.receipt?.receiptNumber;
@@ -2424,7 +2451,7 @@ const PendingVerificationsTab: React.FC<{
               <FeedbackAlert feedback={{ tone: 'info', text: submissionDialogStaleNotice }} />
             )}
             <p className="text-slate-600">
-              Confirm the amount actually received in the school bank/UPI account. This action is atomic and will generate an official receipt and allocate funds chronologically across selected invoices.
+              Confirm the amount actually received in the school bank/UPI account. This action is atomic and will generate an official receipt and allocate exactly the per-month amounts below; any excess stays identifiable unallocated advance.
             </p>
             <div className="rounded-md bg-slate-50 border border-slate-200 p-3 space-y-1">
               <p>
@@ -2455,6 +2482,18 @@ const PendingVerificationsTab: React.FC<{
                 onChange={(e) => setVerifyAmountRupees(e.target.value)}
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
               />
+            </div>
+            <div className="space-y-2">
+              <p className="font-medium text-slate-700">Exact allocation per month (₹)</p>
+              {verifyTarget.selectedPeriods.map((period) => (
+                <label key={period} className="flex items-center gap-2">
+                  <span className="w-24 font-mono">{period}</span>
+                  <input aria-label={`Verify allocation ${period}`} inputMode="decimal" className="w-32 rounded-md border border-slate-300 px-2 py-1.5"
+                    value={verifyAllocText[period] ?? ''} onChange={(e) => setVerifyAllocText({ ...verifyAllocText, [period]: e.target.value })} />
+                </label>
+              ))}
+              <label className="flex items-center gap-2"><input type="checkbox" checked={verifyAllowAdvance} onChange={(e) => setVerifyAllowAdvance(e.target.checked)} /> Advance-only / excess stays unallocated</label>
+              <p className="text-slate-500">Allocated {formatPaiseInr((allocationsFromEditor(verifyAllocText) || []).reduce((a,b)=>a+b.amountPaise,0))} of verified {verifyAmountRupees ? formatPaiseInr(rupeesTextToPaise(verifyAmountRupees) || 0) : '—'}; remainder is unallocated advance.</p>
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button

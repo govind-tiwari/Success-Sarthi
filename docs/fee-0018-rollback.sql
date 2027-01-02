@@ -1,0 +1,14 @@
+-- Rollback for 0018 (manual, reviewed; NOT a migration, never auto-run).
+-- Data written by v2 RPCs (allocations, refunds, history) is financial
+-- history: do NOT delete it. Rollback only restores callable surface:
+-- 1) Restore verify_payment_submission / generate_monthly_invoices /
+--    resolve_fee_paise bodies from 0012/0017 (app must stop calling v2 first).
+-- 2) Optionally drop v2 functions and fee_operations AFTER exporting audit:
+--    drop function if exists public.verify_payment_submission_v2(text,text,bigint,jsonb,boolean,text,text,text,text);
+--    drop function if exists public.apply_advance_payment(text,text,text,jsonb,text,text,text,text,text);
+--    drop function if exists public.reverse_or_refund_payment(text,text,bigint,text,jsonb,bigint,text,text,text,text,text);
+--    drop function if exists public.apply_fee_change_v2(text,text,text,bigint,text[],text,text,text,text,text,text,text,text,text);
+--    drop function if exists public.record_counter_payment_v2(text,text,text,text,bigint,jsonb,boolean,text,text,text,text,text,text);
+--    drop function if exists public.record_fee_adjustment_v2(text,text,bigint,text,text,text,text,text,text);
+--    drop function if exists public.materialise_monthly_invoice_v2(text,text,text,text,text,text,bigint,date,text);
+-- Additive columns/tables are left in place (harmless, preserves history).

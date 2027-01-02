@@ -13,6 +13,7 @@ import com.successsarthi.app.data.model.AdmissionSubmitResult
 import com.successsarthi.app.data.model.AllocatedStudentIdResult
 import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeAllocationInputDto
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
@@ -29,6 +30,7 @@ import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.SendFeeReminderRequest
+import com.successsarthi.app.data.model.StudentFeeUpdateRequest
 import com.successsarthi.app.data.model.SmsStatusDto
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
@@ -234,7 +236,14 @@ interface SchoolRepository {
         idToken: String,
         submissionId: String,
         verifiedAmountPaise: Long,
+        allocations: List<FeeAllocationInputDto> = emptyList(),
+        allowUnallocatedOnly: Boolean = false,
     ): FeePaymentSubmissionDto
+
+    suspend fun updateStudentFee(idToken: String, studentId: String, request: StudentFeeUpdateRequest)
+    suspend fun applyAdvance(idToken: String, studentId: String, sourceSubmissionId: String, allocations: List<FeeAllocationInputDto>, reason: String)
+    suspend fun reverseOrRefund(idToken: String, submissionId: String, kind: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, unallocatedPaise: Long, reason: String)
+    suspend fun recordCounterPayment(idToken: String, studentId: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, paymentMode: String, idempotencyKey: String)
 
     suspend fun rejectFeeSubmission(
         idToken: String,

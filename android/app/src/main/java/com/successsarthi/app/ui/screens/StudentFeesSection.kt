@@ -210,6 +210,7 @@ private fun StudentFeesDashboardCard(
     }
 
     var selectedPeriods by remember { mutableStateOf<List<String>>(emptyList()) }
+    var allocationText by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var selectedOfferId by remember { mutableStateOf<String?>(null) }
     var isAdvanceMode by remember { mutableStateOf(false) }
 
@@ -242,12 +243,7 @@ private fun StudentFeesDashboardCard(
         }
     }
 
-    // Auto-select first unpaid invoice on initial load
-    LaunchedEffect(unpaidInvoices) {
-        if (selectedPeriods.isEmpty() && unpaidInvoices.isNotEmpty() && !isAdvanceMode) {
-            selectedPeriods = listOf(unpaidInvoices.first().billingPeriod)
-        }
-    }
+    // No auto-selection: payer explicitly chooses months and exact amounts.
 
     // Recompute quote whenever selected periods or offer changes
     LaunchedEffect(selectedPeriods, selectedOfferId, student.id, student.className) {
@@ -552,6 +548,7 @@ private fun StudentFeesDashboardCard(
             }
         }
 
+        FeeLedgerPanel(dto = overview?.feeDto, ledgerFallback = overview?.monthlyLedger)
         // Monthly Dues Multi-Month Selector & Advance Payment
         Surface(
             color = SarthiColors.SurfaceWhite,
@@ -676,6 +673,13 @@ private fun StudentFeesDashboardCard(
                     }
                 }
 
+                if (!isAdvanceMode) {
+                    Text("Exact amount for each month (₹)", style = MaterialTheme.typography.labelLarge, color = SarthiColors.Navy)
+                    FeeAllocationEditor(overview?.feeDto?.monthlyLedger ?: overview?.monthlyLedger, allocationText) { values ->
+                        allocationText = values
+                        selectedPeriods = values.filterValues { it.isNotBlank() }.keys.sorted()
+                    }
+                }
                 // Transparent Quote Breakdown
                 if (state.feeQuoteLoading) {
                     Row(
@@ -969,6 +973,7 @@ private fun StudentFeesDashboardCard(
                         val paise = rupeesTextToPaise(amountInput)
                         when {
                             selectedPeriods.isEmpty() -> submitError = "Select at least one billing month."
+                            !isAdvanceMode && allocationsFromText(allocationText).isNullOrEmpty() -> submitError = "Enter exact amount for each selected month."
                             utrRef.isBlank() -> submitError = "Enter the UTR / payment reference number."
                             paise == null || paise <= 0L -> submitError = "Enter a valid positive amount."
                             !isValidIsoDateOrBlank(paymentDate.trim()) ->
@@ -987,6 +992,11 @@ private fun StudentFeesDashboardCard(
                                         proofStorageKey = uploadedProof?.key?.takeIf { it.isNotBlank() },
                                         remarks = remarks.takeIf { it.isNotBlank() },
                                         isAdvance = isAdvanceMode,
+                                        allowUnallocatedOnly = isAdvanceMode && selectedPeriods.isEmpty(),
+                                        allocations = if (isAdvanceMode) selectedPeriods.map { period ->
+                                            val item = quote?.lineItems?.firstOrNull { it.billingPeriod == period }
+                                            com.successsarthi.app.data.model.FeeAllocationInputDto(period, item?.amountPaise ?: 0L)
+                                        }.filter { it.amountPaise > 0L } else allocationsFromText(allocationText).orEmpty(),
                                         idempotencyKey = draftIdempotencyKey,
                                     )
                                 ) { res ->

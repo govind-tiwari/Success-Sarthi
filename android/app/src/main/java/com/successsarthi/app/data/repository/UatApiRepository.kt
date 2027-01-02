@@ -15,6 +15,7 @@ import com.successsarthi.app.data.model.AllocatedStudentIdResult
 import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.BillingSettingsEnvelope
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeAllocationInputDto
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeeOfferEnvelope
 import com.successsarthi.app.data.model.FeeOffersEnvelope
@@ -38,6 +39,7 @@ import com.successsarthi.app.data.model.R2PresignDownloadResponse
 import com.successsarthi.app.data.model.R2PresignUploadResponse
 import com.successsarthi.app.data.model.SchoolSettings
 import com.successsarthi.app.data.model.SendFeeReminderRequest
+import com.successsarthi.app.data.model.StudentFeeUpdateRequest
 import com.successsarthi.app.data.model.StudentChangePasswordResponse
 import com.successsarthi.app.data.model.StudentFeeOverviewResponse
 import com.successsarthi.app.data.model.StudentLoginResponse
@@ -776,10 +778,15 @@ class UatApiRepository(
         idToken: String,
         submissionId: String,
         verifiedAmountPaise: Long,
+        allocations: List<FeeAllocationInputDto>,
+        allowUnallocatedOnly: Boolean,
     ): FeePaymentSubmissionDto {
         val payload = buildJsonObject {
             put("schoolId", schoolId)
             put("verifiedAmountPaise", verifiedAmountPaise)
+            put("allocations", api.json.encodeToJsonElement(ListSerializer(FeeAllocationInputDto.serializer()), allocations))
+            put("allowUnallocatedOnly", allowUnallocatedOnly)
+            put("idempotencyKey", "verify-$submissionId")
         }.toString()
         val raw = api.post(
             "/api/fees/admin/submissions/${enc(submissionId)}/verify",
@@ -864,6 +871,35 @@ class UatApiRepository(
         return api.json.decodeFromString(SmsStatusDto.serializer(), raw)
     }
 
+    override suspend fun updateStudentFee(idToken: String, studentId: String, request: StudentFeeUpdateRequest) {
+        val payload = api.json.encodeToString(StudentFeeUpdateRequest.serializer(), request.copy(schoolId = request.schoolId.ifBlank { schoolId }))
+        api.patch("/api/fees/admin/students/${enc(studentId)}", payload, bearerToken = idToken)
+    }
+    override suspend fun applyAdvance(idToken: String, studentId: String, sourceSubmissionId: String, allocations: List<FeeAllocationInputDto>, reason: String) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId); put("studentId", studentId); put("sourceSubmissionId", sourceSubmissionId)
+            put("allocations", api.json.encodeToJsonElement(ListSerializer(FeeAllocationInputDto.serializer()), allocations))
+            put("reason", reason); put("idempotencyKey", "advance-$sourceSubmissionId-${System.currentTimeMillis()}")
+        }.toString()
+        api.post("/api/fees/admin/advance/apply", payload, bearerToken = idToken)
+    }
+    override suspend fun reverseOrRefund(idToken: String, submissionId: String, kind: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, unallocatedPaise: Long, reason: String) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId); put("kind", kind); put("amountPaise", amountPaise)
+            put("allocations", api.json.encodeToJsonElement(ListSerializer(FeeAllocationInputDto.serializer()), allocations))
+            put("unallocatedPaise", unallocatedPaise); put("reason", reason)
+            put("idempotencyKey", "$kind-$submissionId-${System.currentTimeMillis()}")
+        }.toString()
+        api.post("/api/fees/admin/submissions/${enc(submissionId)}/reverse", payload, bearerToken = idToken)
+    }
+    override suspend fun recordCounterPayment(idToken: String, studentId: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, paymentMode: String, idempotencyKey: String) {
+        val payload = buildJsonObject {
+            put("schoolId", schoolId); put("studentId", studentId); put("amountPaise", amountPaise)
+            put("allocations", api.json.encodeToJsonElement(ListSerializer(FeeAllocationInputDto.serializer()), allocations))
+            put("paymentMode", paymentMode); put("idempotencyKey", idempotencyKey)
+        }.toString()
+        api.post("/api/fees/admin/counter", payload, bearerToken = idToken)
+    }
     override suspend fun loadFeeReceipt(
         bearerToken: String,
         receiptId: String,

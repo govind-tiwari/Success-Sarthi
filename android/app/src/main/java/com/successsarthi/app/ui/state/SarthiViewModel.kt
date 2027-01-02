@@ -28,6 +28,7 @@ import com.successsarthi.app.data.model.BillLineItem
 import com.successsarthi.app.data.model.BillingSettingsDto
 import com.successsarthi.app.data.model.CardReaderDevice
 import com.successsarthi.app.data.model.ErpSnapshot
+import com.successsarthi.app.data.model.FeeAllocationInputDto
 import com.successsarthi.app.data.model.FeeBill
 import com.successsarthi.app.data.model.FeeOfferDto
 import com.successsarthi.app.data.model.FeePaymentSubmissionDto
@@ -35,7 +36,9 @@ import com.successsarthi.app.data.model.FeePaymentSubmissionRequest
 import com.successsarthi.app.data.model.FeeQuoteDto
 import com.successsarthi.app.data.model.FeeQuoteRequest
 import com.successsarthi.app.data.model.FeeReceiptDto
+import com.successsarthi.app.data.model.FeeChangeRequestDto
 import com.successsarthi.app.data.model.FeeReminderResponse
+import com.successsarthi.app.data.model.StudentFeeUpdateRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingRequest
 import com.successsarthi.app.data.model.GenerateMonthlyBillingResponse
 import com.successsarthi.app.data.model.HealthStatus
@@ -3645,7 +3648,7 @@ class SarthiViewModel(
                         schoolId = schoolId,
                         studentId = studentId,
                         className = className,
-                        billingPeriods = billingPeriods,
+                        billingPeriods = emptyList(), // server derives pending months/amount from ledger
                         offerId = offerId?.takeIf { it.isNotBlank() },
                     ),
                     bearerToken = bearer,
@@ -3909,6 +3912,8 @@ class SarthiViewModel(
     fun verifyFeeSubmission(
         submissionId: String,
         verifiedAmountPaise: Long,
+        allocations: List<FeeAllocationInputDto> = emptyList(),
+        allowUnallocatedOnly: Boolean = false,
         onResult: (Boolean) -> Unit = {},
     ) {
         if (blockIfRolePreviewing()) { onResult(false); return }
@@ -3918,7 +3923,7 @@ class SarthiViewModel(
             setBusy("fee_verify_$submissionId", true)
             try {
                 val token = maybeRefreshStaffToken(session).idToken
-                val updated = repo.verifyFeeSubmission(token, submissionId, verifiedAmountPaise)
+                val updated = repo.verifyFeeSubmission(token, submissionId, verifiedAmountPaise, allocations, allowUnallocatedOnly)
                 _uiState.update { prev ->
                     prev.copy(
                         adminFeeSubmissions = prev.adminFeeSubmissions.map { existing ->
@@ -3949,6 +3954,58 @@ class SarthiViewModel(
         }
     }
 
+    fun correctStudentFee(studentId: String, scope: String, periods: List<String>, effectiveFromPeriod: String?, effectiveToPeriod: String?, monthlyFeePaise: Long, reason: String, className: String? = null, section: String? = null) {
+        if (blockIfRolePreviewing()) return
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.updateStudentFee(token, studentId, StudentFeeUpdateRequest(
+                    schoolId = _uiState.value.envConfig.schoolId,
+                    feeChange = FeeChangeRequestDto(scope, periods, effectiveFromPeriod, effectiveToPeriod, monthlyFeePaise, className, section, reason, "fee-change-$studentId-${System.currentTimeMillis()}"),
+                    reason = reason,
+                ))
+                _uiState.update { it.copy(statusMessage = "Fee corrected; ledger refreshed.", adminFeeError = null) }
+                loadAdminStudentFeeOverview(studentId)
+            } catch (e: Exception) { _uiState.update { it.copy(adminFeeError = e.message ?: "Fee correction failed.") } }
+        }
+    }
+    fun applyAdvance(studentId: String, sourceSubmissionId: String, allocations: List<FeeAllocationInputDto>, reason: String) {
+        if (blockIfRolePreviewing()) return
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.applyAdvance(token, studentId, sourceSubmissionId, allocations, reason)
+                _uiState.update { it.copy(statusMessage = "Advance applied to selected months.", adminFeeError = null) }
+                loadAdminStudentFeeOverview(studentId)
+            } catch (e: Exception) { _uiState.update { it.copy(adminFeeError = e.message ?: "Advance apply failed.") } }
+        }
+    }
+    fun reverseOrRefund(studentId: String, submissionId: String, kind: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, unallocatedPaise: Long, reason: String) {
+        if (blockIfRolePreviewing()) return
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.reverseOrRefund(token, submissionId, kind, amountPaise, allocations, unallocatedPaise, reason)
+                _uiState.update { it.copy(statusMessage = "Payment $kind recorded; original preserved.", adminFeeError = null) }
+                loadAdminStudentFeeOverview(studentId)
+            } catch (e: Exception) { _uiState.update { it.copy(adminFeeError = e.message ?: "Refund/reversal failed.") } }
+        }
+    }
+    fun recordCounterPayment(studentId: String, amountPaise: Long, allocations: List<FeeAllocationInputDto>, paymentMode: String = "cash") {
+        if (blockIfRolePreviewing()) return
+        val session = _uiState.value.staffSession ?: return
+        viewModelScope.launch {
+            try {
+                val token = maybeRefreshStaffToken(session).idToken
+                repo.recordCounterPayment(token, studentId, amountPaise, allocations, paymentMode, "counter-$studentId-${System.currentTimeMillis()}")
+                _uiState.update { it.copy(statusMessage = "Counter payment allocated to selected months.", adminFeeError = null) }
+                loadAdminStudentFeeOverview(studentId)
+            } catch (e: Exception) { _uiState.update { it.copy(adminFeeError = e.message ?: "Counter payment failed.") } }
+        }
+    }
     fun rejectFeeSubmission(
         submissionId: String,
         reason: String,
@@ -4097,7 +4154,7 @@ class SarthiViewModel(
                     SendFeeReminderRequest(
                         schoolId = _uiState.value.envConfig.schoolId,
                         studentId = studentId,
-                        billingPeriods = billingPeriods,
+                        billingPeriods = emptyList(), // server derives pending months/amount from ledger
                         message = cleanedMsg,
                         customMessage = cleanedMsg,
                         selectedPhones = cleanedPhones.takeIf { it.isNotEmpty() },

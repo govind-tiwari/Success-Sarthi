@@ -1758,21 +1758,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       });
     }
 
-    if (bill.status === 'paid') {
-      const tuitionTotal = bill.items
-        .filter((i) => !i.sku)
-        .reduce((sum, i) => sum + i.price * i.qty, 0);
-      if (tuitionTotal > 0) {
-        setStudents((prev) => {
-          const next = prev.map((s) =>
-            s.id === bill.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - tuitionTotal) } : s
-          );
-          const updatedStu = next.find((s) => s.id === bill.studentId);
-          if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
-          return next;
-        });
-      }
-    }
+    // Tuition dues are settled only by counter API allocations; bill record never mutates feeDue.
   };
 
   const handleMarkBillPaid = (billId: string, billOverride?: FeeBill) => {
@@ -1786,19 +1772,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
     );
     persistOne('bills', updated, updated.billNumber);
 
-    const tuitionTotal = target.items
-      .filter((i) => !i.sku)
-      .reduce((sum, i) => sum + i.price * i.qty, 0);
-    if (tuitionTotal > 0) {
-      setStudents((prev) => {
-        const next = prev.map((s) =>
-          s.id === target.studentId ? { ...s, feeDue: Math.max(0, s.feeDue - tuitionTotal) } : s
-        );
-        const updatedStu = next.find((s) => s.id === target.studentId);
-        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
-        return next;
-      });
-    }
+    // Marking a store bill paid does not settle month tuition; use counter allocation.
   };
 
   const handleReturnBill = (billId: string, reason: string) => {
@@ -1824,20 +1798,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       });
     }
 
-    // Re-open tuition due amount for non-inventory lines
-    const tuitionReturned = target.items
-      .filter((i) => !i.sku)
-      .reduce((sum, i) => sum + i.price * i.qty, 0);
-    if (tuitionReturned > 0) {
-      setStudents((prev) => {
-        const next = prev.map((s) =>
-          s.id === target.studentId ? { ...s, feeDue: s.feeDue + tuitionReturned } : s
-        );
-        const updatedStu = next.find((s) => s.id === target.studentId);
-        if (updatedStu) persistOne('students', updatedStu, updatedStu.loginId);
-        return next;
-      });
-    }
+    // Returning a bill does not resurrect tuition due; admin reversal/refund is compensating.
     addAudit('RETURN_BILL', 'bill', target.billNumber, reason);
   };
 
@@ -1858,7 +1819,7 @@ export default function App({ initialPublicData = null }: AppProps = {}) {
       guardianPhone: adm.phone,
       parentalConsent: false,
       status: 'active',
-      feeDue: clsMatch?.monthlyFee ?? 3000,
+      feeDue: 0, // authoritative ledger sync sets dues; never invent a fee
       attendancePct: 100,
       lastRemarks: `Converted from admission enquiry ${adm.id}.`,
       achievements: [],
